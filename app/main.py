@@ -208,6 +208,7 @@ def build_container(
 
     # Danh sách đen Discord ID (`discord_blacklist`) kèm bộ đệm RAM O(1) ưu tiên chặn cao nhất
     blacklist_repo = BlacklistRepository()
+    auth_deps.set_blacklist_repo(blacklist_repo)
 
     # Cổng bảo trì chế độ Không làm phiền (DND) & Danh sách đen đồng bộ nóng RAM <-> MongoDB Atlas
     maintenance_gate = MaintenanceGate(

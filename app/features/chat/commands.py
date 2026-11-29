@@ -265,6 +265,7 @@ def register_chat_commands(
             system_instruction = _build_system_instruction(cfg, ocr=ocr)
 
             errors: dict[str, str] = {}
+            deadline = time.monotonic() + 600.0
             async with gemini_semaphore:
                 if is_auto:
                     resp, thinking_used, model_id, errors = await gemini_service.call_with_fallback(
@@ -273,6 +274,7 @@ def register_chat_commands(
                         system=system_instruction,
                         thinking_level=eff_thinking,
                         web_search=use_web,
+                        deadline=deadline,
                     )
                 else:
                     try:
@@ -282,6 +284,7 @@ def register_chat_commands(
                             system=system_instruction,
                             thinking_level=eff_thinking,
                             web_search=use_web,
+                            deadline=deadline,
                         )
                         model_cooldowns.clear_model(model_id)
                     except (genai_errors.APIError, asyncio.TimeoutError) as exc:

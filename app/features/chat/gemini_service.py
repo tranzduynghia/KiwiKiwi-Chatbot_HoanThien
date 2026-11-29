@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any, Awaitable, Callable, Optional
 
 from google.genai import errors as genai_errors
@@ -81,6 +82,7 @@ class GeminiChatService:
         web_search: bool,
         max_retries: Optional[int] = None,
         timeout_sec: Optional[float] = None,
+        deadline: Optional[float] = None,
     ) -> tuple[Any, Optional[str]]:
         """Gọi trực tiếp một model Gemini với hạ bậc thinking (400), thử lại ngắt kết nối tạm thời (ServerDisconnectedError/RemoteProtocolError), fallback Direct khi proxy lỗi và retry 500/503."""
         acfg = self._config.ask_cfg()
@@ -101,15 +103,24 @@ class GeminiChatService:
             retry = 0
             disconnect_retry = 0
             while retry < retries:
+                remaining = deadline - time.monotonic() if deadline is not None else timeout
+                if deadline is not None and remaining < 10.0:
+                    raise asyncio.TimeoutError("Gemini total deadline nearly exhausted")
                 try:
                     resp = await asyncio.wait_for(
                         self._gemini.aio.models.generate_content(model=model, contents=contents, config=cfg),
-                        timeout=timeout,
+                        timeout=min(timeout, remaining),
                     )
                     return resp, thinking_used
                 except genai_errors.APIError as exc:
                     if exc.code in (500, 503) and retry < retries - 1:
-                        await asyncio.sleep(2 * (retry + 1))
+                        delay = 2 * (retry + 1)
+                        if deadline is not None:
+                            remaining = deadline - time.monotonic()
+                            if remaining < 10.0:
+                                raise asyncio.TimeoutError("Gemini total deadline nearly exhausted")
+                            delay = min(delay, remaining - 10.0)
+                        await asyncio.sleep(delay)
                         retry += 1
                         continue
                     if exc.code == 400 and idx < len(attempts) - 1:
@@ -127,6 +138,11 @@ class GeminiChatService:
                             len(self._disconnect_backoffs),
                             delay,
                         )
+                        if deadline is not None:
+                            remaining = deadline - time.monotonic()
+                            if remaining < 10.0:
+                                raise asyncio.TimeoutError("Gemini total deadline nearly exhausted")
+                            delay = min(delay, remaining - 10.0)
                         await asyncio.sleep(delay)
                         continue
                     if (
@@ -134,7 +150,10 @@ class GeminiChatService:
                         and self._on_proxy_error is not None
                         and is_proxy_transport_error(exc)
                     ):
-                        fell_back = bool(await self._on_proxy_error(exc))
+                        remaining = deadline - time.monotonic() if deadline is not None else timeout
+                        if remaining < 10.0:
+                            raise asyncio.TimeoutError("Gemini total deadline nearly exhausted")
+                        fell_back = bool(await asyncio.wait_for(self._on_proxy_error(exc), timeout=min(timeout, remaining)))
                         if fell_back:
                             proxy_fallback_used = True
                             continue
@@ -149,8 +168,10 @@ class GeminiChatService:
         system: Optional[str],
         thinking_level: Optional[str],
         web_search: bool,
+        deadline: Optional[float] = None,
     ) -> tuple[Any, Optional[str], str, dict[str, str]]:
         """Thử tuần tự từng model sẵn sàng trong chuỗi Auto; tự động chuyển model kế tiếp khi gặp lỗi tạm thời."""
+        deadline = deadline if deadline is not None else time.monotonic() + 600.0
         max_retries = int(self._config.ask_cfg().get("max_retries", 3))
         errors: dict[str, str] = {}
         ready_models = [mid for mid in chain if self._cooldowns.cooldown_left(mid) <= 0]
@@ -171,6 +192,7 @@ class GeminiChatService:
                     thinking_level=thinking_level,
                     web_search=web_search,
                     max_retries=max_retries if is_last else 1,
+                    deadline=deadline,
                 )
                 self._cooldowns.clear_model(mid)
                 return resp, thinking_used, mid, errors

@@ -101,17 +101,21 @@ async def test_zero_secret_and_zero_hash_exposure_across_all_api_responses(app_c
 
     web_app = create_dashboard_app(app_container, get_bot=lambda: fake_bot)
     with TestClient(web_app) as client:
-        # Operator gọi PUT /api/config/models (trước đây từng lộ plaintext cf_tunnel_token!)
+        # Operator không được sửa cấu hình model toàn cục.
         client.post("/auth/login", json={"username": "operator1", "password": "OperPass123!"})
         assert client.post("/api/auth/step-up/password", json={"password": "OperPass123!"}).status_code == 200
+        models_payload = {
+            "default_text_model": "gemini-3.5-flash",
+            "auto_model_chain": ["gemini-3.5-flash"],
+            "auto_last_model": "gemini-4-hydrogen",
+            "overrides": {"$set": {"tag": "bad"}, "gemini-3.5-flash": {"tag": "🆓"}},
+        }
+        assert client.put("/api/config/models", json=models_payload).status_code == 403
+        client.post("/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+        assert client.post("/api/auth/step-up/password", json={"password": "AdminPass123!"}).status_code == 200
         models_res = client.put(
             "/api/config/models",
-            json={
-                "default_text_model": "gemini-3.5-flash",
-                "auto_model_chain": ["gemini-3.5-flash"],
-                "auto_last_model": "gemini-4-hydrogen",
-                "overrides": {"$set": {"tag": "bad"}, "gemini-3.5-flash": {"tag": "🆓"}},
-            },
+            json=models_payload,
         )
         assert models_res.status_code == 200
         models_body = models_res.text

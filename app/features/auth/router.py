@@ -301,6 +301,8 @@ def create_auth_router(
             returned_uid = str(discord_user.get("id", "")).strip()
             if not returned_uid.isdigit() or not hmac.compare_digest(returned_uid, expected_discord_id):
                 return _step_up_error_redirect(target_tab, "discord_mismatch", request=request)
+            if blacklist_repo is not None and blacklist_repo.get_reason_fast(returned_uid) is not None:
+                return _step_up_error_redirect(target_tab, "session_mismatch", request=request)
 
             allowed, _is_admin = await permission_service.can_access_dashboard(returned_uid)
             if not allowed:
@@ -410,6 +412,15 @@ def create_auth_router(
             )
 
         uname_label = str(discord_user.get("username") or uid)[:64]
+        if blacklist_repo is not None and blacklist_repo.get_reason_fast(uid) is not None:
+            await _record_login_event(
+                request, username=f"{uname_label} ({uid})", status="failed",
+                auth_method="discord_oauth", failure_reason="blacklisted",
+            )
+            return _login_error_redirect(
+                "Tài khoản Discord này không được phép truy cập Dashboard.",
+                clear_oauth_state=True, secure=is_secure,
+            )
         allowed, is_admin = await permission_service.can_access_dashboard(uid)
         if not allowed:
             await _record_login_event(

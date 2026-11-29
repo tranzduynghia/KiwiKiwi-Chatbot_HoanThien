@@ -189,6 +189,9 @@ class AtlasConfigWatcher:
             if not remote_doc:
                 return {"changed": False, "skipped": True, "reason": "missing_remote_doc"}
 
+            if self._config_repo.pending_count > 0:
+                return {"changed": False, "skipped": True, "reason": "local_pending_write"}
+
             current_snapshot = copy.deepcopy(self._config_repo.current_config)
             remote_normalized = deep_merge(build_default_config(), remote_doc)
 
