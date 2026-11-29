@@ -49,6 +49,16 @@ async def test_dashboard_end_to_end_routes_and_rbac(app_container, fake_db, fake
             json={"user_id": "222333444555666777", "label": "Denied", "can_status": True},
         ).status_code == 403
         assert client.post("/api/system/watchdog/test").status_code == 403
+        assert client.put("/api/config/ask", json={"ask": {}, "session": {}}).status_code == 403
+        assert client.put(
+            "/api/config/prompt",
+            json={"system_prompt": "operator", "ocr_instruction": "", "append_current_date": False},
+        ).status_code == 403
+        assert client.put(
+            "/api/config/presence",
+            json={"status": "dnd", "custom_status": "", "activity_type": "listening", "activity_text": ""},
+        ).status_code == 403
+        assert client.put("/api/config/models", json={"default_text_model": "gemini-3.5-flash"}).status_code == 403
         op_dash_html = client.get("/dashboard")
         assert op_dash_html.status_code == 200
         assert "id=\"btn-test-watchdog\"" not in op_dash_html.text

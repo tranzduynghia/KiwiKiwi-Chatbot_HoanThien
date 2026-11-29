@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import asyncio
 import logging
 import re
 import uuid
@@ -41,6 +42,7 @@ class SessionRepository:
         # Bộ đệm đọc lịch sử phiên gần đây (có thể dọn an toàn ở Bước 3) và hàng đợi lượt chưa ghi được lên Atlas
         self._session_cache: dict[int, dict[str, Any]] = {}
         self._pending_turns: list[dict[str, Any]] = []
+        self._flush_lock = asyncio.Lock()
 
     @property
     def enabled(self) -> bool:
@@ -73,33 +75,41 @@ class SessionRepository:
 
     async def flush_pending_bulk(self) -> int:
         """Bước 2 Watchdog: đồng bộ hàng loạt (`bulk_write`) mọi lượt chat đang nằm trong bộ đệm RAM lên Atlas."""
-        if self.sessions_col is None or self.archives_col is None or not self._pending_turns:
-            return 0
+        async with self._flush_lock:
+            if self.sessions_col is None or self.archives_col is None or not self._pending_turns:
+                return 0
 
-        pending = list(self._pending_turns)
-        archive_ops = [
-            UpdateOne(item["archive_filter"], item["archive_update"], upsert=True)
-            for item in pending
-        ]
-        session_ops = [
-            UpdateOne(item["session_filter"], item["session_update"], upsert=True)
-            for item in pending
-        ]
+            pending = list(self._pending_turns)
+            archive_items = [item for item in pending if not item.get("archive_done", False)]
+            archive_ops = [
+                UpdateOne(item["archive_filter"], item["archive_update"], upsert=True)
+                for item in archive_items
+            ]
+            session_ops = [
+                UpdateOne(item["session_filter"], item["session_update"], upsert=True)
+                for item in pending
+            ]
 
-        archive_bulk = getattr(self.archives_col, "bulk_write", None)
-        session_bulk = getattr(self.sessions_col, "bulk_write", None)
-        if callable(archive_bulk) and callable(session_bulk):
-            await archive_bulk(archive_ops, ordered=False)
-            await session_bulk(session_ops, ordered=False)
-        else:
-            for item in pending:
-                await self.archives_col.update_one(item["archive_filter"], item["archive_update"], upsert=True)
-                await self.sessions_col.update_one(item["session_filter"], item["session_update"], upsert=True)
+            archive_bulk = getattr(self.archives_col, "bulk_write", None)
+            session_bulk = getattr(self.sessions_col, "bulk_write", None)
+            if callable(archive_bulk) and callable(session_bulk):
+                if archive_ops:
+                    await archive_bulk(archive_ops, ordered=True)
+                    for item in archive_items:
+                        item["archive_done"] = True
+                await session_bulk(session_ops, ordered=True)
+            else:
+                for item in pending:
+                    if not item.get("archive_done", False):
+                        await self.archives_col.update_one(item["archive_filter"], item["archive_update"], upsert=True)
+                        item["archive_done"] = True
+                    await self.sessions_col.update_one(item["session_filter"], item["session_update"], upsert=True)
 
-        self._pending_turns = self._pending_turns[len(pending):]
-        self.ok = True
-        self.last_error = None
-        return len(pending)
+            flushed_ids = {id(item) for item in pending}
+            self._pending_turns = [item for item in self._pending_turns if id(item) not in flushed_ids]
+            self.ok = True
+            self.last_error = None
+            return len(pending)
 
     async def _run(self, make_coro, default=None):
         """Thực thi thao tác MongoDB có bắt lỗi an toàn để bot vẫn trả lời ngay cả khi DB gặp sự cố."""
@@ -350,6 +360,7 @@ class SessionRepository:
                 "archive_update": archive_update,
                 "session_filter": session_filter,
                 "session_update": session_update,
+                "archive_done": True,
             })
             return None
         return turns

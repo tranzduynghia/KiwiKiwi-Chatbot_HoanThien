@@ -24,6 +24,7 @@ class ConfigRepository:
         self._config: dict[str, Any] = build_default_config()
         self._loaded_at: float = 0.0
         self._pending_config: Optional[dict[str, Any]] = None
+        self._pending_seq = 0
 
     @property
     def connected(self) -> bool:
@@ -76,9 +77,11 @@ class ConfigRepository:
         """Đẩy bản cấu hình đang đệm trong RAM lên MongoDB Atlas rồi giải phóng bản đệm."""
         if not self.connected or self._pending_config is None:
             return 0
+        seq = self._pending_seq
         doc = copy.deepcopy(self._pending_config)
         await self.collection.replace_one({"_id": "global"}, doc, upsert=True)
-        self._pending_config = None
+        if self._pending_seq == seq:
+            self._pending_config = None
         return 1
 
     async def fetch_remote_doc(self) -> Optional[dict[str, Any]]:
@@ -117,6 +120,7 @@ class ConfigRepository:
         self._config = copy.deepcopy(merged_doc)
         self._loaded_at = time.monotonic()
         self._pending_config = copy.deepcopy(merged_doc)
+        self._pending_seq += 1
 
     def ask_cfg(self) -> dict[str, Any]:
         """Trả về nhánh cấu hình lệnh `/ask` hiện hành."""

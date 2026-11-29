@@ -223,12 +223,16 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
                         )
                 except ValueError:
                     return JSONResponse({"detail": "Header Content-Length không hợp lệ."}, status_code=400)
-            body = await request.body()
-            if len(body) > MAX_REQUEST_BODY_BYTES:
-                return JSONResponse(
-                    {"detail": "Kích thước dữ liệu vượt quá giới hạn cho phép (256 KB)."},
-                    status_code=413,
-                )
+            chunks = []
+            total = 0
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > MAX_REQUEST_BODY_BYTES:
+                    return JSONResponse(
+                        {"ok": False, "code": "PAYLOAD_TOO_LARGE"}, status_code=413
+                    )
+                chunks.append(chunk)
+            request._body = b"".join(chunks)
 
         response = await call_next(request)
 

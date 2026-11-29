@@ -49,12 +49,17 @@ class AuthDependencies:
         permission_service: PermissionService,
         user_repo: Any = None,
         config_repo: Any = None,
+        blacklist_repo: Any = None,
     ):
         self.signer = signer
         self.stepup_signer = signer.derive_signer("kiwikiwi-stepup-v1")
         self._permissions = permission_service
         self._users = user_repo
         self._config_repo = config_repo
+        self._blacklist_repo = blacklist_repo
+
+    def set_blacklist_repo(self, blacklist_repo: Any) -> None:
+        self._blacklist_repo = blacklist_repo
 
     def set_config_repo(self, config_repo: Any) -> None:
         """Gắn `ConfigRepository` để đọc động `locked_sections` và `step_up_cooldown_sec`."""
@@ -276,6 +281,8 @@ class AuthDependencies:
         if auth_type == "discord":
             uid = str(session_data.get("discord_id") or "").strip()
             if not uid or not uid.isdigit():
+                return None
+            if self._blacklist_repo is not None and self._blacklist_repo.get_reason_fast(uid) is not None:
                 return None
             allowed, is_admin = await self._permissions.can_access_dashboard(uid)
             if not allowed:

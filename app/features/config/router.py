@@ -58,7 +58,7 @@ def create_config_router(
     @router.put("/api/config/ask")
     async def api_update_ask_config(
         payload: AskConfigPayload,
-        user: dict[str, Any] = Depends(auth_deps.require_user),
+        user: dict[str, Any] = Depends(auth_deps.require_admin),
     ):
         try:
             clean_ask, clean_session = sanitize_ask_and_session(payload.ask or {}, payload.session or {})
@@ -80,7 +80,7 @@ def create_config_router(
     @router.put("/api/config/prompt")
     async def api_update_prompt_config(
         payload: PromptConfigPayload,
-        user: dict[str, Any] = Depends(auth_deps.require_user),
+        user: dict[str, Any] = Depends(auth_deps.require_admin),
     ):
         actor, actor_type = auth_deps.actor_label(user)
         updated = await config_service.update_config(
@@ -103,6 +103,8 @@ def create_config_router(
         payload: PresenceConfigPayload,
         user: dict[str, Any] = Depends(auth_deps.require_user),
     ):
+        if str(payload.status or "").strip().lower() == "dnd" and not user.get("is_admin"):
+            raise HTTPException(status_code=403, detail="Chỉ Admin được bật chế độ DND.")
         try:
             clean_presence = sanitize_presence_config(
                 payload.status,
