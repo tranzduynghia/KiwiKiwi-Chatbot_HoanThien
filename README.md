@@ -1,4 +1,7 @@
 # KiwiKiwi Gemini Discord Bot + Web Dashboard (MongoDB Atlas)
+[![License: AGPL v3](https://shields.io)](https://gnu.org)
+[![Custom Exception](https://shields.io)](LICENSE-EXCEPTION.md)
+[![PRs Welcome](https://shields.io)](CONTRIBUTING.md)
 
 Bot Discord AI sử dụng Gemini API kết hợp **Web Dashboard quản trị thời gian thực** (FastAPI + Tailwind CSS tĩnh cục bộ) chạy chung tiến trình bot và đồng bộ hoàn toàn qua **MongoDB Atlas**.
 
@@ -111,3 +114,23 @@ Nếu bạn chỉnh sửa class Tailwind trong `templates/` hoặc `static/js/`,
 ```bash
 npx tailwindcss@3 -i static/css/tailwind.input.css -o static/css/tailwind.css --minify
 ```
+## Contributing
+
+Contributions are welcome via **GitHub Flow**! Please read our [Contributing Guidelines](CONTRIBUTING.md) before submitting a Pull Request (includes our Contributor License Agreement).
+## Acknowledgments & Third-Party Libraries
+
+This project uses open-source libraries including `discord.py`, `FastAPI`, `PyMongo`, and `Google GenAI`. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for the complete list of dependencies, authors, and their respective licenses.
+## License & Attribution
+
+Copyright (c) 2026 **tranzduynghia**.
+
+This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**, subject to the **Additional Terms & File-Level Exception** detailed in [LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md):
+
+* **Attribution:** If you fork or build upon this project, you must retain the copyright notice and clearly state: *"A Project Forked From KiwiKiwi-Chatbot by tranzduynghia"*.
+* **No Endorsement / Sponsorship:** You may not use the author's name or project name to endorse, sponsor, solicit donations, or imply official affiliation.
+* **Source Disclosure:** Modifying original files requires disclosing those modified files; deploying a modified version as a public network service/bot requires disclosing the complete source code (`AGPL-3.0`).
+* **Disclaimer:** Provided **"AS IS", "WHERE IS", AND "AS AVAILABLE"** without warranty of any kind.
+
+See [LICENSE](LICENSE) and [LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md) for full legal terms.
+
+
