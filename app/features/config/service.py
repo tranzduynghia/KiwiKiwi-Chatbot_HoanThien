@@ -1,6 +1,7 @@
 """Dịch vụ cập nhật cấu hình động kèm tính toán diff, ghi Audit Log và thông báo callback."""
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 from datetime import datetime, timezone
@@ -66,6 +67,7 @@ class ConfigService:
         self._sync = sync_coordinator
         self._callbacks: list[Callable[[dict[str, Any]], None]] = []
         self._external_sync_hook: Optional[Callable[[], Awaitable[dict[str, Any]]]] = None
+        self._update_lock = asyncio.Lock()
 
     def on_update(self, callback: Callable[[dict[str, Any]], None]) -> None:
         """Đăng ký hàm callback chạy mỗi khi cấu hình toàn cục được cập nhật."""
@@ -103,37 +105,38 @@ class ConfigService:
         record_audit: bool = True,
     ) -> dict[str, Any]:
         """Lưu tạm trong RAM -> ghi Audit Log -> xả lên MongoDB Atlas -> kích hoạt callback."""
-        current = await self.get_config(force=True)
-        merged = deep_merge(current, patch)
-        if "tunnel" in patch:
-            # Khi lưu cấu hình tunnel chuẩn từ Dashboard, dọn mọi khóa tunnel phẳng có thể từng được sửa tay trên Atlas
-            for stray_key in TUNNEL_LEGACY_TOP_LEVEL_KEYS:
-                merged.pop(stray_key, None)
+        async with self._update_lock:
+            current = await self.get_config(force=True)
+            merged = deep_merge(current, patch)
+            if "tunnel" in patch:
+                # Khi lưu cấu hình tunnel chuẩn từ Dashboard, dọn mọi khóa tunnel phẳng có thể từng được sửa tay trên Atlas
+                for stray_key in TUNNEL_LEGACY_TOP_LEVEL_KEYS:
+                    merged.pop(stray_key, None)
 
-        server_changes = compute_diff(current, merged) + _compute_masked_sensitive_diffs(current, merged)
-        changes = merge_client_changes(server_changes, client_changes)
+            server_changes = compute_diff(current, merged) + _compute_masked_sensitive_diffs(current, merged)
+            changes = merge_client_changes(server_changes, client_changes)
 
-        now_iso = datetime.now(timezone.utc).isoformat()
-        merged["_id"] = "global"
-        merged["updated_at"] = now_iso
-        merged["updated_by"] = updated_by
+            now_iso = datetime.now(timezone.utc).isoformat()
+            merged["_id"] = "global"
+            merged["updated_at"] = now_iso
+            merged["updated_by"] = updated_by
 
-        self._repository.stage_config(merged)
+            self._repository.stage_config(merged)
 
-        if record_audit and changes:
-            await self._audit.record(
-                actor=updated_by,
-                actor_type=actor_type,
-                actor_meta=actor_meta,
-                action="update_config",
-                section=section,
-                summary=f"{summary} ({len(changes)} thay đổi)",
-                changes=changes,
-                timestamp=now_iso,
-                flush=False,
-            )
+            if record_audit and changes:
+                await self._audit.record(
+                    actor=updated_by,
+                    actor_type=actor_type,
+                    actor_meta=actor_meta,
+                    action="update_config",
+                    section=section,
+                    summary=f"{summary} ({len(changes)} thay đổi)",
+                    changes=changes,
+                    timestamp=now_iso,
+                    flush=False,
+                )
 
-        await self._sync.flush_pending()
-        self.notify_callbacks()
+            await self._sync.flush_pending()
+            self.notify_callbacks()
 
-        return copy.deepcopy(self._repository.current)
+            return copy.deepcopy(self._repository.current)

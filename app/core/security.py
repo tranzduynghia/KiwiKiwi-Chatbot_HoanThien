@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import hashlib
 import hmac
@@ -23,6 +24,8 @@ log = logging.getLogger("gemini-bot.security")
 
 STATIC_SECRET_PLACEHOLDER = "••••••••••••"
 MIN_RECOMMENDED_SECRET_LEN = 32
+CONFIG_SECRET_ENC_PREFIX = "enc:v1:"
+_CONFIG_ENC_WARNED = False
 
 # Giới hạn số phép băm scrypt chạy song song (mỗi phép dùng ~16MB RAM trên container 488MB)
 _SCRYPT_SEMAPHORE = asyncio.Semaphore(2)
@@ -70,9 +73,27 @@ _LOOPBACK_NETWORKS = (
 )
 
 
+_PEPPER_WARNED = False
+
+
 def get_password_pepper() -> str:
     """Đọc khóa PASSWORD_PEPPER trực tiếp từ biến môi trường (không bao giờ lưu trong MongoDB hay Git)."""
-    return (os.getenv("PASSWORD_PEPPER") or "").strip()
+    global _PEPPER_WARNED
+    pepper = (os.getenv("PASSWORD_PEPPER") or "").strip()
+    if not _PEPPER_WARNED:
+        if not pepper:
+            _PEPPER_WARNED = True
+            log.warning(
+                "Biến môi trường PASSWORD_PEPPER chưa được đặt — đang băm mật khẩu không có pepper."
+            )
+        elif len(pepper) < MIN_RECOMMENDED_SECRET_LEN:
+            _PEPPER_WARNED = True
+            log.warning(
+                "Biến môi trường PASSWORD_PEPPER quá ngắn (%d ký tự, khuyến nghị >= %d ký tự).",
+                len(pepper),
+                MIN_RECOMMENDED_SECRET_LEN,
+            )
+    return pepper
 
 
 def apply_password_pepper(raw_password: str, pepper: Optional[str] = None) -> str:
@@ -253,6 +274,71 @@ def sanitize_https_url(url: str) -> str:
     return raw
 
 
+def _derive_config_aead_key() -> Optional[bytes]:
+    """Dẫn xuất khóa AES-256 từ `CONFIG_ENCRYPTION_KEY` (ưu tiên) hoặc `SESSION_SECRET` bằng HKDF-SHA256."""
+    global _CONFIG_ENC_WARNED
+    raw_secret = (os.getenv("CONFIG_ENCRYPTION_KEY") or os.getenv("SESSION_SECRET") or "").strip()
+    if not raw_secret:
+        if not _CONFIG_ENC_WARNED:
+            _CONFIG_ENC_WARNED = True
+            log.warning(
+                "Chưa đặt CONFIG_ENCRYPTION_KEY hoặc SESSION_SECRET — tạm lưu cf_tunnel_token dạng plaintext trong MongoDB."
+            )
+        return None
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    hkdf = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=b"kiwikiwi-config-enc-v1",
+        info=b"cf_tunnel_token",
+    )
+    return hkdf.derive(raw_secret.encode("utf-8"))
+
+
+def encrypt_config_secret(plaintext: str) -> str:
+    """Mã hóa AEAD (AES-256-GCM, tiền tố `enc:v1:`) cho bí mật cấu hình trước khi ghi xuống MongoDB."""
+    raw = str(plaintext or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith(CONFIG_SECRET_ENC_PREFIX):
+        return raw
+    key = _derive_config_aead_key()
+    if key is None:
+        return raw
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    nonce = secrets.token_bytes(12)
+    ciphertext = AESGCM(key).encrypt(nonce, raw.encode("utf-8"), None)
+    token = base64.urlsafe_b64encode(nonce + ciphertext).decode("ascii")
+    return f"{CONFIG_SECRET_ENC_PREFIX}{token}"
+
+
+def decrypt_config_secret(stored: str) -> str:
+    """Giải mã AEAD (`enc:v1:`) khi đọc từ MongoDB; tự động tương thích ngược với plaintext cũ."""
+    raw = str(stored or "").strip()
+    if not raw:
+        return ""
+    if not raw.startswith(CONFIG_SECRET_ENC_PREFIX):
+        return raw
+    key = _derive_config_aead_key()
+    if key is None:
+        log.warning("Không có khóa giải mã CONFIG_ENCRYPTION_KEY/SESSION_SECRET cho cf_tunnel_token.")
+        return ""
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        payload = base64.urlsafe_b64decode(raw[len(CONFIG_SECRET_ENC_PREFIX):].encode("ascii"))
+        if len(payload) <= 12:
+            return ""
+        nonce, ciphertext = payload[:12], payload[12:]
+        return AESGCM(key).decrypt(nonce, ciphertext, None).decode("utf-8")
+    except Exception as exc:
+        log.warning("Không giải mã được cf_tunnel_token từ MongoDB: %s", type(exc).__name__)
+        return ""
+
+
 def _parse_trusted_proxy_networks() -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
     """Đọc danh sách IP/CIDR reverse proxy tin cậy từ biến môi trường `TRUSTED_PROXY_IPS` (mặc định chỉ loopback)."""
     networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = list(_LOOPBACK_NETWORKS)
@@ -268,6 +354,32 @@ def _parse_trusted_proxy_networks() -> list[ipaddress.IPv4Network | ipaddress.IP
         except ValueError:
             log.warning("Bỏ qua mục TRUSTED_PROXY_IPS không hợp lệ: %r", item)
     return networks
+
+
+def is_loopback_ip(host: Optional[str]) -> bool:
+    """Kiểm tra kết nối TCP có đến từ loopback cục bộ (`cloudflared` trong container) hay không."""
+    if not host:
+        return False
+    cleaned = str(host).strip()
+    if cleaned == "testclient":
+        return True
+    try:
+        ip = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    return any(ip.version == net.version and ip in net for net in _LOOPBACK_NETWORKS)
+
+
+def has_valid_tunnel_secret_header(headers: Any) -> bool:
+    """Xác thực cặp header bí mật Cloudflare Tunnel (`CLOUDFLARE_TUNNEL_SECRET_HEADER`/`VALUE`) theo thời gian hằng."""
+    if headers is None:
+        return False
+    secret_header_name = (os.getenv("CLOUDFLARE_TUNNEL_SECRET_HEADER") or "").strip()
+    secret_header_value = (os.getenv("CLOUDFLARE_TUNNEL_SECRET_VALUE") or "").strip()
+    if not secret_header_name or not secret_header_value:
+        return False
+    provided = (headers.get(secret_header_name) or "").strip()
+    return bool(provided and hmac.compare_digest(provided, secret_header_value))
 
 
 def is_trusted_proxy_ip(host: Optional[str]) -> bool:

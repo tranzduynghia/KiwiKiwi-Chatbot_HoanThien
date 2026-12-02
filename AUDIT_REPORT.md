@@ -298,57 +298,57 @@
 
 \### P0 — Blocker (Fix First)
 
-\- \[ ] `\[SEC-01]` Stream-limit POST/PUT/PATCH body at 256 KB in `app/web/app.py`
+\- \[x] `\[SEC-01]` Stream-limit POST/PUT/PATCH body at 256 KB in `app/web/app.py`
 
-\- \[ ] `\[SEC-03]` Enforce `blacklist\_repo` in `get\_current\_user()` and `auth\_discord\_callback()`
+\- \[x] `\[SEC-03]` Enforce `blacklist\_repo` in `get\_current\_user()` and `auth\_discord\_callback()`
 
-\- \[ ] `\[SEC-04]` Block non-admin DND and restrict `/api/config/prompt`, `/ask`, `/models` to Admin
+\- \[x] `\[SEC-04]` Block non-admin DND and restrict `/api/config/prompt`, `/ask`, `/models` to Admin
 
-\- \[ ] `\[LOGIC-01]` Add `\_pending\_seq` in `ConfigRepository` \& re-check `pending\_count` in `AtlasConfigWatcher`
+\- \[x] `\[LOGIC-01]` Add `\_pending\_seq` in `ConfigRepository` \& re-check `pending\_count` in `AtlasConfigWatcher`
 
-\- \[ ] `\[LOGIC-02]` Enforce `<= 600s` total deadline across `GeminiChatService` retries and fallback chain
+\- \[x] `\[LOGIC-02]` Enforce `<= 600s` total deadline across `GeminiChatService` retries and fallback chain
 
-\- \[ ] `\[LOGIC-03]` Lock `flush\_pending\_bulk()`, set `ordered=True`, track `archive\_done`, remove by `id(item)`
+\- \[x] `\[LOGIC-03]` Lock `flush\_pending\_bulk()`, set `ordered=True`, track `archive\_done`, remove by `id(item)`
 
 
 
 \### P1 — Short-Term
 
-\- \[ ] `\[SEC-02]` Require `ray\_valid and ip\_valid`, warn without tunnel secret header, trust `CF-Connecting-IP` only from loopback/secret
+\- \[x] `\[SEC-02]` Require `ray\_valid and ip\_valid`, warn without tunnel secret header, trust `CF-Connecting-IP` only from loopback/secret
 
-\- \[ ] `\[SEC-06]` Centralize CSRF middleware for all mutating routes (reject `Origin: null`, cover `/auth/logout`)
+\- \[x] `\[SEC-06]` Centralize CSRF middleware for all mutating routes (reject `Origin: null`, cover `/auth/logout`)
 
-\- \[ ] `\[SEC-07]` Restrict OAuth `Host` fallback to `localhost`/`127.0.0.1`
+\- \[x] `\[SEC-07]` Restrict OAuth `Host` fallback to `localhost`/`127.0.0.1`
 
-\- \[ ] `\[LOGIC-04]` Drain old `genai.Client` safely \& add 60s WARP auto-recovery probe
+\- \[x] `\[LOGIC-04]` Drain old `genai.Client` safely \& add 60s WARP auto-recovery probe
 
-\- \[ ] `\[LOGIC-05]` Isolate per-repo `try/except` in `WriteBehindSyncCoordinator`
+\- \[x] `\[LOGIC-05]` Isolate per-repo `try/except` in `WriteBehindSyncCoordinator`
 
-\- \[ ] `\[LOGIC-06]` Flush `UsageStats` before Soft Restart, 15s parallel teardown, safe Hot-Reload order
+\- \[x] `\[LOGIC-06]` Flush `UsageStats` before Soft Restart, 15s parallel teardown, safe Hot-Reload order
 
-\- \[ ] `\[LOGIC-07]` Guard `UsageStats.\_dirty` with `snapshot\_total`, periodic 60s flush, restore on startup
+\- \[x] `\[LOGIC-07]` Guard `UsageStats.\_dirty` with `snapshot\_total`, periodic 60s flush, restore on startup
 
-\- \[ ] `\[LOGIC-08]` Ensure `history\_to\_contents()` ends with `model` \& clamp `chunk\_text()` to `<= 2000` chars
+\- \[x] `\[LOGIC-08]` Ensure `history\_to\_contents()` ends with `model` \& clamp `chunk\_text()` to `<= 2000` chars
 
-\- \[ ] `\[LOGIC-09]` Re-run `MemoryWatchdog` purge on repeated RSS spikes after 30s cooldown
+\- \[x] `\[LOGIC-09]` Re-run `MemoryWatchdog` purge on repeated RSS spikes after 30s cooldown
 
-\- \[ ] `\[LOGIC-10]` Prevent double-click duplicate writes in `TosConsentView.accept\_button`
+\- \[x] `\[LOGIC-10]` Prevent double-click duplicate writes in `TosConsentView.accept\_button`
 
 
 
 \### P2 — Long-Term \& Supply Chain
 
-\- \[ ] `\[SEC-05]` Replace Tailwind Play CDN with static local CSS and tighten `script-src 'self'`
+\- \[x] `\[SEC-05]` Replace Tailwind Play CDN with static local CSS and tighten `script-src 'self'`
 
-\- \[ ] `\[SEC-08]` AEAD-encrypt `cf\_tunnel\_token` at rest in MongoDB `bot\_config`
+\- \[x] `\[SEC-08]` AEAD-encrypt `cf\_tunnel\_token` at rest in MongoDB `bot\_config`
 
-\- \[ ] `\[SEC-09]` Replace custom HTML sanitizer with `nh3` (write + read) and drop `\_strip\_html\_comments`
+\- \[x] `\[SEC-09]` Replace custom HTML sanitizer with `nh3` (write + read) and drop `\_strip\_html\_comments`
 
-\- \[ ] `\[SEC-10]` Add static asset extension allowlist in `serve\_sanitized\_static`
+\- \[x] `\[SEC-10]` Add static asset extension allowlist in `serve\_sanitized\_static`
 
-\- \[ ] `\[SEC-11]` Require `require\_admin\_step\_up` on `DELETE` blacklist, warn on weak/empty pepper, merge `.env.example`
+\- \[x] `\[SEC-11]` Require `require\_admin\_step\_up` on `DELETE` blacklist, warn on weak/empty pepper, merge `.env.example`
 
-\- \[ ] `\[SEC-12]` Pin `Dockerfile` dependencies/binaries + SHA-256 checks \& env-first `BUILD\_SHA`
+\- \[x] `\[SEC-12]` Pin `Dockerfile` dependencies/binaries + SHA-256 checks \& env-first `BUILD\_SHA`
 
-\- \[ ] `\[SEC-13]` Add attachment magic-byte checks, rate limit/projection on `/api/sessions/search`, harden `.innerHTML`
+\- \[x] `\[SEC-13]` Add attachment magic-byte checks, rate limit/projection on `/api/sessions/search`, harden `.innerHTML`
 

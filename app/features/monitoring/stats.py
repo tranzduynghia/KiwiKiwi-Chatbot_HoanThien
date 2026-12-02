@@ -122,11 +122,42 @@ class UsageStats:
             ),
         }
 
+    async def restore_from_db(self) -> bool:
+        """Khôi phục bộ đếm thống kê tổng và theo ngày (cùng ngày Pacific) từ MongoDB `bot_metrics` khi khởi động."""
+        if self.collection is None:
+            return False
+        try:
+            doc = await self.collection.find_one({"_id": "runtime_snapshot"})
+            if not isinstance(doc, dict):
+                return False
+            self.roll_day()
+            db_total = int(doc.get("total") or 0)
+            db_ok = int(doc.get("ok") or 0)
+            db_errors = int(doc.get("errors") or 0)
+            if self.total == 0 and db_total > 0:
+                self.total = db_total
+                self.ok = db_ok
+                self.errors = db_errors
+                raw_feats = doc.get("features")
+                if isinstance(raw_feats, dict):
+                    self.features = Counter({str(k): int(v) for k, v in raw_feats.items() if int(v or 0) > 0})
+            raw_daily = doc.get("daily_models")
+            doc_day = str(doc.get("daily_day") or "")
+            if isinstance(raw_daily, dict) and (not doc_day or doc_day == self.daily_day):
+                if not self.daily_models:
+                    self.daily_models = Counter({str(k): int(v) for k, v in raw_daily.items() if int(v or 0) > 0})
+            return True
+        except Exception as exc:
+            log.warning("Không thể khôi phục UsageStats từ bot_metrics: %s", exc)
+            return False
+
     async def flush_pending(self) -> int:
         """Đẩy ảnh chụp bộ đếm thống kê hiện tại lên collection `bot_metrics` nếu có thay đổi chưa lưu."""
         if self.collection is None or not self._dirty:
             return 0
+        snapshot_total = self.total
         payload = self.to_dict()
+        payload["daily_day"] = self.daily_day
         payload["updated_at"] = datetime.now(timezone.utc).isoformat()
         if self.bot_avatar_url:
             payload["bot_avatar_url"] = self.bot_avatar_url
@@ -137,5 +168,6 @@ class UsageStats:
             {"$set": payload},
             upsert=True,
         )
-        self._dirty = False
+        if self.total == snapshot_total:
+            self._dirty = False
         return 1

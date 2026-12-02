@@ -24,12 +24,13 @@ class PermissionRepository:
         self._loaded_at: float = 0.0
         # Bản đồ chờ đồng bộ: user_id -> tài liệu (upsert) hoặc None (delete)
         self._pending: dict[str, Optional[dict[str, Any]]] = {}
+        self._pending_seq: dict[str, int] = {}
         self._seed_from_env()
 
     def _seed_from_env(self) -> None:
         """Khởi tạo danh sách quyền ban đầu từ biến môi trường `.env` khi chưa kết nối Atlas."""
         raw_admins = os.getenv("INITIAL_ADMIN_DISCORD_IDS", "")
-        raw_status = os.getenv("STATUS_ALLOWED_IDS", "1240503090185109536,1568530089035956284")
+        raw_status = os.getenv("STATUS_ALLOWED_IDS", "")
         admin_ids = {item.strip() for item in re.split(r"[,\s]+", raw_admins) if item.strip().isdigit()}
         status_ids = {item.strip() for item in re.split(r"[,\s]+", raw_status) if item.strip().isdigit()}
         if not admin_ids:
@@ -76,12 +77,14 @@ class PermissionRepository:
             return 0
         flushed = 0
         for uid in list(self._pending.keys()):
+            seq = self._pending_seq.get(uid, 0)
             value = self._pending[uid]
             if value is None:
                 await self.collection.delete_one({"_id": uid})
             else:
                 await self.collection.replace_one({"_id": uid}, copy.deepcopy(value), upsert=True)
-            self._pending.pop(uid, None)
+            if self._pending_seq.get(uid, 0) == seq:
+                self._pending.pop(uid, None)
             flushed += 1
         return flushed
 
@@ -117,9 +120,11 @@ class PermissionRepository:
         self._cache[uid] = copy.deepcopy(doc)
         self._loaded_at = time.monotonic()
         self._pending[uid] = copy.deepcopy(doc)
+        self._pending_seq[uid] = self._pending_seq.get(uid, 0) + 1
 
     def stage_delete(self, user_id: str) -> None:
         """Xóa quyền trên RAM và đánh dấu xóa trong hàng đợi đồng bộ Atlas."""
         self._cache.pop(user_id, None)
         self._loaded_at = time.monotonic()
         self._pending[user_id] = None
+        self._pending_seq[user_id] = self._pending_seq.get(user_id, 0) + 1

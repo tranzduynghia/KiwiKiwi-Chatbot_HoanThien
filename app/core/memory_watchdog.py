@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
@@ -61,6 +62,8 @@ class MemoryWatchdog:
         purge_caches: Optional[Callable[[], dict[str, int]]] = None,
         record_audit_event: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
         allocate_on_init: bool = True,
+        repurge_cooldown: float = 30.0,
+        monotonic_fn: Callable[[], float] = time.monotonic,
     ):
         self.reserve_bytes = max(0, int(reserve_bytes))
         self.ceiling_mb = float(ceiling_mb)
@@ -68,6 +71,9 @@ class MemoryWatchdog:
         self.recover_mb = float(recover_mb)
         self.check_interval = max(0.05, float(check_interval))
         self.sync_timeout = max(0.05, float(sync_timeout))
+        self._repurge_cooldown = max(0.0, float(repurge_cooldown))
+        self._monotonic = monotonic_fn
+        self._last_purge_mono: float = 0.0
 
         self._read_rss_bytes = read_rss_bytes or _default_read_rss_bytes
         self._sync_before_purge = sync_before_purge
@@ -178,6 +184,7 @@ class MemoryWatchdog:
         """Thực thi trọn vẹn quy trình 4 bước Sync-Before-Purge (dùng chung cho cảnh báo RSS thật và mô phỏng Admin)."""
         self._state = "cleaning"
         self._emergency_count += 1
+        self._last_purge_mono = self._monotonic()
         triggered_at = datetime.now(timezone.utc).isoformat()
         peak_rss_mb = self.current_rss_mb()
 
@@ -282,10 +289,12 @@ class MemoryWatchdog:
         async with self._lock:
             rss_mb = self.current_rss_mb()
 
-            # Đang chờ RSS giảm xuống dưới 400MB để cấp phát lại vùng đệm 20MB
+            # Đang chờ RSS giảm xuống dưới 400MB để cấp phát lại vùng đệm 20MB; nếu tiếp tục tăng quá trigger sau cooldown thì dọn lại
             if self._state == "released_waiting_recovery":
                 if rss_mb < self.recover_mb:
                     return await self._finalize_recovery(rss_mb)
+                if rss_mb > self.trigger_mb and (self._monotonic() - self._last_purge_mono) >= self._repurge_cooldown:
+                    return await self._execute_emergency_cleanup(simulated=False)
                 return None
 
             # Chưa chạm ngưỡng khẩn cấp 464MB

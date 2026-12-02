@@ -62,9 +62,9 @@ class FakeSubprocess:
 
 
 def test_dockerfile_bundles_official_cloudflared_binary():
-    """Xác minh Dockerfile sao chép binary cloudflared chính thức từ cloudflare/cloudflared:latest."""
+    """Xác minh Dockerfile sao chép binary cloudflared chính thức từ phiên bản cloudflare/cloudflared đã pin."""
     dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
-    assert "COPY --from=cloudflare/cloudflared:latest /usr/local/bin/cloudflared /usr/local/bin/cloudflared" in dockerfile
+    assert "COPY --from=cloudflare/cloudflared:2026.11.2 /usr/local/bin/cloudflared /usr/local/bin/cloudflared" in dockerfile
 
 
 def test_memory_watchdog_reads_cgroup_container_memory(tmp_path, monkeypatch):
@@ -305,12 +305,22 @@ async def test_tunnel_api_hot_reload_token_masking_audit_and_inbound_lock(fake_d
         # Endpoint /health luôn mở cho health check nội bộ của Northflank
         assert client.get("/health").status_code == 200
 
-        # Truy cập qua Cloudflare Edge (có Cf-Ray hoặc CF-Connecting-IP) -> hợp lệ 200
-        assert client.get("/api/status", headers={"Cf-Ray": "89ab123456-SIN"}).status_code == 200
-        assert client.get("/api/status", headers={"CF-Connecting-IP": "203.0.113.10"}).status_code == 200
+        # Truy cập qua Cloudflare Edge phải có đồng thời cả Cf-Ray VÀ CF-Connecting-IP -> gửi lẻ bị chặn 403
+        assert client.get("/api/status", headers={"Cf-Ray": "89ab123456-SIN"}).status_code == 403
+        assert client.get("/api/status", headers={"CF-Connecting-IP": "203.0.113.10"}).status_code == 403
+        assert (
+            client.get(
+                "/api/status",
+                headers={"Cf-Ray": "89ab123456-SIN", "CF-Connecting-IP": "203.0.113.10"},
+            ).status_code
+            == 200
+        )
 
         # Kiểm tra Audit Log đã ghi lại thay đổi section="tunnel" mà KHÔNG lộ token nguyên bản
-        audit_res = client.get("/api/audit-logs?section=tunnel", headers={"Cf-Ray": "89ab123456-SIN"})
+        audit_res = client.get(
+            "/api/audit-logs?section=tunnel",
+            headers={"Cf-Ray": "89ab123456-SIN", "CF-Connecting-IP": "203.0.113.10"},
+        )
         assert audit_res.status_code == 200
         audit_items = audit_res.json()["items"]
         assert len(audit_items) >= 2

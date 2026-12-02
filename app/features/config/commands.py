@@ -59,6 +59,7 @@ class LifecycleConfirmView(discord.ui.View):
         expected_user_id: int,
         bot: Any,
         lifecycle_controller: LifecycleController,
+        maintenance_gate: Any = None,
         timeout: float = CONFIG_VIEW_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(timeout=timeout)
@@ -66,6 +67,7 @@ class LifecycleConfirmView(discord.ui.View):
         self._expected_user_id = int(expected_user_id)
         self._bot = bot
         self._lifecycle = lifecycle_controller
+        self._maintenance_gate = maintenance_gate
         self._lifecycle.track_view(self)
 
         if action == "soft_restart":
@@ -74,6 +76,17 @@ class LifecycleConfirmView(discord.ui.View):
         else:
             self.confirm_button.label = "✅ Xác nhận Reload Lệnh"
             self.confirm_button.style = discord.ButtonStyle.success
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        """Kiểm tra cổng Blacklist/DND trước khi thực thi callback nút xác nhận."""
+        if self._maintenance_gate is not None:
+            if not await self._maintenance_gate.check_interaction(interaction):
+                return False
+            try:
+                interaction.extras["gates_passed"] = True
+            except Exception:
+                pass
+        return True
 
     @discord.ui.button(label="Xác nhận", style=discord.ButtonStyle.success)
     async def confirm_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -154,13 +167,26 @@ class AdminConfigConsoleView(discord.ui.View):
         expected_user_id: int,
         bot: Any,
         lifecycle_controller: LifecycleController,
+        maintenance_gate: Any = None,
         timeout: float = CONFIG_VIEW_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(timeout=timeout)
         self._expected_user_id = int(expected_user_id)
         self._bot = bot
         self._lifecycle = lifecycle_controller
+        self._maintenance_gate = maintenance_gate
         self._lifecycle.track_view(self)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        """Kiểm tra cổng Blacklist/DND trước khi thực thi callback bảng điều khiển /config."""
+        if self._maintenance_gate is not None:
+            if not await self._maintenance_gate.check_interaction(interaction):
+                return False
+            try:
+                interaction.extras["gates_passed"] = True
+            except Exception:
+                pass
+        return True
 
     @discord.ui.button(label="Reload Module Lệnh", style=discord.ButtonStyle.primary, emoji="🔄")
     async def reload_btn(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -173,6 +199,7 @@ class AdminConfigConsoleView(discord.ui.View):
             expected_user_id=self._expected_user_id,
             bot=self._bot,
             lifecycle_controller=self._lifecycle,
+            maintenance_gate=self._maintenance_gate,
         )
         await interaction.response.edit_message(
             content=(
@@ -194,6 +221,7 @@ class AdminConfigConsoleView(discord.ui.View):
             expected_user_id=self._expected_user_id,
             bot=self._bot,
             lifecycle_controller=self._lifecycle,
+            maintenance_gate=self._maintenance_gate,
         )
         await interaction.response.edit_message(
             content=(
@@ -232,6 +260,7 @@ def register_config_commands(
             expected_user_id=int(user_id),
             bot=bot,
             lifecycle_controller=lifecycle_controller,
+            maintenance_gate=maintenance_gate,
         )
         await interaction.response.send_message(
             "⚙️ **Bảng điều khiển Quản trị Vòng đời Bot (`/config`)**\n"

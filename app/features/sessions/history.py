@@ -31,8 +31,21 @@ def history_to_contents(
         kept.append(message)
     kept.reverse()
 
-    # Gemini yêu cầu lịch sử hội thoại phải bắt đầu bằng lượt của người dùng (`user`)
+    # Gemini yêu cầu lịch sử hội thoại phải bắt đầu bằng `user`, luân phiên và kết thúc bằng `model` trước khi nối lượt `user` mới
     while kept and kept[0]["role"] != "user":
         kept.pop(0)
+    while kept and kept[-1]["role"] != "model":
+        kept.pop()
 
-    return [types.Content(role=item["role"], parts=[types.Part(text=item["text"])]) for item in kept]
+    normalized: list[dict] = []
+    for item in kept:
+        role = item.get("role")
+        text = str(item.get("text") or "")
+        if role not in ("user", "model"):
+            continue
+        if normalized and normalized[-1]["role"] == role:
+            normalized[-1]["text"] = (normalized[-1]["text"] + "\n\n" + text).strip()
+        else:
+            normalized.append({"role": role, "text": text})
+
+    return [types.Content(role=item["role"], parts=[types.Part(text=item["text"])]) for item in normalized]

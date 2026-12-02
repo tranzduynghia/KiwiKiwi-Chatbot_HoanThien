@@ -36,6 +36,20 @@ _MEDIA_TYPES = {
     ".css": "text/css; charset=utf-8",
 }
 
+ALLOWED_STATIC_EXTENSIONS = frozenset({
+    ".js",
+    ".mjs",
+    ".css",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".svg",
+    ".ico",
+    ".woff2",
+    ".json",
+})
+
 
 def _cleanup_blank_lines(text: str) -> str:
     """Dọn gọn khoảng trắng cuối dòng và các dòng trống thừa sau khi cắt comment mà vẫn giữ nguyên cấu trúc xuống dòng."""
@@ -346,6 +360,8 @@ def create_sanitized_static_router(static_dir: Path, *, asset_version: str = "")
             raise HTTPException(status_code=404, detail="Không tìm thấy tài nguyên.")
 
         suffix = target.suffix.lower()
+        if suffix not in ALLOWED_STATIC_EXTENSIONS:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tài nguyên.")
         if suffix not in _MEDIA_TYPES:
             return FileResponse(
                 target,

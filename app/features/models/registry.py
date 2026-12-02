@@ -165,6 +165,23 @@ class ModelRegistry:
         output.sort(key=lambda item: (item["hidden"], -version_of(item["id"]), item["id"]))
         return output
 
+    def is_model_selectable(self, model_id: str) -> bool:
+        """Kiểm tra model có được phép chọn trực tiếp trong `/ask` hay đang bị ẩn bởi cấu hình."""
+        mid = str(model_id or "").strip()
+        if not mid:
+            return False
+        mcfg = self._config.models_cfg()
+        hide_pro = bool(mcfg.get("hide_pro_models", True))
+        extra_models = mcfg.get("extra_models") or []
+        override = self._config.model_override(mid)
+        if override.get("hidden") is True:
+            return False
+        if override.get("hidden") is False or mid in extra_models:
+            return True
+        if self._config.is_model_hidden(mid) or (hide_pro and tier_of(mid) == "pro"):
+            return False
+        return True
+
     def choices(self) -> list[ModelInfo]:
         """Danh sách gợi ý hiển thị trong autocomplete của option `model` trên Discord."""
         mcfg = self._config.models_cfg()

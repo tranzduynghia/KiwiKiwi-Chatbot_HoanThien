@@ -33,14 +33,29 @@ class TosConsentView(discord.ui.View):
         expected_user_id: int,
         active_version: str,
         button_label: Optional[str] = None,
+        maintenance_gate: Any = None,
         timeout: float = TOS_CONSENT_VIEW_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(timeout=timeout)
         self._legal_service = legal_service
         self._expected_user_id = int(expected_user_id)
         self._active_version = active_version
+        self._maintenance_gate = maintenance_gate
+        self._accepted = False
         clean_label = " ".join(str(button_label or "").split()).strip()[:60] or DEFAULT_DISCORD_TOS_BUTTON_LABEL
         self.accept_button.label = clean_label
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        """Kiểm tra cổng Blacklist/DND trước khi cho phép callback nút ToS chạy (tránh race với on_interaction)."""
+        if self._maintenance_gate is not None:
+            allowed = await self._maintenance_gate.check_interaction(interaction)
+            if not allowed:
+                return False
+            try:
+                interaction.extras["gates_passed"] = True
+            except Exception:
+                pass
+        return True
 
     @discord.ui.button(
         label=DEFAULT_DISCORD_TOS_BUTTON_LABEL,
@@ -59,17 +74,26 @@ class TosConsentView(discord.ui.View):
             )
             return
 
+        if self._accepted:
+            return
+        self._accepted = True
+        button.disabled = True
+
         display_name = str(
             getattr(user, "display_name", "")
             or getattr(user, "name", "")
             or str(uid)
         )
-        await self._legal_service.accept_current_tos(
-            user_id=uid,
-            username=display_name,
-            source="discord",
-        )
-        button.disabled = True
+        try:
+            await self._legal_service.accept_current_tos(
+                user_id=uid,
+                username=display_name,
+                source="discord",
+            )
+        except Exception:
+            self._accepted = False
+            button.disabled = False
+            raise
         try:
             await interaction.response.edit_message(
                 content=(
@@ -120,8 +144,9 @@ def build_tos_prompt_message(
 class TosConsentGate:
     """Kiểm tra `tos_accepted_version == active_tos_version` trước khi cho phép chạy `/ask` hoặc phiên chat AI."""
 
-    def __init__(self, legal_service: LegalService) -> None:
+    def __init__(self, legal_service: LegalService, *, maintenance_gate: Any = None) -> None:
         self._legal_service = legal_service
+        self._maintenance_gate = maintenance_gate
 
     def _build_prompt_and_view(
         self,
@@ -144,6 +169,7 @@ class TosConsentGate:
             expected_user_id=int(user_id),
             active_version=active_ver,
             button_label=prompt_cfg.get("discord_tos_button_label"),
+            maintenance_gate=self._maintenance_gate,
             timeout=TOS_CONSENT_VIEW_TIMEOUT_SECONDS,
         )
         return prompt_text, view

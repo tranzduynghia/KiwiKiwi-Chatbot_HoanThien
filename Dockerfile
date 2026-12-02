@@ -8,42 +8,42 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-ARG CACHE_BUST=0
-ADD https://pypi.org/pypi/google-genai/json /tmp/pypi-google-genai.json
-ADD https://pypi.org/pypi/discord.py/json /tmp/pypi-discord.json
-ADD https://pypi.org/pypi/pymongo/json /tmp/pypi-pymongo.json
-
 COPY requirements.txt .
-RUN echo "cache-bust: ${CACHE_BUST}" \
- && pip install --no-cache-dir --upgrade pip \
- && pip install --no-cache-dir --upgrade --upgrade-strategy eager --force-reinstall -r requirements.txt \
- && (pip list --format=freeze | grep -i -E "^(google-genai|discord.py|pymongo|fastapi|uvicorn|httpx|socksio|aiohttp-socks|pydantic)==" || true) \
- && rm -f /tmp/pypi-*.json
+RUN pip install --no-cache-dir -r requirements.txt \
+ && (pip list --format=freeze | grep -i -E "^(google-genai|discord.py|pymongo|fastapi|uvicorn|httpx|socksio|aiohttp-socks|pydantic|cryptography|nh3)==" || true)
 
 ARG TARGETARCH
 ARG WGCF_VERSION=2.3.1
+ARG WGCF_SHA256_AMD64=4fb7a136aa470ece11d17949c7db07b040ec9c604742dc8680bcf1889f85d0c8
+ARG WGCF_SHA256_ARM64=710ab2d8ac145d81a4cf0c11bdb0e05914f77ae2a45f67b87e718d84b4cb7301
 ARG WIREPROXY_VERSION=1.1.3
+ARG WIREPROXY_SHA256_AMD64=e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c
+ARG WIREPROXY_SHA256_ARM64=370e00bd2167960d1ecd1c3c1439715bbaa94a0a110a2040468670c9af6021b6
 RUN set -eux \
  && apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
  && ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
  && case "${ARCH}" in \
-      amd64|x86_64) ARCH=amd64 ;; \
-      arm64|aarch64) ARCH=arm64 ;; \
+      amd64|x86_64) ARCH=amd64; WGCF_SHA256="${WGCF_SHA256_AMD64}"; WIREPROXY_SHA256="${WIREPROXY_SHA256_AMD64}" ;; \
+      arm64|aarch64) ARCH=arm64; WGCF_SHA256="${WGCF_SHA256_ARM64}"; WIREPROXY_SHA256="${WIREPROXY_SHA256_ARM64}" ;; \
       *) echo "Unsupported architecture for wgcf/wireproxy: ${ARCH}" >&2; exit 1 ;; \
     esac \
- && curl -fsSL --retry 3 --retry-delay 2 -o /usr/local/bin/wgcf \
+ && curl -fsSL --retry 3 --retry-delay 2 -o /tmp/wgcf \
       "https://github.com/ViRb3/wgcf/releases/download/v${WGCF_VERSION}/wgcf_${WGCF_VERSION}_linux_${ARCH}" \
- && curl -fsSL --retry 3 --retry-delay 2 \
+ && echo "${WGCF_SHA256}  /tmp/wgcf" | sha256sum -c - \
+ && mv /tmp/wgcf /usr/local/bin/wgcf \
+ && curl -fsSL --retry 3 --retry-delay 2 -o /tmp/wireproxy.tar.gz \
       "https://github.com/whyvl/wireproxy/releases/download/v${WIREPROXY_VERSION}/wireproxy_linux_${ARCH}.tar.gz" \
-    | tar -xz -C /usr/local/bin wireproxy \
+ && echo "${WIREPROXY_SHA256}  /tmp/wireproxy.tar.gz" | sha256sum -c - \
+ && tar -xz -C /usr/local/bin -f /tmp/wireproxy.tar.gz wireproxy \
+ && rm -f /tmp/wireproxy.tar.gz \
  && chmod 0755 /usr/local/bin/wgcf /usr/local/bin/wireproxy \
  && apt-get purge -y --auto-remove curl \
  && rm -rf /var/lib/apt/lists/*
 
 RUN wgcf --help >/dev/null && wireproxy --version
 
-COPY --from=cloudflare/cloudflared:latest /usr/local/bin/cloudflared /usr/local/bin/cloudflared
+COPY --from=cloudflare/cloudflared:2026.11.2 /usr/local/bin/cloudflared /usr/local/bin/cloudflared
 
 COPY bot.py init_admin.py docker-entrypoint.sh ./
 COPY app/ ./app/

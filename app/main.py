@@ -4,9 +4,10 @@ kết nối phụ thuộc theo hướng tiêm phụ thuộc (Dependency Injectio
 """
 from __future__ import annotations
 
+import asyncio
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import httpx
@@ -94,6 +95,16 @@ class AppContainer:
     cloudflare_tunnel: CloudflareTunnelService
     warp_proxy: WarpProxyService
     monitoring_service: MonitoringService
+    client_drain_tasks: set[asyncio.Task] = field(default_factory=set)
+
+    async def close_drained_clients(self) -> None:
+        """Hủy mọi tác vụ chờ drain `genai.Client` cũ và đóng ngay khi shutdown."""
+        for task in list(self.client_drain_tasks):
+            if not task.done():
+                task.cancel()
+        if self.client_drain_tasks:
+            await asyncio.gather(*list(self.client_drain_tasks), return_exceptions=True)
+        self.client_drain_tasks.clear()
 
 
 def build_gemini_http_options(
@@ -236,17 +247,19 @@ def build_container(
         acceptance_repo=tos_acceptance_repo,
         audit_service=audit_service,
     )
-    tos_gate = TosConsentGate(legal_service)
+    tos_gate = TosConsentGate(legal_service, maintenance_gate=maintenance_gate)
     login_history_repo = AdminLoginHistoryRepository()
 
     # Model Gemini, phiên chat, dịch vụ hỏi đáp và giám sát
     model_cooldowns = ModelCooldownTracker()
     model_registry = ModelRegistry(gemini_client, config_repo, model_cooldowns)
     session_repo = SessionRepository(db_manager, config_repo, user_locks)
+    usage_stats = UsageStats()
     lifecycle_controller = LifecycleController(
         audit_service=audit_service,
         sync_coordinator=sync_coordinator,
         session_repo=session_repo,
+        usage_stats=usage_stats,
     )
     user_lookup = DiscordUserLookupService()
     user_cooldowns = UserCooldownTracker()
@@ -260,7 +273,6 @@ def build_container(
         model_cooldowns,
         on_proxy_error=_on_gemini_proxy_error,
     )
-    usage_stats = UsageStats()
 
     async def _sync_before_memory_purge() -> dict[str, int]:
         """Bước 2 Watchdog: đẩy lượt chat chờ (`bulk_write`), bộ đếm metrics và hàng đợi Write-Behind lên Atlas."""
@@ -428,26 +440,42 @@ def build_container(
     )
 
     if managed_gemini_factory is not None:
-        async def _swap_gemini_client_route(new_proxy: Optional[str]) -> None:
-            old_client = container.gemini_client
-            new_client = managed_gemini_factory(new_proxy)
-            container.gemini_client = new_client
-            gemini_service.set_client(new_client)
-            model_registry.set_client(new_client)
-            # Đóng nhẹ client cũ để tránh rò rỉ socket trên container 488MB
+        async def _close_client_safely(client_obj: Any) -> None:
             try:
-                aio_obj = getattr(old_client, "aio", None)
+                aio_obj = getattr(client_obj, "aio", None)
                 aclose = getattr(aio_obj, "aclose", None)
                 if callable(aclose):
                     await aclose()
             except Exception:
                 pass
             try:
-                close_fn = getattr(old_client, "close", None)
+                close_fn = getattr(client_obj, "close", None)
                 if callable(close_fn):
                     close_fn()
             except Exception:
                 pass
+
+        async def _drain_and_close_client(client_obj: Any, delay_seconds: float = 30.0) -> None:
+            try:
+                await asyncio.sleep(delay_seconds)
+            except asyncio.CancelledError:
+                pass
+            finally:
+                await _close_client_safely(client_obj)
+
+        async def _swap_gemini_client_route(new_proxy: Optional[str]) -> None:
+            old_client = container.gemini_client
+            new_client = managed_gemini_factory(new_proxy)
+            container.gemini_client = new_client
+            gemini_service.set_client(new_client)
+            model_registry.set_client(new_client)
+            if old_client is not None and old_client is not new_client:
+                try:
+                    task = asyncio.create_task(_drain_and_close_client(old_client))
+                    container.client_drain_tasks.add(task)
+                    task.add_done_callback(lambda t: container.client_drain_tasks.discard(t))
+                except RuntimeError:
+                    await _close_client_safely(old_client)
 
         warp_service.register_route_hook(_swap_gemini_client_route)
 

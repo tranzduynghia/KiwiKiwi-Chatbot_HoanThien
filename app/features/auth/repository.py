@@ -33,6 +33,7 @@ class UserRepository:
         self._cache: dict[str, dict[str, Any]] = {}
         # Bản đồ chờ đồng bộ: username -> {"op": "upsert"|"delete", "doc": ...}
         self._pending: dict[str, dict[str, Any]] = {}
+        self._pending_seq: dict[str, int] = {}
         self._on_initial_admin_created = on_initial_admin_created
         self._seed_from_env()
 
@@ -108,6 +109,7 @@ class UserRepository:
             return 0
         flushed = 0
         for uname in list(self._pending.keys()):
+            seq = self._pending_seq.get(uname, 0)
             entry = self._pending[uname]
             op = entry.get("op")
             if op == "delete":
@@ -116,7 +118,8 @@ class UserRepository:
                 doc = copy.deepcopy(entry["doc"])
                 doc.pop("_id", None)
                 await self.collection.replace_one({"username": uname}, doc, upsert=True)
-            self._pending.pop(uname, None)
+            if self._pending_seq.get(uname, 0) == seq:
+                self._pending.pop(uname, None)
             flushed += 1
         return flushed
 
@@ -193,6 +196,7 @@ class UserRepository:
         uname = doc["username"]
         self._cache[uname] = copy.deepcopy(doc)
         self._pending[uname] = {"op": "upsert", "doc": copy.deepcopy(doc)}
+        self._pending_seq[uname] = self._pending_seq.get(uname, 0) + 1
 
     def stage_delete(self, username: str) -> None:
         """Xóa tài khoản khỏi RAM cache và xếp lệnh xóa vào hàng đợi đồng bộ Atlas."""
@@ -201,3 +205,4 @@ class UserRepository:
             return
         self._cache.pop(uname, None)
         self._pending[uname] = {"op": "delete"}
+        self._pending_seq[uname] = self._pending_seq.get(uname, 0) + 1

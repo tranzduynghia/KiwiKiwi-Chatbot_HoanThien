@@ -233,6 +233,8 @@ def register_chat_commands(
         try:
             # Chọn model hoặc chuỗi Auto
             is_auto = not model or model.strip().lower() == "auto"
+            if not is_auto and not model_registry.is_model_selectable(model.strip()):
+                raise UserError(f"Model `{model.strip()}` hiện đang bị ẩn hoặc không khả dụng.")
             chain = model_registry.auto_chain() if is_auto else [model.strip()]
             model_id = chain[0]
 

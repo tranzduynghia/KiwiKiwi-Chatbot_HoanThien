@@ -66,6 +66,7 @@ class LifecycleController:
         audit_service: AuditService,
         sync_coordinator: Any = None,
         session_repo: Any = None,
+        usage_stats: Any = None,
         reload_cooldown_seconds: float = RELOAD_COOLDOWN_SECONDS,
         restart_cooldown_seconds: float = RESTART_COOLDOWN_SECONDS,
         monotonic_fn: Callable[[], float] = time.monotonic,
@@ -75,6 +76,7 @@ class LifecycleController:
         self._audit = audit_service
         self._sync = sync_coordinator
         self._sessions = session_repo
+        self._usage_stats = usage_stats
         self._reload_cooldown = max(0.0, float(reload_cooldown_seconds))
         self._restart_cooldown = max(0.0, float(restart_cooldown_seconds))
         self._monotonic = monotonic_fn
@@ -140,7 +142,17 @@ class LifecycleController:
             rss_before_mb = float(self._rss_reader())
             stopped_views = self.stop_tracked_views()
 
-            # 1) Dọn sạch lệnh đã đăng ký trên CommandTree trước khi nạp lại để tránh lỗi trùng lệnh
+            # 1) Nạp lại các module lệnh TRƯỚC khi xóa cây lệnh (tránh mất sạch lệnh nếu importlib.reload lỗi)
+            reloaded_modules: list[str] = []
+            for mod_name in COMMAND_MODULE_NAMES:
+                mod = sys.modules.get(mod_name)
+                if mod is None:
+                    mod = importlib.import_module(mod_name)
+                else:
+                    mod = importlib.reload(mod)
+                reloaded_modules.append(mod_name)
+
+            # 2) Dọn sạch lệnh cũ trên CommandTree sau khi đã reload thành công rồi đăng ký lại
             tree = getattr(bot, "tree", None) if bot is not None else None
             guild_id = ""
             if bot is not None and getattr(bot, "container", None) is not None:
@@ -150,16 +162,6 @@ class LifecycleController:
                 tree.clear_commands(guild=None)
                 if guild_id.isdigit():
                     tree.clear_commands(guild=discord.Object(id=int(guild_id)))
-
-            # 2) Chỉ importlib.reload các module lệnh tương tác (tuyệt đối không động tới Gateway/WARP/Tunnel/DB)
-            reloaded_modules: list[str] = []
-            for mod_name in COMMAND_MODULE_NAMES:
-                mod = sys.modules.get(mod_name)
-                if mod is None:
-                    mod = importlib.import_module(mod_name)
-                else:
-                    mod = importlib.reload(mod)
-                reloaded_modules.append(mod_name)
 
             # 3) Đăng ký lại toàn bộ slash commands và đồng bộ lại cây lệnh nếu bot đã sẵn sàng
             synced_count = 0
@@ -310,6 +312,11 @@ class LifecycleController:
                             await asyncio.wait_for(self._sessions.flush_pending_bulk(), timeout=3.0)
                         except Exception:
                             pass
+                    if self._usage_stats is not None and hasattr(self._usage_stats, "flush_pending"):
+                        try:
+                            await asyncio.wait_for(self._usage_stats.flush_pending(), timeout=3.0)
+                        except Exception:
+                            pass
                     if self._sync is not None and hasattr(self._sync, "flush_pending"):
                         try:
                             await asyncio.wait_for(self._sync.flush_pending(), timeout=3.0)
@@ -317,7 +324,7 @@ class LifecycleController:
                             pass
                     if bot is not None and callable(getattr(bot, "close", None)):
                         try:
-                            await asyncio.wait_for(bot.close(), timeout=6.0)
+                            await asyncio.wait_for(bot.close(), timeout=15.0)
                         except Exception as exc:
                             log.warning("Lỗi nhẹ khi đóng Discord client trước Soft Restart: %s", type(exc).__name__)
                 finally:
