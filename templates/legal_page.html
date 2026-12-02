@@ -17,7 +17,7 @@
   {% for gf_url in google_fonts_urls %}
   <link rel="stylesheet" href="{{ gf_url }}" data-kiwikiwi-gfont="true" />
   {% endfor %}
-  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/css/tailwind.css?v={{ asset_version }}" />
   <link rel="stylesheet" href="/static/css/dashboard.css?v={{ asset_version }}" />
 </head>
 <body class="ox-body min-h-screen flex flex-col">

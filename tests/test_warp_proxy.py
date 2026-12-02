@@ -43,7 +43,7 @@ def test_dockerfile_and_entrypoint_install_static_wgcf_wireproxy():
     assert "/var/lib/warp-proxy" in dockerfile
     assert "cloudflare-warp" not in dockerfile
     assert "pkg.cloudflareclient.com" not in dockerfile
-    assert "COPY --from=cloudflare/cloudflared:latest /usr/local/bin/cloudflared /usr/local/bin/cloudflared" in dockerfile
+    assert "COPY --from=cloudflare/cloudflared:2026.11.2 /usr/local/bin/cloudflared /usr/local/bin/cloudflared" in dockerfile
     assert 'ENTRYPOINT ["/app/docker-entrypoint.sh"]' in dockerfile
 
     assert "warp-cli" not in entrypoint and "warp-svc" not in entrypoint

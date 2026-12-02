@@ -58,7 +58,7 @@ def create_config_router(
     @router.put("/api/config/ask")
     async def api_update_ask_config(
         payload: AskConfigPayload,
-        user: dict[str, Any] = Depends(auth_deps.require_admin),
+        user: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("ask")),
     ):
         try:
             clean_ask, clean_session = sanitize_ask_and_session(payload.ask or {}, payload.session or {})
@@ -80,7 +80,7 @@ def create_config_router(
     @router.put("/api/config/prompt")
     async def api_update_prompt_config(
         payload: PromptConfigPayload,
-        user: dict[str, Any] = Depends(auth_deps.require_admin),
+        user: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("prompt")),
     ):
         actor, actor_type = auth_deps.actor_label(user)
         updated = await config_service.update_config(
@@ -103,8 +103,13 @@ def create_config_router(
         payload: PresenceConfigPayload,
         user: dict[str, Any] = Depends(auth_deps.require_user),
     ):
-        if str(payload.status or "").strip().lower() == "dnd" and not user.get("is_admin"):
-            raise HTTPException(status_code=403, detail="Chỉ Admin được bật chế độ DND.")
+        before_cfg = await config_service.get_config(force=False)
+        before_presence = before_cfg.get("presence") if isinstance(before_cfg.get("presence"), dict) else {}
+        previous_status = str(before_presence.get("status") or "online").strip().lower()
+
+        target_status = str(payload.status or "").strip().lower()
+        if (target_status == "dnd" or previous_status == "dnd") and not user.get("is_admin"):
+            raise HTTPException(status_code=403, detail="Chỉ Admin được bật hoặc tắt chế độ DND.")
         try:
             clean_presence = sanitize_presence_config(
                 payload.status,
@@ -115,10 +120,6 @@ def create_config_router(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-        before_cfg = await config_service.get_config(force=False)
-        before_presence = before_cfg.get("presence") if isinstance(before_cfg.get("presence"), dict) else {}
-        previous_status = str(before_presence.get("status") or "online").strip().lower()
 
         actor, actor_type = auth_deps.actor_label(user)
         actor_meta = auth_deps.actor_meta(user)

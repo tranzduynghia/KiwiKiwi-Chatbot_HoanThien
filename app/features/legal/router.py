@@ -6,8 +6,6 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from urllib.parse import urlparse
-
 from app.core.security import apply_no_store_noindex_headers, is_prefetch_request
 from app.core.timezone import format_timezone_badge, resolve_request_timezone
 from app.features.auth.dependencies import AuthDependencies
@@ -29,18 +27,6 @@ def _reject_temp_prefetch(request: Request) -> None:
             status_code=403,
             detail="Prefetch/prerender bị chặn đối với trang nháp /temp.",
         )
-
-
-def _validate_csrf_origin(request: Request) -> None:
-    """Xác thực header `Origin` khớp với `Host` để chống giả mạo yêu cầu xuyên nguồn (CSRF)."""
-    origin = (request.headers.get("origin") or "").strip()
-    if not origin:
-        return
-    parsed = urlparse(origin)
-    origin_host = (parsed.netloc or "").strip().lower()
-    req_host = (request.headers.get("host") or request.url.netloc or "").strip().lower()
-    if origin_host and req_host and origin_host != req_host:
-        raise HTTPException(status_code=403, detail="Origin không hợp lệ (bảo vệ CSRF).")
 
 
 def _web_user_consent_key(user: dict[str, Any]) -> tuple[str, str]:
@@ -88,7 +74,6 @@ def create_legal_router(
         request: Request,
         admin: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("legal")),
     ):
-        _validate_csrf_origin(request)
         tz_name, tz_info = resolve_request_timezone(request.headers)
         actor, actor_type = auth_deps.actor_label(admin)
         try:
@@ -116,10 +101,8 @@ def create_legal_router(
     @router.put("/discord-prompt")
     async def api_update_discord_prompt(
         payload: UpdateDiscordPromptPayload,
-        request: Request,
-        admin: dict[str, Any] = Depends(auth_deps.require_admin),
+        admin: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("legal")),
     ):
-        _validate_csrf_origin(request)
         actor, actor_type = auth_deps.actor_label(admin)
         try:
             updated = await legal_service.update_discord_prompt_config(
@@ -145,7 +128,7 @@ def create_legal_router(
         cursor: Optional[str] = Query(default=None),
         q: str = Query(default=""),
         tz: Optional[str] = Query(default=None),
-        _user: dict[str, Any] = Depends(auth_deps.require_user),
+        _user: dict[str, Any] = Depends(auth_deps.require_section_unlocked("legal")),
     ):
         tz_name, tz_info = resolve_request_timezone(request.headers, fallback_tz=tz)
         result = await legal_service.list_acceptances(
@@ -163,10 +146,8 @@ def create_legal_router(
     @router.post("/acceptances/{discord_user_id}/revoke")
     async def api_revoke_tos_acceptance(
         discord_user_id: str,
-        request: Request,
-        admin: dict[str, Any] = Depends(auth_deps.require_admin),
+        admin: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("legal")),
     ):
-        _validate_csrf_origin(request)
         actor, actor_type = auth_deps.actor_label(admin)
         try:
             result = await legal_service.revoke_user_consent(
@@ -218,7 +199,6 @@ def create_legal_router(
         _: None = Depends(_reject_temp_prefetch),
         admin: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("temp")),
     ):
-        _validate_csrf_origin(request)
         tz_name, tz_info = resolve_request_timezone(request.headers)
         actor, actor_type = auth_deps.actor_label(admin)
         try:
@@ -252,7 +232,6 @@ def create_legal_router(
         _: None = Depends(_reject_temp_prefetch),
         admin: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("temp")),
     ):
-        _validate_csrf_origin(request)
         tz_name, tz_info = resolve_request_timezone(request.headers)
         actor, actor_type = auth_deps.actor_label(admin)
         try:

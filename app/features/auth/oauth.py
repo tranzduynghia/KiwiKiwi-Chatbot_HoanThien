@@ -18,6 +18,7 @@ DISCORD_TOKEN_URL = "https://discord.com/api/oauth2/token"
 DISCORD_USER_URL = "https://discord.com/api/users/@me"
 
 SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}(?::\d{1,5})?$")
+_ALLOWED_FALLBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "testserver"})
 
 
 class DiscordOAuthError(RuntimeError):
@@ -54,6 +55,14 @@ class DiscordOAuthService:
 
                 if not SAFE_HOST_RE.fullmatch(raw_host):
                     raw_host = (request.url.netloc or "localhost").strip()
+                host_only = raw_host.split(":", 1)[0].strip().lower()
+                if host_only not in _ALLOWED_FALLBACK_HOSTS:
+                    log.warning(
+                        "Chặn fallback Discord OAuth Redirect URI từ Host không tin cậy (%r); "
+                        "hãy đặt DASHBOARD_PUBLIC_URL hoặc DISCORD_REDIRECT_URI. Ép về localhost.",
+                        raw_host,
+                    )
+                    raw_host = "localhost"
                 redirect_uri = f"{scheme}://{raw_host}/auth/discord/callback"
         return client_id, client_secret, redirect_uri
 

@@ -171,6 +171,8 @@ class GeminiChatService:
         deadline: Optional[float] = None,
     ) -> tuple[Any, Optional[str], str, dict[str, str]]:
         """Thử tuần tự từng model sẵn sàng trong chuỗi Auto; tự động chuyển model kế tiếp khi gặp lỗi tạm thời."""
+        if not chain:
+            raise RuntimeError("Không có model nào trong chuỗi dự phòng.")
         deadline = deadline if deadline is not None else time.monotonic() + 600.0
         max_retries = int(self._config.ask_cfg().get("max_retries", 3))
         errors: dict[str, str] = {}
@@ -183,6 +185,8 @@ class GeminiChatService:
 
         last_exc: Optional[Exception] = None
         for idx, mid in enumerate(ready_models):
+            if deadline - time.monotonic() < 10.0:
+                raise asyncio.TimeoutError("Gemini total deadline nearly exhausted")
             is_last = idx == len(ready_models) - 1
             try:
                 resp, thinking_used = await self.call_model(
@@ -197,10 +201,19 @@ class GeminiChatService:
                 self._cooldowns.clear_model(mid)
                 return resp, thinking_used, mid, errors
             except (genai_errors.APIError, asyncio.TimeoutError) as exc:
+                if isinstance(exc, asyncio.TimeoutError) and (deadline - time.monotonic() < 10.0):
+                    raise
                 if not self._cooldowns.is_retryable(exc):
                     raise
                 self._cooldowns.mark_failure(mid, exc)
                 errors[mid] = self._cooldowns.failure_reason(exc)
                 last_exc = exc
                 log.warning("Model %s lỗi (%s), thử model kế tiếp", mid, errors[mid])
+            except Exception as exc:
+                if not is_last and (is_proxy_transport_error(exc) or is_transient_disconnect_error(exc)):
+                    errors[mid] = redact_secrets(f"{type(exc).__name__}: {exc}", max_len=120)
+                    last_exc = exc
+                    log.warning("Model %s lỗi kết nối (%s), thử model kế tiếp", mid, errors[mid])
+                    continue
+                raise
         raise last_exc  # type: ignore[misc]

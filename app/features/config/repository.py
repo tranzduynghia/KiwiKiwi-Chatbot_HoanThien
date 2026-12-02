@@ -7,6 +7,7 @@ import logging
 import time
 from typing import Any, Optional
 
+from app.core.security import decrypt_config_secret, encrypt_config_secret
 from app.core.settings import build_default_config, build_env_tunnel_defaults, has_env_tunnel_overrides
 from app.core.utils import deep_merge
 
@@ -46,16 +47,38 @@ class ConfigRepository:
         """Bí danh đọc trực tiếp cấu hình hiện tại trong RAM cho middleware và watcher."""
         return self._config
 
+    @staticmethod
+    def _encrypt_doc_for_db(doc: dict[str, Any]) -> dict[str, Any]:
+        """Mã hóa AEAD `cf_tunnel_token` trên bản sao tài liệu trước khi ghi xuống MongoDB Atlas."""
+        out = copy.deepcopy(doc)
+        if isinstance(out.get("tunnel"), dict) and out["tunnel"].get("cf_tunnel_token"):
+            out["tunnel"]["cf_tunnel_token"] = encrypt_config_secret(str(out["tunnel"]["cf_tunnel_token"]))
+        if out.get("cf_tunnel_token"):
+            out["cf_tunnel_token"] = encrypt_config_secret(str(out["cf_tunnel_token"]))
+        return out
+
+    @staticmethod
+    def _decrypt_doc_from_db(doc: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        """Giải mã AEAD `cf_tunnel_token` khi đọc từ MongoDB Atlas về RAM (tương thích ngược plaintext cũ)."""
+        if not isinstance(doc, dict):
+            return doc
+        out = copy.deepcopy(doc)
+        if isinstance(out.get("tunnel"), dict) and out["tunnel"].get("cf_tunnel_token"):
+            out["tunnel"]["cf_tunnel_token"] = decrypt_config_secret(str(out["tunnel"]["cf_tunnel_token"]))
+        if out.get("cf_tunnel_token"):
+            out["cf_tunnel_token"] = decrypt_config_secret(str(out["cf_tunnel_token"]))
+        return out
+
     async def attach_db(self, db: Any) -> None:
         """Gắn collection `bot_config`, nạp cấu hình và áp dụng biến môi trường Tunnel nếu MongoDB chưa lưu token."""
         self.collection = db["bot_config"]
         if self._pending_config is not None:
             return
         try:
-            existing = await self.collection.find_one({"_id": "global"})
+            existing = self._decrypt_doc_from_db(await self.collection.find_one({"_id": "global"}))
             if existing is None:
                 default_doc = build_default_config()
-                await self.collection.replace_one({"_id": "global"}, default_doc, upsert=True)
+                await self.collection.replace_one({"_id": "global"}, self._encrypt_doc_for_db(default_doc), upsert=True)
                 self._config = default_doc
                 log.info("Đã khởi tạo cấu hình mặc định trong MongoDB collection `bot_config`.")
             else:
@@ -66,7 +89,7 @@ class ConfigRepository:
                     env_tunnel = build_env_tunnel_defaults()
                     if env_tunnel.get("cf_tunnel_token") or not tunnel_node.get("cf_tunnel_enabled"):
                         merged["tunnel"] = {**tunnel_node, **env_tunnel}
-                        await self.collection.replace_one({"_id": "global"}, merged, upsert=True)
+                        await self.collection.replace_one({"_id": "global"}, self._encrypt_doc_for_db(merged), upsert=True)
                         log.info("Đã nạp sẵn cấu hình Cloudflare Tunnel từ biến môi trường vào `bot_config` (chưa có token trong MongoDB).")
                 self._config = merged
             self._loaded_at = time.monotonic()
@@ -78,7 +101,7 @@ class ConfigRepository:
         if not self.connected or self._pending_config is None:
             return 0
         seq = self._pending_seq
-        doc = copy.deepcopy(self._pending_config)
+        doc = self._encrypt_doc_for_db(self._pending_config)
         await self.collection.replace_one({"_id": "global"}, doc, upsert=True)
         if self._pending_seq == seq:
             self._pending_config = None
@@ -88,7 +111,7 @@ class ConfigRepository:
         """Đọc tài liệu `bot_config` (`_id: "global"`) mới nhất từ MongoDB Atlas mà không ghi đè RAM."""
         if not self.connected:
             return None
-        return await self.collection.find_one({"_id": "global"})
+        return self._decrypt_doc_from_db(await self.collection.find_one({"_id": "global"}))
 
     def apply_external_config(self, merged_doc: dict[str, Any]) -> None:
         """Cập nhật ngay `current_config` trong RAM từ thay đổi bên ngoài trên Atlas (không đưa vào hàng đợi đẩy ngược)."""
@@ -107,7 +130,7 @@ class ConfigRepository:
         if not force and (now - self._loaded_at) < self.cache_ttl:
             return copy.deepcopy(self._config)
         try:
-            doc = await self.collection.find_one({"_id": "global"})
+            doc = self._decrypt_doc_from_db(await self.collection.find_one({"_id": "global"}))
             if doc:
                 self._config = deep_merge(build_default_config(), doc)
                 self._loaded_at = now

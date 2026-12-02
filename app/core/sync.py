@@ -83,29 +83,35 @@ class WriteBehindSyncCoordinator:
             return counts
 
         async with self._lock:
+            from app.core.security import redact_secrets
+
             flushed_total = 0
-            try:
-                for repo in self._repositories:
+            repo_errors: list[str] = []
+            for repo in self._repositories:
+                try:
                     flushed = await repo.flush_pending()
                     if flushed:
                         counts[repo.sync_key] = counts.get(repo.sync_key, 0) + flushed
                         flushed_total += flushed
-                if flushed_total > 0:
-                    self.last_flush_at = datetime.now(timezone.utc).isoformat()
-                    self.last_flush_error = None
-                    log.info(
-                        "Đã đồng bộ %d mục từ bộ đệm RAM lên MongoDB Atlas và giải phóng RAM.",
-                        flushed_total,
+                except Exception as exc:
+                    err_msg = redact_secrets(f"{repo.sync_key}: {type(exc).__name__}: {exc}", max_len=160)
+                    repo_errors.append(err_msg)
+                    log.warning(
+                        "Lỗi đồng bộ kho `%s` lên MongoDB Atlas (tiếp tục các kho khác): %s",
+                        repo.sync_key,
+                        err_msg,
                     )
-            except Exception as exc:
-                from app.core.security import redact_secrets
 
-                self.last_flush_error = redact_secrets(f"{type(exc).__name__}: {exc}", max_len=200)
-                log.warning(
-                    "Chưa đẩy được bộ đệm RAM lên MongoDB Atlas (còn %d mục, sẽ thử lại): %s",
-                    self.pending_count,
-                    self.last_flush_error,
+            if flushed_total > 0:
+                self.last_flush_at = datetime.now(timezone.utc).isoformat()
+                log.info(
+                    "Đã đồng bộ %d mục từ bộ đệm RAM lên MongoDB Atlas và giải phóng RAM.",
+                    flushed_total,
                 )
+            if repo_errors:
+                self.last_flush_error = "; ".join(repo_errors)[:240]
+            elif flushed_total > 0:
+                self.last_flush_error = None
 
         return counts
 

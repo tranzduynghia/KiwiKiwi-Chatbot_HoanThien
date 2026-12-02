@@ -11,7 +11,12 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from app.core.security import SlidingWindowRateLimiter, is_trusted_proxy_ip
+from app.core.security import (
+    SlidingWindowRateLimiter,
+    has_valid_tunnel_secret_header,
+    is_loopback_ip,
+    is_trusted_proxy_ip,
+)
 from app.core.sync import WriteBehindSyncCoordinator
 from app.core.timezone import extract_cf_country, format_timezone_badge, resolve_request_timezone
 from app.features.auth.dependencies import (
@@ -58,12 +63,13 @@ def _normalize_step_up_tab(raw_tab: Optional[str]) -> str:
 
 
 def _extract_client_ip(request: Request) -> str:
-    """Trích xuất IP client an toàn (chỉ tin `CF-Connecting-IP`/`X-Forwarded-For` khi đến từ reverse proxy tin cậy)."""
+    """Trích xuất IP client an toàn (chỉ tin `CF-Connecting-IP` từ loopback hoặc khớp tunnel secret header)."""
     peer_host = request.client.host if request.client else "unknown"
     if is_trusted_proxy_ip(peer_host):
-        cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
-        if cf_ip:
-            return cf_ip[:64]
+        if is_loopback_ip(peer_host) or has_valid_tunnel_secret_header(request.headers):
+            cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+            if cf_ip:
+                return cf_ip[:64]
         xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
         if xff:
             return xff[:64]
@@ -306,11 +312,7 @@ def create_auth_router(
 
             allowed, _is_admin = await permission_service.can_access_dashboard(returned_uid)
             if not allowed:
-                return _login_error_redirect(
-                    f"Discord ID {returned_uid} không nằm trong danh sách được phép truy cập Dashboard.",
-                    clear_oauth_state=True,
-                    secure=is_secure,
-                )
+                return _step_up_error_redirect(target_tab, "not_authorized", request=request)
 
             if target_tab == "temp-page":
                 ok_url = "/temp?step_up=ok"
@@ -633,7 +635,7 @@ def create_auth_router(
         cursor: Optional[str] = Query(default=None),
         status: str = Query(default="all"),
         tz: Optional[str] = Query(default=None),
-        _user: dict[str, Any] = Depends(auth_deps.require_step_up_auth),
+        _user: dict[str, Any] = Depends(auth_deps.require_admin_step_up),
     ):
         tz_name, tz_info = resolve_request_timezone(request.headers, fallback_tz=tz)
         if login_history_repo is None:
@@ -662,7 +664,7 @@ def create_auth_router(
         }
 
     @router.get("/api/permissions/users")
-    async def api_list_users(user: dict[str, Any] = Depends(auth_deps.require_step_up_auth)):
+    async def api_list_users(user: dict[str, Any] = Depends(auth_deps.require_admin_step_up)):
         return {
             "items": await auth_service.list_users(),
             "can_manage": bool(user.get("is_admin")),

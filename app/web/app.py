@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-import hmac
 import ipaddress
 import logging
 import os
 import re
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -19,6 +19,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.bot.presence import apply_bot_presence, stop_presence_rotation
 from app.core.security import (
     apply_no_store_noindex_headers,
+    has_valid_tunnel_secret_header,
+    is_loopback_ip,
     is_prefetch_request,
     is_temp_draft_path,
     is_trusted_proxy_ip,
@@ -46,7 +48,7 @@ CF_RAY_RE = re.compile(r"^[A-Za-z0-9._-]{4,128}$")
 
 DASHBOARD_CSP = (
     "default-src 'self'; "
-    "script-src 'self' https://cdn.tailwindcss.com; "
+    "script-src 'self'; "
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "font-src 'self' https://fonts.gstatic.com; "
     "img-src 'self' https://cdn.discordapp.com https://media.discordapp.net data:; "
@@ -59,7 +61,7 @@ DASHBOARD_CSP = (
 
 
 def _has_valid_cloudflare_headers(request: Request) -> bool:
-    """Xác thực header cạnh Cloudflare (Cf-Ray / CF-Connecting-IP) và tùy chọn header bí mật nội bộ."""
+    """Xác thực đồng thời header cạnh Cloudflare (`Cf-Ray` AND `CF-Connecting-IP`) và tùy chọn header bí mật nội bộ."""
     cf_ray = (request.headers.get("cf-ray") or "").strip()
     cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
 
@@ -72,15 +74,40 @@ def _has_valid_cloudflare_headers(request: Request) -> bool:
         except ValueError:
             ip_valid = False
 
-    if not (ray_valid or ip_valid):
+    if not (ray_valid and ip_valid):
         return False
 
     # Tùy chọn tăng cường: kiểm tra thêm header bí mật do Cloudflare Transform Rule / Origin Rule chèn
     secret_header_name = (os.getenv("CLOUDFLARE_TUNNEL_SECRET_HEADER") or "").strip()
     secret_header_value = (os.getenv("CLOUDFLARE_TUNNEL_SECRET_VALUE") or "").strip()
     if secret_header_name and secret_header_value:
-        provided = (request.headers.get(secret_header_name) or "").strip()
-        if not provided or not hmac.compare_digest(provided, secret_header_value):
+        return has_valid_tunnel_secret_header(request.headers)
+
+    return True
+
+
+def _is_csrf_valid(request: Request) -> bool:
+    """Kiểm tra CSRF tập trung cho mọi phương thức thay đổi trạng thái (chặn Origin: null, cross-site và lệch Host)."""
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site == "cross-site":
+        return False
+
+    req_host = (request.headers.get("host") or request.url.netloc or "").strip().lower()
+    origin = (request.headers.get("origin") or "").strip()
+    if origin:
+        if origin.lower() == "null":
+            return False
+        parsed_origin = urlparse(origin)
+        origin_host = (parsed_origin.netloc or "").strip().lower()
+        if not origin_host or not req_host or origin_host != req_host:
+            return False
+        return True
+
+    referer = (request.headers.get("referer") or "").strip()
+    if referer:
+        parsed_referer = urlparse(referer)
+        referer_host = (parsed_referer.netloc or "").strip().lower()
+        if not referer_host or not req_host or referer_host != req_host:
             return False
 
     return True
@@ -107,6 +134,21 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
     )
     if getattr(container, "config_repo", None) is not None and hasattr(container.auth_deps, "set_config_repo"):
         container.auth_deps.set_config_repo(container.config_repo)
+    init_cfg = getattr(getattr(container, "config_repo", None), "current_config", None) or {}
+    init_tunnel = init_cfg.get("tunnel") if isinstance(init_cfg.get("tunnel"), dict) else {}
+    init_tunnel_only = (
+        bool(init_cfg.get("tunnel_only_inbound", False))
+        if "tunnel_only_inbound" in init_cfg
+        else bool(init_tunnel.get("tunnel_only_inbound", False))
+    )
+    if init_tunnel_only and not (
+        (os.getenv("CLOUDFLARE_TUNNEL_SECRET_HEADER") or "").strip()
+        and (os.getenv("CLOUDFLARE_TUNNEL_SECRET_VALUE") or "").strip()
+    ):
+        log.warning(
+            "tunnel_only_inbound đang bật nhưng chưa cấu hình CLOUDFLARE_TUNNEL_SECRET_HEADER/VALUE — "
+            "khuyến nghị cấu hình header bí mật khi chạy sau reverse proxy."
+        )
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
     def _error_code_for_status(status_code: int) -> str:
@@ -188,7 +230,7 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
                         return JSONResponse({"detail": detail}, status_code=403)
                     return PlainTextResponse(detail, status_code=403)
 
-        # 1b) Áp dụng động `proxy_headers` (chỉ tin X-Forwarded-Proto / X-Forwarded-For / CF-Connecting-IP từ proxy tin cậy)
+        # 1b) Áp dụng động `proxy_headers` (chỉ tin CF-Connecting-IP từ loopback hoặc khớp tunnel secret header)
         proxy_headers_enabled = (
             bool(current_config.get("proxy_headers", False))
             if "proxy_headers" in current_config
@@ -200,8 +242,9 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
                 request.scope["scheme"] = forwarded_proto
                 if hasattr(request, "_url"):
                     delattr(request, "_url")
+            trust_cf_ip = is_loopback_ip(raw_peer_host) or has_valid_tunnel_secret_header(request.headers)
             forwarded_ip = (
-                (request.headers.get("cf-connecting-ip") or "").strip()
+                ((request.headers.get("cf-connecting-ip") or "").strip() if trust_cf_ip else "")
                 or (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
             )
             if forwarded_ip:
@@ -210,6 +253,13 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
                     request.scope["client"] = (forwarded_ip, 0)
                 except ValueError:
                     pass
+
+        # 1c) Kiểm tra CSRF tập trung cho toàn bộ phương thức thay đổi trạng thái (kể cả /auth/logout)
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            if not _is_csrf_valid(request):
+                if request.url.path.startswith("/api/") or request.url.path.startswith("/auth/"):
+                    return JSONResponse({"ok": False, "code": "LOCKED", "locked": True}, status_code=403)
+                return PlainTextResponse("Origin không hợp lệ (bảo vệ CSRF).", status_code=403)
 
         # 2) Giới hạn kích thước thân request (chống DoS OOM trên container 488MB)
         if request.method in ("POST", "PUT", "PATCH"):

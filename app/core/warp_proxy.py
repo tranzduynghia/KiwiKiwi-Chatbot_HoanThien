@@ -975,6 +975,27 @@ class WarpProxyService:
                 await self._apply_route_hooks(None)
             return was_using_proxy
 
+    async def run_recovery_loop(
+        self,
+        is_closed: Callable[[], bool],
+        *,
+        interval_seconds: float = 60.0,
+    ) -> None:
+        """Tác vụ nền định kỳ kiểm tra và tự khôi phục định tuyến WARP khi cổng loopback phục hồi."""
+        interval = max(1.0, float(interval_seconds))
+        try:
+            while not is_closed():
+                await asyncio.sleep(interval)
+                if is_closed():
+                    break
+                if self._enabled and not self._connected:
+                    try:
+                        await self.refresh_status(force=True)
+                    except Exception as exc:
+                        log.debug("Lỗi kiểm tra khôi phục WARP định kỳ: %s", type(exc).__name__)
+        except asyncio.CancelledError:
+            return
+
     def status_snapshot(self) -> dict[str, Any]:
         """Xuất telemetry gọn nhẹ về WARP (wireproxy) cho API `/api/status` và Dashboard (không chứa bí mật, khóa, IP thô hay đường dẫn nội bộ)."""
         active = self.is_active

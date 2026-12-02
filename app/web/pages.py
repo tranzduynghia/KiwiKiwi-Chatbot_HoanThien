@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import time
 from typing import Any, Callable, Optional
@@ -30,15 +31,17 @@ def _resolve_build_sha() -> str:
         if cleaned:
             return cleaned
     try:
-        out = subprocess.check_output(
-            ["git", "rev-parse", "--short=10", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            timeout=1.5,
-            text=True,
-        ).strip()
-        cleaned = re.sub(r"[^A-Za-z0-9_-]", "", out)[:12]
-        if cleaned:
-            return cleaned
+        git_bin = shutil.which("git")
+        if git_bin:
+            out = subprocess.check_output(
+                [git_bin, "rev-parse", "--short=10", "HEAD"],
+                stderr=subprocess.DEVNULL,
+                timeout=1.5,
+                text=True,
+            ).strip()
+            cleaned = re.sub(r"[^A-Za-z0-9_-]", "", out)[:12]
+            if cleaned:
+                return cleaned
     except Exception:
         pass
     return str(int(time.time()))
@@ -48,23 +51,6 @@ def _resolve_build_sha() -> str:
 BUILD_SHA = _resolve_build_sha()
 ASSET_VERSION = BUILD_SHA
 PUBLIC_LEGAL_CACHE_CONTROL = "public, s-maxage=86400, stale-while-revalidate=60"
-
-# Loại bỏ mọi comment HTML (<!-- ... -->) ngoài khối script/style/textarea để DevTools hoàn toàn sạch
-_HTML_PROTECTED_BLOCK_RE = re.compile(
-    r"(<(?:script|style|textarea)\b[^>]*>.*?</(?:script|style|textarea)>)",
-    re.IGNORECASE | re.DOTALL,
-)
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-
-
-def _strip_html_comments(html_text: str) -> str:
-    """Gỡ bỏ comment HTML ở runtime mà không chạm tới nội dung bên trong `<script>`, `<style>` hoặc `<textarea>`."""
-    if not html_text or "<!--" not in html_text:
-        return html_text
-    parts = _HTML_PROTECTED_BLOCK_RE.split(html_text)
-    for idx in range(0, len(parts), 2):
-        parts[idx] = _HTML_COMMENT_RE.sub("", parts[idx])
-    return "".join(parts)
 
 
 def _extract_bot_branding(bot: Any) -> tuple[str, str]:
@@ -109,10 +95,10 @@ def _sanitize_login_error(error: Optional[str]) -> Optional[str]:
 
 
 def _render_template(templates: Jinja2Templates, request: Request, name: str, context: dict[str, Any]):
-    """Render template Jinja2 và gỡ bỏ mọi comment HTML ở runtime trước khi trả về trình duyệt."""
+    """Render template Jinja2 trực tiếp (toàn bộ template dùng `{# ... #}` và nội dung CMS đã được `nh3` lọc comment)."""
     template = templates.get_template(name)
     rendered = template.render({"request": request, **context})
-    return HTMLResponse(content=_strip_html_comments(rendered))
+    return HTMLResponse(content=rendered)
 
 
 def create_pages_router(

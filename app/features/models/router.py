@@ -37,7 +37,7 @@ def create_models_router(
     @router.put("/api/config/models")
     async def api_update_models_config(
         payload: ModelsConfigPayload,
-        user: dict[str, Any] = Depends(auth_deps.require_admin),
+        user: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("models")),
     ):
         clean_models = sanitize_models_config(payload)
         actor, actor_type = auth_deps.actor_label(user)

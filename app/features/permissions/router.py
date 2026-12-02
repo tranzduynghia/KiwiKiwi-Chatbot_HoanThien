@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from typing import Any, Optional
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -11,18 +10,6 @@ from app.core.timezone import format_timezone_badge, resolve_request_timezone
 from app.features.permissions.blacklist import BlacklistEntryPayload
 from app.features.permissions.schemas import DiscordPermissionPayload
 from app.features.permissions.service import PermissionService
-
-
-def _validate_csrf_origin(request: Request) -> None:
-    """Xác thực header `Origin` khớp với `Host` để chống giả mạo yêu cầu xuyên nguồn (CSRF)."""
-    origin = (request.headers.get("origin") or "").strip()
-    if not origin:
-        return
-    parsed = urlparse(origin)
-    origin_host = (parsed.netloc or "").strip().lower()
-    req_host = (request.headers.get("host") or request.url.netloc or "").strip().lower()
-    if origin_host and req_host and origin_host != req_host:
-        raise HTTPException(status_code=403, detail="Origin không hợp lệ (bảo vệ CSRF).")
 
 
 def create_permissions_router(
@@ -122,10 +109,8 @@ def create_permissions_router(
     @router.post("/api/permissions/blacklist")
     async def api_upsert_blacklist(
         payload: BlacklistEntryPayload,
-        request: Request,
         admin: dict[str, Any] = Depends(auth_deps.require_admin_step_up),
     ):
-        _validate_csrf_origin(request)
         if blacklist_service is None:
             raise HTTPException(status_code=503, detail="Dịch vụ danh sách đen chưa sẵn sàng.")
         actor, actor_type = auth_deps.actor_label(admin)
@@ -151,10 +136,8 @@ def create_permissions_router(
     @router.delete("/api/permissions/blacklist/{discord_user_id}")
     async def api_delete_blacklist(
         discord_user_id: str,
-        request: Request,
-        admin: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("perms")),
+        admin: dict[str, Any] = Depends(auth_deps.require_admin_step_up),
     ):
-        _validate_csrf_origin(request)
         if blacklist_service is None:
             raise HTTPException(status_code=503, detail="Dịch vụ danh sách đen chưa sẵn sàng.")
         actor, actor_type = auth_deps.actor_label(admin)

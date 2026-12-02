@@ -169,7 +169,14 @@ async def test_atlas_external_tunnel_hot_reload_and_zero_cache_middleware(fake_d
         # Middleware đọc động `current_config` -> request kế tiếp không có header CF lập tức bị chặn 403
         assert client.get("/api/status").status_code == 403
         assert client.get("/health").status_code == 200
-        assert client.get("/api/status", headers={"Cf-Ray": "atlas-sync-ray-1"}).status_code == 200
+        assert client.get("/api/status", headers={"Cf-Ray": "atlas-sync-ray-1"}).status_code == 403
+        assert (
+            client.get(
+                "/api/status",
+                headers={"Cf-Ray": "atlas-sync-ray-1", "CF-Connecting-IP": "203.0.113.10"},
+            ).status_code
+            == 200
+        )
 
         # 2) Chỉ tắt `tunnel_only_inbound` trực tiếp trên Atlas (tình huống cứu hộ .code.run) -> mở khóa tức thì KHÔNG restart cloudflared
         remote_doc = await fake_db["bot_config"].find_one({"_id": "global"})
@@ -218,7 +225,14 @@ async def test_atlas_external_tunnel_hot_reload_and_zero_cache_middleware(fake_d
         sync5 = await watcher.poll_once()
         assert sync5["changed"] is True
         assert client.get("/api/status").status_code == 403
-        assert client.get("/api/status", headers={"CF-Connecting-IP": "198.51.100.2"}).status_code == 200
+        assert client.get("/api/status", headers={"CF-Connecting-IP": "198.51.100.2"}).status_code == 403
+        assert (
+            client.get(
+                "/api/status",
+                headers={"Cf-Ray": "atlas-sync-ray-2", "CF-Connecting-IP": "198.51.100.2"},
+            ).status_code
+            == 200
+        )
 
         # Kiểm tra Audit Log đã ghi lại các bản ghi có `source == "MongoDB Atlas External Sync"` và KHÔNG lộ token gốc
         audit_logs = await container.audit_service.list_logs(limit=20)

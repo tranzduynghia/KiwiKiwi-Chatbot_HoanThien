@@ -1,11 +1,12 @@
-"""Bộ lọc làm sạch HTML Rich-Text thuần thư viện chuẩn Python (`html.parser`), không phụ thuộc thư viện ngoài."""
+"""Bộ lọc làm sạch HTML Rich-Text chuẩn HTML5 bằng `nh3` (chống mXSS & XSS)."""
 from __future__ import annotations
 
 import html
 import re
-from html.parser import HTMLParser
 from typing import Optional
 from urllib.parse import quote_plus
+
+import nh3
 
 ALLOWED_TAGS = frozenset({
     "p",
@@ -46,7 +47,7 @@ DROP_CONTENT_TAGS = frozenset({
     "template",
 })
 
-SAFE_HREF_RE = re.compile(r"^(?:/(?!/)|https://)", re.IGNORECASE)
+SAFE_HREF_RE = re.compile(r"^(?:/(?![/\\])|https://)", re.IGNORECASE)
 
 # Chỉ cho phép 4 thuộc tính CSS inline an toàn
 ALLOWED_STYLE_PROPS = frozenset({"font-family", "font-size", "text-align", "color"})
@@ -162,89 +163,35 @@ def sanitize_href(raw_href: Optional[str]) -> str:
     return cleaned[:512]
 
 
-class _AllowlistHTMLSanitizer(HTMLParser):
-    """Trình phân tích HTML theo danh sách trắng (allowlist) dùng thuần `html.parser`."""
+_EXTERNAL_ANCHOR_RE = re.compile(r'<a\s+([^>]*href="https://[^"]*"[^>]*)>', re.IGNORECASE)
 
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self._out: list[str] = []
-        self._open_stack: list[str] = []
-        self._drop_depth: int = 0
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
-        t = tag.lower()
-        if t in DROP_CONTENT_TAGS:
-            self._drop_depth += 1
-            return
-        if self._drop_depth > 0 or t not in ALLOWED_TAGS:
-            return
+def _filter_legal_attribute(tag: str, attr: str, value: str) -> Optional[str]:
+    """Lọc từng thuộc tính HTML qua allowlist `style` và `href` trước khi `nh3` xuất HTML5."""
+    if attr == "style":
+        cleaned_style = sanitize_inline_style(value)
+        return cleaned_style or None
+    if tag == "a" and attr == "href":
+        cleaned_href = sanitize_href(value)
+        return cleaned_href or None
+    return None
 
-        attr_map = {k.lower(): (v or "") for k, v in attrs if k and not k.lower().startswith("on")}
-        safe_attrs: list[str] = []
 
-        style_val = sanitize_inline_style(attr_map.get("style"))
-        if style_val:
-            escaped_style = (
-                style_val.replace("&", "&amp;")
-                .replace('"', "&quot;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-            )
-            safe_attrs.append(f'style="{escaped_style}"')
+def _ensure_external_link_rel(cleaned_html: str) -> str:
+    """Gắn `target="_blank" rel="noopener noreferrer"` cho mọi liên kết `https://` đã được lọc."""
+    def _add_rel(match: re.Match[str]) -> str:
+        attrs = match.group(1).strip()
+        if "target=" not in attrs.lower():
+            attrs += ' target="_blank"'
+        if "rel=" not in attrs.lower():
+            attrs += ' rel="noopener noreferrer"'
+        return f"<a {attrs}>"
 
-        if t == "a":
-            href_val = sanitize_href(attr_map.get("href"))
-            if href_val:
-                safe_attrs.append(f'href="{html.escape(href_val, quote=True)}"')
-                if href_val.lower().startswith("https://"):
-                    safe_attrs.append('target="_blank"')
-                    safe_attrs.append('rel="noopener noreferrer"')
-
-        attr_str = (" " + " ".join(safe_attrs)) if safe_attrs else ""
-        if t in VOID_TAGS:
-            self._out.append(f"<{t}{attr_str} />")
-        else:
-            self._out.append(f"<{t}{attr_str}>")
-            self._open_stack.append(t)
-
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
-        t = tag.lower()
-        if t in DROP_CONTENT_TAGS or self._drop_depth > 0 or t not in ALLOWED_TAGS:
-            return
-        if t in VOID_TAGS:
-            self.handle_starttag(t, attrs)
-        else:
-            self.handle_starttag(t, attrs)
-            self.handle_endtag(t)
-
-    def handle_endtag(self, tag: str) -> None:
-        t = tag.lower()
-        if t in DROP_CONTENT_TAGS:
-            if self._drop_depth > 0:
-                self._drop_depth -= 1
-            return
-        if self._drop_depth > 0 or t not in ALLOWED_TAGS or t in VOID_TAGS:
-            return
-        if t in self._open_stack:
-            while self._open_stack:
-                top = self._open_stack.pop()
-                self._out.append(f"</{top}>")
-                if top == t:
-                    break
-
-    def handle_data(self, data: str) -> None:
-        if self._drop_depth > 0 or not data:
-            return
-        self._out.append(html.escape(data, quote=False))
-
-    def finish(self) -> str:
-        while self._open_stack:
-            self._out.append(f"</{self._open_stack.pop()}>")
-        return "".join(self._out).strip()
+    return _EXTERNAL_ANCHOR_RE.sub(_add_rel, cleaned_html)
 
 
 def sanitize_legal_html(raw_html: Optional[str], *, max_length: int = 48000) -> str:
-    """Làm sạch nội dung HTML Rich-Text bằng allowlist `html.parser`; nếu là văn bản thuần thì bọc `<p>` an toàn."""
+    """Làm sạch nội dung HTML Rich-Text chuẩn HTML5 bằng `nh3`; nếu là văn bản thuần thì bọc `<p>` an toàn."""
     text = str(raw_html or "").replace("\r\n", "\n").strip()
     if not text:
         return ""
@@ -259,10 +206,17 @@ def sanitize_legal_html(raw_html: Optional[str], *, max_length: int = 48000) -> 
             for p in paragraphs
         )
 
-    parser = _AllowlistHTMLSanitizer()
-    parser.feed(text)
-    parser.close()
-    cleaned = parser.finish()
+    cleaned = nh3.clean(
+        text,
+        tags=set(ALLOWED_TAGS),
+        clean_content_tags=set(DROP_CONTENT_TAGS),
+        attributes={"*": {"style"}, "a": {"href"}},
+        attribute_filter=_filter_legal_attribute,
+        strip_comments=True,
+        link_rel=None,
+        url_schemes={"https"},
+    )
+    cleaned = _ensure_external_link_rel(cleaned)
     for _ in range(4):
         next_cleaned = _EMPTY_INLINE_RE.sub("", cleaned)
         if next_cleaned == cleaned:

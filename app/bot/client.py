@@ -114,6 +114,7 @@ class AskBot(discord.Client):
         self._web_task: Optional[asyncio.Task] = None
         self._memory_watchdog_task: Optional[asyncio.Task] = None
         self._atlas_config_watcher_task: Optional[asyncio.Task] = None
+        self._warp_recovery_task: Optional[asyncio.Task] = None
         self.container.memory_watchdog.attach_bot(self)
         self.container.atlas_config_watcher.attach_presence_hook(
             lambda presence_cfg: apply_bot_presence(self, presence_cfg)
@@ -222,6 +223,10 @@ class AskBot(discord.Client):
         self._memory_watchdog_task = self.loop.create_task(
             self.container.memory_watchdog.run_forever(self.is_closed)
         )
+        if getattr(self.container, "warp_proxy", None) is not None and hasattr(self.container.warp_proxy, "run_recovery_loop"):
+            self._warp_recovery_task = self.loop.create_task(
+                self.container.warp_proxy.run_recovery_loop(self.is_closed, interval_seconds=60.0)
+            )
 
         synced: list[app_commands.AppCommand] = []
         try:
@@ -285,6 +290,7 @@ class AskBot(discord.Client):
         if db is None:
             return
         self.container.usage_stats.attach_db(db)
+        await self.container.usage_stats.restore_from_db()
         await self.container.session_repo.attach_db(db)
         await self.container.sync_coordinator.attach_db(db)
         if getattr(self.container, "legal_doc_repo", None) is not None:
@@ -303,6 +309,14 @@ class AskBot(discord.Client):
         """Chặn các tương tác nút bấm / modal từ tài khoản bị blacklist (ưu tiên cao nhất) hoặc khi đang bật chế độ bảo trì DND."""
         gate = getattr(self.container, "maintenance_gate", None)
         if gate is None:
+            return
+        try:
+            if getattr(interaction, "extras", None) and interaction.extras.get("gates_passed"):
+                return
+        except Exception:
+            pass
+        resp = getattr(interaction, "response", None)
+        if resp is not None and resp.is_done():
             return
         itype = getattr(interaction, "type", None)
         if itype in (discord.InteractionType.component, discord.InteractionType.modal_submit):
@@ -348,6 +362,7 @@ class AskBot(discord.Client):
 
     async def config_sync_worker(self) -> None:
         """Kiểm tra MongoDB Atlas mỗi 5 giây: tự kết nối lại nếu đứt và xả bộ đệm RAM lên Atlas."""
+        last_stats_flush = time.monotonic()
         while not self.is_closed():
             await asyncio.sleep(5)
             try:
@@ -357,6 +372,10 @@ class AskBot(discord.Client):
                     await self.container.sync_coordinator.flush_pending()
                 if self.container.session_repo.ok and self.container.session_repo.pending_turn_count > 0:
                     await self.container.session_repo.flush_pending_bulk()
+                now = time.monotonic()
+                if now - last_stats_flush >= 60.0 and self.container.usage_stats.dirty:
+                    await self.container.usage_stats.flush_pending()
+                    last_stats_flush = now
             except Exception as exc:
                 log.warning("Lỗi vòng lặp đồng bộ bộ đệm RAM -> MongoDB Atlas: %s", exc)
 
@@ -412,13 +431,15 @@ class AskBot(discord.Client):
     async def close(self) -> None:
         """Dừng Cloudflare Tunnel, AtlasConfigWatcher, MemoryWatchdog, tác vụ luân phiên Presence, Web Dashboard, MongoDB Atlas và đóng client Discord."""
         stop_presence_rotation(self)
-        if self._atlas_config_watcher_task is not None and not self._atlas_config_watcher_task.done():
-            self._atlas_config_watcher_task.cancel()
-        if self._memory_watchdog_task is not None and not self._memory_watchdog_task.done():
-            self._memory_watchdog_task.cancel()
-        await self.container.cloudflare_tunnel.stop()
+        for bg_task in (self._atlas_config_watcher_task, self._memory_watchdog_task, self._warp_recovery_task):
+            if bg_task is not None and not bg_task.done():
+                bg_task.cancel()
+        teardown_coros = [self.container.cloudflare_tunnel.stop()]
         if getattr(self.container, "warp_proxy", None) is not None:
-            await self.container.warp_proxy.shutdown()
+            teardown_coros.append(self.container.warp_proxy.shutdown())
+        if hasattr(self.container, "close_drained_clients"):
+            teardown_coros.append(self.container.close_drained_clients())
+        await asyncio.gather(*teardown_coros, return_exceptions=True)
         if self._web_server is not None:
             self._web_server.should_exit = True
         if self._web_task is not None:
