@@ -1,6 +1,6 @@
 # KiwiKiwi Gemini Discord Bot + Web Dashboard (MongoDB Atlas)
 
-Bot Discord AI sử dụng Gemini API kết hợp **Web Dashboard quản trị thời gian thực** (FastAPI + Tailwind CDN) chạy chung tiến trình bot và đồng bộ hoàn toàn qua **MongoDB Atlas**.
+Bot Discord AI sử dụng Gemini API kết hợp **Web Dashboard quản trị thời gian thực** (FastAPI + Tailwind CSS tĩnh cục bộ) chạy chung tiến trình bot và đồng bộ hoàn toàn qua **MongoDB Atlas**.
 
 ## Tính năng nổi bật
 
@@ -10,11 +10,11 @@ Bot Discord AI sử dụng Gemini API kết hợp **Web Dashboard quản trị t
   2. **Login with Discord (OAuth2)**: kiểm tra CSRF `state` qua cookie đã ký HMAC-SHA256, chống Host Header Poisoning, và chỉ cho phép truy cập nếu Discord User ID nằm trong danh sách có quyền Admin hoặc Dashboard trên MongoDB (`discord_permissions`).
 - **Cloudflare Tunnel (`cloudflared`) tích hợp sẵn**:
   - Hỗ trợ cả **Named Tunnel** (truyền token qua biến môi trường cô lập `TUNNEL_TOKEN`, không lộ trên CLI `argv`) và **Quick Tunnel** (`trycloudflare.com`).
-  - Tùy chọn `tunnel_only_inbound`: khóa truy cập trực tiếp bằng kiểm tra biên tin cậy reverse proxy (`TRUSTED_PROXY_IPS`) kết hợp header Cloudflare (`Cf-Ray` / `CF-Connecting-IP`) và tùy chọn header bí mật nội bộ (luôn giữ mở `/health`).
+  - Tùy chọn `tunnel_only_inbound`: khóa truy cập trực tiếp bằng kiểm tra biên tin cậy reverse proxy (`TRUSTED_PROXY_IPS`) kết hợp đồng thời cả hai header Cloudflare (`Cf-Ray` và `CF-Connecting-IP`) cùng tùy chọn header bí mật nội bộ (luôn giữ mở `/health`).
 - **Memory Watchdog (Container 488MB RAM)**: Duy trì vùng đệm dự phòng 20MB và tự động thực thi quy trình 4 bước *Sync-Before-Purge* khi RAM chạm ngưỡng 464MB.
 - **Bảo mật & Zero-Secret / Zero-Hash Policy**:
-  - Mọi API `/api/*` và `/auth/*` đều được bảo vệ bởi RBAC (`require_user` / `require_admin`), giới hạn tốc độ đăng nhập (5 lần/phút -> `429`), giới hạn kích thước payload (`256 KB`), tắt `/docs`, `/redoc`, `/openapi.json`, và gắn đầy đủ HTTP Security Headers (`CSP`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `HSTS`).
-  - Không bao giờ trả về bí mật (`cf_tunnel_token`, `GEMINI_API_KEY`, `DISCORD_TOKEN`, `MONGODB_URI`), tiền tố token hay chuỗi băm (`password_hash`, `token_hash`, `salt`) qua API/HTML/Audit Log — chỉ trả cờ boolean (VD: `has_cf_tunnel_token: true`) và hiển thị giữ chỗ tĩnh `••••••••••••`.
+  - Mọi API `/api/*` và `/auth/*` đều được bảo vệ bởi RBAC (`require_user` / `require_admin` / Step-up Auth), kiểm tra CSRF tập trung (`Sec-Fetch-Site`, `Origin`, `Referer`, chặn `Origin: null`, phủ cả `/auth/logout`), giới hạn tốc độ đăng nhập (5 lần/phút -> `429`), giới hạn kích thước payload stream (`256 KB`), tắt `/docs`, `/redoc`, `/openapi.json`, làm sạch HTML Legal CMS chuẩn HTML5 bằng `nh3`, và gắn đầy đủ HTTP Security Headers (`CSP` với `script-src 'self'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `HSTS`).
+  - `cf_tunnel_token` được mã hóa AEAD (`AES-256-GCM`, tiền tố `enc:v1:`) trước khi ghi xuống MongoDB Atlas. Không bao giờ trả về bí mật (`cf_tunnel_token`, `GEMINI_API_KEY`, `DISCORD_TOKEN`, `MONGODB_URI`), tiền tố token hay chuỗi băm (`password_hash`, `token_hash`, `salt`) qua API/HTML/Audit Log — chỉ trả cờ boolean (VD: `has_cf_tunnel_token: true`) và hiển thị giữ chỗ tĩnh `••••••••••••`.
 - **Giám sát trạng thái trực tiếp & Audit Log**: Online/Offline, Ping Discord, Uptime, RAM container/RSS, CPU, số server, tình trạng Gemini API + chuỗi Auto + cooldown, MongoDB Atlas ping/storage/sessions, tra cứu phiên chat và nhật ký chỉnh sửa `audit_logs`.
 
 ## 1. Biến môi trường cần bổ sung (`.env`)
@@ -29,6 +29,7 @@ Sao chép `_.env.example` thành `.env` (hoặc cấu hình trong Environment Va
 | `MONGODB_DB` | Không | Tên database (mặc định `gemini_bot`) |
 | `PORT` | Không | Cổng chạy Web Dashboard & `/health` (mặc định `10000`) |
 | `SESSION_SECRET` | Nên đặt | Chuỗi bí mật >= 32 ký tự để ký HMAC-SHA256 cookie phiên. Tạo bằng: `python -c "import secrets; print(secrets.token_hex(32))"` |
+| `CONFIG_ENCRYPTION_KEY` | Nên đặt | Khóa bí mật mã hóa AEAD (`AES-256-GCM`) cho `cf_tunnel_token` trong MongoDB (nếu bỏ trống sẽ fallback dùng `SESSION_SECRET`) |
 | `PASSWORD_PEPPER` | Nên đặt | Khóa bí mật tiền băm mật khẩu bằng HMAC-SHA256 trước khi đưa vào `scrypt` (tự động nâng cấp mượt hash cũ khi đăng nhập, không lưu vào MongoDB). Tạo bằng: `python -c "import secrets; print(secrets.token_hex(32))"` |
 | `SESSION_MAX_AGE_SECONDS` | Không | Thời hạn cookie phiên tính bằng giây (mặc định `86400` = 24 giờ, kẹp trong `300..604800`) |
 | `DASHBOARD_PUBLIC_URL` | Khi dùng OAuth2 | URL công khai của Dashboard (VD: `https://bot.northflank.app`, không có `/` ở cuối) |
@@ -41,7 +42,7 @@ Sao chép `_.env.example` thành `.env` (hoặc cấu hình trong Environment Va
 | `TRUST_PROXY_HEADERS` | Không | `true` = bật sẵn đọc `X-Forwarded-Proto` / `X-Forwarded-For` / `CF-Connecting-IP` từ proxy tin cậy |
 | `TRUSTED_PROXY_IPS` | Không | Danh sách IP/CIDR reverse proxy tin cậy cách nhau dấu phẩy (mặc định chỉ loopback `127.0.0.1/8`, `::1/128` cho `cloudflared` nội bộ) |
 | `CLOUDFLARE_TUNNEL_SECRET_HEADER` / `CLOUDFLARE_TUNNEL_SECRET_VALUE` | Không | Cặp tên/giá trị header bí mật bổ sung do Cloudflare Transform Rule chèn khi bật `tunnel_only_inbound` |
-| `OUTBOUND_PROXY_URL` | Không | Ghi đè URL proxy outbound cho Discord & Gemini SDK (mặc định tự phát hiện WARP tại `http://127.0.0.1:40000`) |
+| `OUTBOUND_PROXY_URL` | Không | Ghi đè URL proxy outbound cho Discord & Gemini SDK (mặc định tự phát hiện WARP tại `socks5h://127.0.0.1:40000`) |
 | `WARP_ENABLED` / `WARP_OUTBOUND_ENABLED` | Không | Bật/tắt Cloudflare WARP User-Space Proxy (`127.0.0.1:40000`) khi khởi động container và mặc định trên Dashboard (mặc định `true`, tự động fallback Direct nếu không kết nối được; MongoDB Atlas luôn giữ TLS trực tiếp) |
 | `WARP_PROXY_PORT` | Không | Cổng cục bộ của WARP user-space proxy (mặc định `40000`) |
 | `WARP_LICENSE_KEY` / `WARP_CONNECTOR_TOKEN` | Tuỳ chọn | License key WARP+ hoặc Zero Trust WARP Connector token (chỉ đọc lúc container khởi động, không bao giờ lưu DB hay lộ qua API) |
@@ -104,4 +105,9 @@ Chạy bộ kiểm thử tự động (bao gồm kiểm thử bảo mật):
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
 pytest -v
+```
+
+Nếu bạn chỉnh sửa class Tailwind trong `templates/` hoặc `static/js/`, biên dịch lại tệp CSS tĩnh trước khi commit:
+```bash
+npx tailwindcss@3 -i static/css/tailwind.input.css -o static/css/tailwind.css --minify
 ```
