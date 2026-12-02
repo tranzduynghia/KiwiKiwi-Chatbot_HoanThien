@@ -7,6 +7,7 @@
 
 import { apiRequest, escapeHtml, sanitizeHttpUrl, showToast } from "../../core/api.js";
 import { closeModalAnimated, openModalAnimated } from "../../core/modalTransition.js";
+import { buildLockCardElement } from "../../core/stepUp.js";
 
 const PAGE_SIZE = 50;
 
@@ -85,43 +86,17 @@ export function createSessionsTabController({ isStepUpUnlocked, onRequestUnlock 
     const root = document.getElementById("sessions-content-root");
     if (!root) return;
     root.replaceChildren();
-
-    const card = document.createElement("div");
-    card.className = "stepup-lock-card text-center max-w-lg mx-auto space-y-4";
-
-    const iconWrap = document.createElement("div");
-    iconWrap.className = "stepup-shield-icon inline-flex items-center justify-center w-12 h-12 mx-auto";
-    iconWrap.setAttribute("aria-hidden", "true");
-    iconWrap.innerHTML = `
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-      </svg>
-    `;
-
-    const title = document.createElement("h3");
-    title.className = "text-base font-semibold stepup-text-primary";
-    title.textContent = "Mục Tra cứu phiên chat đang được khóa";
-
-    const desc = document.createElement("p");
-    desc.className = "text-xs stepup-text-muted leading-relaxed";
-    desc.textContent =
-      "Lịch sử hội thoại người dùng chỉ được nạp sau khi xác thực lại danh tính (Step-up Auth) và tự động hủy khỏi bộ nhớ & DOM sau 60 giây không thao tác.";
-
-    const unlockBtn = document.createElement("button");
-    unlockBtn.type = "button";
-    unlockBtn.id = "btn-unlock-sessions";
-    unlockBtn.className = "btn-primary stepup-btn-radius text-xs px-4 py-2";
-    unlockBtn.textContent = "Xác thực để mở khóa";
-    unlockBtn.addEventListener("click", () => {
-      if (typeof onRequestUnlock === "function") onRequestUnlock("sessions");
-    });
-
-    card.appendChild(iconWrap);
-    card.appendChild(title);
-    card.appendChild(desc);
-    card.appendChild(unlockBtn);
-    root.appendChild(card);
+    root.appendChild(
+      buildLockCardElement({
+        title: "Mục Tra cứu phiên chat đang được khóa",
+        description:
+          "Lịch sử hội thoại người dùng chỉ được nạp sau khi xác thực lại danh tính (Step-up Auth) và tự động hủy khỏi bộ nhớ & DOM khi không thao tác.",
+        buttonId: "btn-unlock-sessions",
+        onUnlockClick: () => {
+          if (typeof onRequestUnlock === "function") onRequestUnlock("sessions");
+        },
+      })
+    );
   }
 
   function destroyAndLock() {

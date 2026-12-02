@@ -86,20 +86,40 @@ def _has_valid_cloudflare_headers(request: Request) -> bool:
     return True
 
 
+def _allowed_csrf_hosts(request: Request) -> set[str]:
+    """Tập hợp các host hợp lệ cho kiểm tra CSRF (Host, X-Forwarded-Host từ proxy tin cậy, và DASHBOARD_PUBLIC_URL)."""
+    hosts: set[str] = set()
+    req_host = (request.headers.get("host") or request.url.netloc or "").strip().lower()
+    if req_host:
+        hosts.add(req_host)
+    peer_host = request.client.host if request.client else None
+    if is_trusted_proxy_ip(peer_host):
+        forwarded_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip().lower()
+        if forwarded_host:
+            hosts.add(forwarded_host)
+    public_url = (os.getenv("DASHBOARD_PUBLIC_URL") or "").strip()
+    if public_url:
+        parsed_pub = urlparse(public_url)
+        pub_host = (parsed_pub.netloc or "").strip().lower()
+        if pub_host:
+            hosts.add(pub_host)
+    return hosts
+
+
 def _is_csrf_valid(request: Request) -> bool:
     """Kiểm tra CSRF tập trung cho mọi phương thức thay đổi trạng thái (chặn Origin: null, cross-site và lệch Host)."""
     sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
     if sec_fetch_site == "cross-site":
         return False
 
-    req_host = (request.headers.get("host") or request.url.netloc or "").strip().lower()
+    allowed_hosts = _allowed_csrf_hosts(request)
     origin = (request.headers.get("origin") or "").strip()
     if origin:
         if origin.lower() == "null":
             return False
         parsed_origin = urlparse(origin)
         origin_host = (parsed_origin.netloc or "").strip().lower()
-        if not origin_host or not req_host or origin_host != req_host:
+        if not origin_host or not allowed_hosts or origin_host not in allowed_hosts:
             return False
         return True
 
@@ -107,7 +127,7 @@ def _is_csrf_valid(request: Request) -> bool:
     if referer:
         parsed_referer = urlparse(referer)
         referer_host = (parsed_referer.netloc or "").strip().lower()
-        if not referer_host or not req_host or referer_host != req_host:
+        if not referer_host or not allowed_hosts or referer_host not in allowed_hosts:
             return False
 
     return True
@@ -155,7 +175,7 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
         mapping = {
             400: "INVALID_INPUT",
             401: "UNAUTHORIZED",
-            403: "LOCKED",
+            403: "FORBIDDEN",
             404: "NOT_FOUND",
             413: "PAYLOAD_TOO_LARGE",
             422: "INVALID_INPUT",
@@ -184,8 +204,6 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
         if request.url.path.startswith("/api/") or request.url.path.startswith("/auth/"):
             code = _error_code_for_status(status_code)
             payload: dict[str, Any] = {"ok": False, "code": code}
-            if status_code == 403:
-                payload["locked"] = True
             return JSONResponse(payload, status_code=status_code)
         return PlainTextResponse("Không thể xử lý yêu cầu.", status_code=status_code)
 
@@ -258,7 +276,7 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
         if request.method in ("POST", "PUT", "PATCH", "DELETE"):
             if not _is_csrf_valid(request):
                 if request.url.path.startswith("/api/") or request.url.path.startswith("/auth/"):
-                    return JSONResponse({"ok": False, "code": "LOCKED", "locked": True}, status_code=403)
+                    return JSONResponse({"ok": False, "code": "FORBIDDEN"}, status_code=403)
                 return PlainTextResponse("Origin không hợp lệ (bảo vệ CSRF).", status_code=403)
 
         # 2) Giới hạn kích thước thân request (chống DoS OOM trên container 488MB)

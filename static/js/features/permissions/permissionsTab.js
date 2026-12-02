@@ -6,6 +6,7 @@
 
 import { apiRequest, escapeHtml, showToast } from "../../core/api.js";
 import { confirmSaveChanges, showConfirmModal } from "../../core/confirmSave.js";
+import { buildLockCardElement } from "../../core/stepUp.js";
 
 function detectBrowserTimezone() {
   try {
@@ -41,43 +42,17 @@ export function createPermissionsTabController({ isAdmin, isStepUpUnlocked, onRe
     const root = document.getElementById("perms-content-root");
     if (!root) return;
     root.replaceChildren();
-
-    const card = document.createElement("div");
-    card.className = "stepup-lock-card text-center max-w-lg mx-auto space-y-4";
-
-    const iconWrap = document.createElement("div");
-    iconWrap.className = "stepup-shield-icon inline-flex items-center justify-center w-12 h-12 mx-auto";
-    iconWrap.setAttribute("aria-hidden", "true");
-    iconWrap.innerHTML = `
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-      </svg>
-    `;
-
-    const title = document.createElement("h3");
-    title.className = "text-base font-semibold stepup-text-primary";
-    title.textContent = "Mục Phân quyền & Admin đang được khóa";
-
-    const desc = document.createElement("p");
-    desc.className = "text-xs stepup-text-muted leading-relaxed";
-    desc.textContent =
-      "Dữ liệu phân quyền, tài khoản quản trị, lịch sử đăng nhập và danh sách đen chỉ được nạp sau khi xác thực lại danh tính (Step-up Auth) và tự động hủy khỏi DOM sau 60 giây không thao tác.";
-
-    const unlockBtn = document.createElement("button");
-    unlockBtn.type = "button";
-    unlockBtn.id = "btn-unlock-perms";
-    unlockBtn.className = "btn-primary stepup-btn-radius text-xs px-4 py-2";
-    unlockBtn.textContent = "Xác thực để mở khóa";
-    unlockBtn.addEventListener("click", () => {
-      if (typeof onRequestUnlock === "function") onRequestUnlock("perms");
-    });
-
-    card.appendChild(iconWrap);
-    card.appendChild(title);
-    card.appendChild(desc);
-    card.appendChild(unlockBtn);
-    root.appendChild(card);
+    root.appendChild(
+      buildLockCardElement({
+        title: "Mục Phân quyền & Admin đang được khóa",
+        description:
+          "Dữ liệu phân quyền, tài khoản quản trị, lịch sử đăng nhập và danh sách đen chỉ được nạp sau khi xác thực lại danh tính (Step-up Auth) và tự động hủy khỏi DOM khi không thao tác.",
+        buttonId: "btn-unlock-perms",
+        onUnlockClick: () => {
+          if (typeof onRequestUnlock === "function") onRequestUnlock("perms");
+        },
+      })
+    );
   }
 
   function destroyAndLock() {
@@ -397,6 +372,13 @@ export function createPermissionsTabController({ isAdmin, isStepUpUnlocked, onRe
   async function loadLoginHistory(cursor = "0") {
     if (!isStepUpUnlocked || !isStepUpUnlocked()) return;
     const tbody = document.getElementById("login-history-tbody");
+    if (!isAdmin) {
+      if (tbody) {
+        tbody.innerHTML =
+          '<tr><td colspan="5" class="py-6 text-center ox-text-secondary">Chỉ tài khoản Admin mới có quyền xem lịch sử đăng nhập Dashboard.</td></tr>';
+      }
+      return;
+    }
     try {
       const tz = detectBrowserTimezone();
       const params = new URLSearchParams({ limit: "15", cursor: String(cursor || "0"), status: loginHistStatus });
@@ -465,7 +447,7 @@ export function createPermissionsTabController({ isAdmin, isStepUpUnlocked, onRe
     try {
       const [discordData, usersData] = await Promise.all([
         apiRequest("/api/permissions/discord"),
-        apiRequest("/api/permissions/users"),
+        isAdmin ? apiRequest("/api/permissions/users") : Promise.resolve({ items: [] }),
       ]);
       if (!isStepUpUnlocked()) return;
 
@@ -502,7 +484,11 @@ export function createPermissionsTabController({ isAdmin, isStepUpUnlocked, onRe
 
       const usersTbody = document.getElementById("users-tbody");
       if (usersTbody) {
-        usersTbody.innerHTML = usersList.length
+        if (!isAdmin) {
+          usersTbody.innerHTML =
+            '<tr><td colspan="4" class="py-4 ox-text-secondary text-center">Chỉ tài khoản Admin mới có quyền xem/quản lý tài khoản mật khẩu.</td></tr>';
+        } else {
+          usersTbody.innerHTML = usersList.length
           ? usersList
               .map(
                 (user) => `
@@ -527,6 +513,7 @@ export function createPermissionsTabController({ isAdmin, isStepUpUnlocked, onRe
               )
               .join("")
           : '<tr><td colspan="4" class="py-4 ox-text-secondary text-center">Chưa có tài khoản mật khẩu nào.</td></tr>';
+        }
       }
 
       await Promise.all([loadLoginHistory("0"), loadBlacklist("0")]);

@@ -167,3 +167,109 @@ def test_frontend_dynamic_lock_containers_and_no_sensitive_tabs_reference():
         assert f'id="{key}-stepup-bar"' in html, f"Missing {key}-stepup-bar in {rel_path}"
         assert f'id="{key}-lock-overlay"' in html, f"Missing {key}-lock-overlay in {rel_path}"
         assert f'id="{key}-lockable-body"' in html, f"Missing {key}-lockable-body in {rel_path}"
+
+    # Đồng bộ Lock Card và kiểm tra keydown focus ô nhập văn bản
+    stepup_js = (root / "static" / "js" / "core" / "stepUp.js").read_text(encoding="utf-8")
+    assert "export function buildLockCardElement" in stepup_js
+    assert "isEditableTextTarget" in stepup_js
+    for rel_js in (
+        "static/js/features/permissions/permissionsTab.js",
+        "static/js/features/sessions/sessionsTab.js",
+        "static/js/features/config/dashboardSettingsTab.js",
+        "static/js/features/legal/tempDraftPage.js",
+    ):
+        src = (root / rel_js).read_text(encoding="utf-8")
+        assert "buildLockCardElement" in src, f"{rel_js} must use shared buildLockCardElement"
+
+
+@pytest.mark.asyncio
+async def test_operator_step_up_403_forbidden_does_not_revoke_step_up_and_ping_works(
+    app_container, fake_db, fake_bot, monkeypatch
+):
+    """Operator sau Step-up bị 403 FORBIDDEN (không phải LOCKED) trên endpoint Admin, không bị xóa cookie step-up; /ping gia hạn đúng."""
+    monkeypatch.setenv("DISCORD_CLIENT_ID", "1234567890")
+    monkeypatch.setenv("DISCORD_CLIENT_SECRET", "oauth-secret-value")
+
+    await app_container.sync_coordinator.attach_db(fake_db)
+    await app_container.session_repo.attach_db(fake_db)
+    await app_container.permission_service.upsert_permission(
+        "555666777888999000",
+        label="Discord Operator",
+        is_admin=False,
+        can_dashboard=True,
+        can_status=True,
+    )
+
+    async def fake_fetch_discord_user(**_kwargs):
+        return {
+            "id": "555666777888999000",
+            "username": "discord_operator",
+            "global_name": "Discord Operator",
+            "avatar": "",
+        }
+
+    monkeypatch.setattr(app_container.oauth_service, "fetch_discord_user", fake_fetch_discord_user)
+    web_app = create_dashboard_app(app_container, get_bot=lambda: fake_bot)
+
+    with TestClient(web_app) as client:
+        login_start = client.get("/auth/discord", follow_redirects=False)
+        login_state = parse_qs(urlparse(login_start.headers["location"]).query)["state"][0]
+        assert client.get(f"/auth/discord/callback?code=c1&state={login_state}", follow_redirects=False).status_code == 302
+
+        # Chưa Step-up -> /ping bị chặn 403 LOCKED
+        ping_locked = client.post("/api/auth/step-up/ping")
+        assert ping_locked.status_code == 403
+        assert ping_locked.json() == {"ok": False, "code": "LOCKED", "locked": True}
+
+        # Step-up Discord cho Operator
+        su_start = client.get("/api/auth/step-up/discord?tab=perms", follow_redirects=False)
+        su_state = parse_qs(urlparse(su_start.headers["location"]).query)["state"][0]
+        su_cb = client.get(f"/auth/discord/callback?code=c2&state={su_state}", follow_redirects=False)
+        assert su_cb.status_code == 302
+        assert su_cb.headers["location"] == "/dashboard?step_up=ok#perms"
+        assert int(su_cb.headers.get("x-step-up-expires-in", "0")) >= 15
+
+        # Endpoint được phép cho Operator -> 200 kèm X-Step-Up-Expires-In
+        perms_ok = client.get("/api/permissions/discord")
+        assert perms_ok.status_code == 200
+        assert int(perms_ok.headers.get("x-step-up-expires-in", "0")) >= 15
+
+        # Endpoint chỉ dành cho Admin -> 403 FORBIDDEN (KHÔNG có locked: True, KHÔNG xóa kiwikiwi_stepup)
+        users_forbidden = client.get("/api/permissions/users")
+        assert users_forbidden.status_code == 403
+        assert users_forbidden.json() == {"ok": False, "code": "FORBIDDEN"}
+        assert STEP_UP_COOKIE_NAME not in users_forbidden.headers.get("set-cookie", "").lower()
+
+        # Phiên Step-up vẫn còn nguyên hiệu lực -> /ping và /api/permissions/discord vẫn 200
+        ping_ok = client.post("/api/auth/step-up/ping")
+        assert ping_ok.status_code == 200
+        assert int(ping_ok.headers.get("x-step-up-expires-in", "0")) >= 15
+        assert client.get("/api/permissions/discord").status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_logout_csrf_allows_forwarded_host_and_public_url_blocks_bad_origin(app_container, fake_db, fake_bot, monkeypatch):
+    """POST /auth/logout cho phép Origin khớp X-Forwarded-Host / DASHBOARD_PUBLIC_URL và trả FORBIDDEN khi CSRF sai."""
+    monkeypatch.setenv("DASHBOARD_PUBLIC_URL", "https://kiwikiwi.dpdns.org")
+    await app_container.sync_coordinator.attach_db(fake_db)
+    await app_container.session_repo.attach_db(fake_db)
+    await app_container.auth_service.create_user("admin", "AdminPass123!", role="admin")
+
+    web_app = create_dashboard_app(app_container, get_bot=lambda: fake_bot)
+    with TestClient(web_app) as client:
+        assert client.post("/auth/login", json={"username": "admin", "password": "AdminPass123!"}).status_code == 200
+
+        # Origin lạ bị chặn với code FORBIDDEN (không phải LOCKED)
+        bad_logout = client.post("/auth/logout", headers={"Origin": "https://evil.example"}, follow_redirects=False)
+        assert bad_logout.status_code == 403
+        assert bad_logout.json() == {"ok": False, "code": "FORBIDDEN"}
+
+        # Origin khớp DASHBOARD_PUBLIC_URL / X-Forwarded-Host -> đăng xuất thành công 303 -> /login
+        ok_logout = client.post(
+            "/auth/logout",
+            headers={"Origin": "https://kiwikiwi.dpdns.org", "X-Forwarded-Host": "kiwikiwi.dpdns.org"},
+            follow_redirects=False,
+        )
+        assert ok_logout.status_code == 303
+        assert ok_logout.headers["location"] == "/login"
+        assert client.get("/api/me").status_code == 401

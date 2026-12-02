@@ -47,6 +47,63 @@ const ERROR_MESSAGES = {
   oauth_not_configured: "Discord OAuth2 chưa được cấu hình trên máy chủ.",
 };
 
+const LOCK_ICON_SVG = `
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+    <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+  </svg>
+`;
+
+const SHIELD_LOCK_SVG = `
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+    <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+  </svg>
+`;
+
+export function buildLockCardElement({
+  title,
+  description,
+  buttonId = "",
+  buttonText = "Xác thực để mở khóa",
+  headingTag = "h3",
+  onUnlockClick,
+} = {}) {
+  const card = document.createElement("div");
+  card.className = "stepup-lock-card text-center max-w-lg mx-auto space-y-4";
+
+  const iconWrap = document.createElement("div");
+  iconWrap.className = "stepup-shield-icon inline-flex items-center justify-center w-12 h-12 mx-auto";
+  iconWrap.setAttribute("aria-hidden", "true");
+  iconWrap.innerHTML = SHIELD_LOCK_SVG;
+
+  const heading = document.createElement(headingTag === "h2" ? "h2" : "h3");
+  heading.className = "text-base font-semibold stepup-text-primary";
+  heading.textContent = title || "Mục này đang được khóa";
+
+  const desc = document.createElement("p");
+  desc.className = "text-xs stepup-text-muted leading-relaxed";
+  desc.textContent =
+    description ||
+    "Mục này yêu cầu xác thực lại danh tính (Step-up Auth) trước khi xem hoặc chỉnh sửa. Phiên tự khóa sau thời gian nhàn rỗi.";
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  if (buttonId) btn.id = buttonId;
+  btn.className = "btn-primary stepup-btn-radius text-xs px-4 py-2 inline-flex items-center gap-1.5";
+  btn.innerHTML = `${LOCK_ICON_SVG}<span></span>`;
+  btn.querySelector("span").textContent = buttonText;
+  if (typeof onUnlockClick === "function") {
+    btn.addEventListener("click", onUnlockClick);
+  }
+
+  card.appendChild(iconWrap);
+  card.appendChild(heading);
+  card.appendChild(desc);
+  card.appendChild(btn);
+  return card;
+}
+
 export function createStepUpController({
   authType = "password",
   timeoutSeconds = 60,
@@ -60,6 +117,8 @@ export function createStepUpController({
   let lockedSet = new Set(Array.isArray(lockedSections) ? lockedSections.map((s) => String(s).toLowerCase()) : ["perms", "sessions", "temp"]);
   let unlocked = false;
   let lastActivityAt = 0;
+  let lastPingAt = 0;
+  let pingInFlight = false;
   let countdownInterval = null;
   let lastMouseMoveAt = 0;
   let activityListenersAttached = false;
@@ -143,9 +202,69 @@ export function createStepUpController({
     });
   }
 
+  function isEditableTextTarget(target) {
+    const el = document.activeElement && document.activeElement !== document.body ? document.activeElement : target;
+    if (!el || typeof el.closest !== "function") return false;
+    if (el.closest("#stepup-modal")) return false;
+    if (el.isContentEditable) return true;
+    const tag = String(el.tagName || "").toUpperCase();
+    if (tag === "TEXTAREA") return !el.disabled && !el.readOnly;
+    if (tag === "INPUT") {
+      if (el.disabled || el.readOnly) return false;
+      const type = String(el.type || "text").toLowerCase();
+      return !["checkbox", "radio", "button", "submit", "reset", "file", "range", "color", "hidden"].includes(type);
+    }
+    return false;
+  }
+
+  async function maybePingServer(now) {
+    const minIntervalMs = Math.max(5000, Math.floor(idleTimeoutMs / 3));
+    if (pingInFlight || now - lastPingAt < minIntervalMs) return;
+    pingInFlight = true;
+    lastPingAt = now;
+    try {
+      const resp = await fetch("/api/auth/step-up/ping", {
+        method: "POST",
+        credentials: "same-origin",
+        redirect: "manual",
+        headers: { "Content-Type": "application/json" },
+      });
+      if (resp.status === 403) {
+        const errData = await resp.json().catch(() => ({}));
+        if (errData && (errData.code === "LOCKED" || errData.locked === true)) {
+          lock({ notifyServer: false, openModalIfSensitive: true, reason: "server_403" });
+        }
+        return;
+      }
+      if (resp.ok) {
+        const expHeader = Number(resp.headers.get("x-step-up-expires-in"));
+        if (Number.isFinite(expHeader) && expHeader > 0) {
+          refreshExpiration(expHeader);
+        }
+      }
+    } catch {
+      // Bỏ qua lỗi mạng tạm thời khi ping gia hạn
+    } finally {
+      pingInFlight = false;
+    }
+  }
+
+  function refreshExpiration(expiresInSeconds) {
+    if (!unlocked) return;
+    const sec = Number(expiresInSeconds);
+    if (!Number.isFinite(sec) || sec <= 0) return;
+    currentTimeoutSec = Math.max(15, Math.min(300, sec));
+    idleTimeoutMs = currentTimeoutSec * 1000;
+    lastActivityAt = Date.now();
+    updateCountdownBadges();
+  }
+
   function onRealActivity(event) {
     if (!unlocked || lastActivityAt <= 0) return;
     const now = Date.now();
+    if (event && event.type === "keydown") {
+      if (!isEditableTextTarget(event.target)) return;
+    }
     if (event && event.type === "mousemove") {
       if (now - lastMouseMoveAt < 500) return;
       lastMouseMoveAt = now;
@@ -156,6 +275,7 @@ export function createStepUpController({
     }
     lastActivityAt = now;
     updateCountdownBadges();
+    maybePingServer(now);
   }
 
   function attachActivityListeners() {
@@ -198,7 +318,7 @@ export function createStepUpController({
         return;
       }
       updateCountdownBadges();
-    }, 500);
+    }, 250);
   }
 
   function showModalError(message) {
@@ -391,6 +511,7 @@ export function createStepUpController({
     lastActivityAt = freshAuth
       ? now
       : now - Math.max(0, (currentTimeoutSec - clampedRemaining) * 1000);
+    lastPingAt = now;
     lastMouseMoveAt = 0;
     closeModal();
     attachActivityListeners();
@@ -442,48 +563,20 @@ export function createStepUpController({
     return { status: stepUpStatus, errorMessage: "", targetSubTab: stepUpTab };
   }
 
-  function renderLockCard(containerEl, { tab, title, description } = {}) {
+  function renderLockCard(containerEl, { tab, title, description, buttonId = "", buttonText = "Xác thực để mở khóa" } = {}) {
     if (!containerEl) return;
     containerEl.replaceChildren();
 
     const safeTab = TAB_LABELS[tab] ? tab : "perms";
     const label = TAB_LABELS[safeTab] || safeTab;
 
-    const card = document.createElement("div");
-    card.className = "stepup-lock-card text-center max-w-lg mx-auto space-y-4";
-
-    const iconWrap = document.createElement("div");
-    iconWrap.className = "stepup-shield-icon inline-flex items-center justify-center w-12 h-12 mx-auto";
-    iconWrap.setAttribute("aria-hidden", "true");
-    iconWrap.innerHTML = `
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-      </svg>
-    `;
-
-    const h3 = document.createElement("h3");
-    h3.className = "text-base font-semibold stepup-text-primary";
-    h3.textContent = title || `Mục ${label} đang được khóa`;
-
-    const desc = document.createElement("p");
-    desc.className = "text-xs stepup-text-muted leading-relaxed";
-    desc.textContent =
-      description ||
-      "Mục này yêu cầu xác thực lại danh tính (Step-up Auth) trước khi xem hoặc chỉnh sửa. Phiên tự khóa sau thời gian nhàn rỗi.";
-
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn-primary stepup-btn-radius text-xs";
-    btn.textContent = "🔓 Xác thực để mở khóa";
-    btn.addEventListener("click", () => {
-      openModal(safeTab);
+    const card = buildLockCardElement({
+      title: title || `Mục ${label} đang được khóa`,
+      description,
+      buttonId,
+      buttonText,
+      onUnlockClick: () => openModal(safeTab),
     });
-
-    card.appendChild(iconWrap);
-    card.appendChild(h3);
-    card.appendChild(desc);
-    card.appendChild(btn);
     containerEl.appendChild(card);
   }
 
@@ -571,6 +664,7 @@ export function createStepUpController({
     lock,
     unlock,
     syncStatusFromServer,
+    refreshExpiration,
     handleCallbackQueryParams,
     renderLockCard,
     bindEvents,

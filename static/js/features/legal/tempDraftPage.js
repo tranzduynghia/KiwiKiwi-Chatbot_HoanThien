@@ -6,7 +6,7 @@
 
 import { setStepUpRequiredHandler } from "../../core/api.js";
 import { initCustomSelects } from "../../core/customSelect.js";
-import { createStepUpController } from "../../core/stepUp.js";
+import { createStepUpController, buildLockCardElement } from "../../core/stepUp.js";
 import { initThemeSwitcher } from "../../core/themeSwitcher.js";
 import { createLegalCmsTabController } from "./legalCmsTab.js";
 
@@ -32,40 +32,15 @@ function renderLockedState(onUnlockClick) {
   const root = document.getElementById("temp-content-root");
   if (!root) return;
   root.replaceChildren();
-
-  const card = document.createElement("div");
-  card.className = "stepup-lock-card text-center max-w-lg mx-auto space-y-4";
-
-  const iconWrap = document.createElement("div");
-  iconWrap.className = "stepup-shield-icon inline-flex items-center justify-center w-12 h-12 mx-auto";
-  iconWrap.setAttribute("aria-hidden", "true");
-  iconWrap.innerHTML = `
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-      <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-    </svg>
-  `;
-
-  const title = document.createElement("h2");
-  title.className = "text-base font-semibold stepup-text-primary";
-  title.textContent = "Trang nháp (/temp) đang được khóa";
-
-  const desc = document.createElement("p");
-  desc.className = "text-xs stepup-text-muted leading-relaxed";
-  desc.textContent =
-    "Nội dung nháp được bảo vệ bằng Step-up Auth và tự hủy hoàn toàn khỏi bộ nhớ và DOM sau 60 giây nhàn rỗi.";
-
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "btn-primary stepup-btn-radius text-xs";
-  btn.textContent = "🔓 Xác thực để mở khóa /temp";
-  btn.addEventListener("click", onUnlockClick);
-
-  card.appendChild(iconWrap);
-  card.appendChild(title);
-  card.appendChild(desc);
-  card.appendChild(btn);
-  root.appendChild(card);
+  root.appendChild(
+    buildLockCardElement({
+      title: "Trang nháp (/temp) đang được khóa",
+      description:
+        "Nội dung nháp được bảo vệ bằng Step-up Auth và tự hủy hoàn toàn khỏi bộ nhớ và DOM khi không thao tác.",
+      headingTag: "h2",
+      onUnlockClick,
+    })
+  );
 }
 
 function mountTempEditorDom() {

@@ -47,9 +47,14 @@ export function showToast(message, isSuccess = true) {
 }
 
 let _onStepUpRequired = null;
+let _onStepUpRefreshed = null;
 
 export function setStepUpRequiredHandler(handler) {
   _onStepUpRequired = typeof handler === "function" ? handler : null;
+}
+
+export function setStepUpRefreshedHandler(handler) {
+  _onStepUpRefreshed = typeof handler === "function" ? handler : null;
 }
 
 export async function apiRequest(url, options = {}) {
@@ -84,6 +89,7 @@ export async function apiRequest(url, options = {}) {
   const data = isJson ? await response.json().catch(() => ({})) : {};
 const ERROR_CODE_MESSAGES = {
   UNAUTHORIZED: "Phiên đăng nhập không hợp lệ hoặc đã hết hạn.",
+  FORBIDDEN: "Bạn không có quyền Admin để thực hiện thao tác này.",
   LOCKED: "Mục này đang được khóa. Vui lòng xác thực lại để tiếp tục.",
   INVALID_INPUT: "Dữ liệu gửi lên không hợp lệ. Vui lòng kiểm tra lại.",
   NOT_FOUND: "Không tìm thấy tài nguyên được yêu cầu.",
@@ -111,6 +117,10 @@ const ERROR_CODE_MESSAGES = {
     err.status = response.status;
     err.code = data && data.code ? data.code : undefined;
     throw err;
+  }
+  const refreshedExpires = Number(response.headers.get("x-step-up-expires-in"));
+  if (Number.isFinite(refreshedExpires) && refreshedExpires > 0 && _onStepUpRefreshed) {
+    _onStepUpRefreshed(refreshedExpires);
   }
   return data;
 }

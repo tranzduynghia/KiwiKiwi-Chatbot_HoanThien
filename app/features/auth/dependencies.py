@@ -226,6 +226,7 @@ class AuthDependencies:
             samesite="lax",
             secure=self.is_secure_request(request),
         )
+        response.headers["X-Step-Up-Expires-In"] = str(cooldown)
         return ts
 
     def clear_step_up_cookie(self, response: Response, request: Optional[Request] = None) -> None:

@@ -4,7 +4,7 @@
  * - Background polling 1s chỉ cập nhật RAM/CPU/Ping/Audit (KHÔNG bao giờ chạm endpoint nhạy cảm).
  */
 
-import { apiRequest, setStepUpRequiredHandler, showToast } from "./core/api.js";
+import { apiRequest, setStepUpRefreshedHandler, setStepUpRequiredHandler, showToast } from "./core/api.js";
 import { initCustomSelects } from "./core/customSelect.js";
 import { createStepUpController } from "./core/stepUp.js";
 import { initThemeSwitcher } from "./core/themeSwitcher.js";
@@ -122,6 +122,10 @@ const stepUp = createStepUpController({
 
 setStepUpRequiredHandler(() => {
   stepUp.lock({ notifyServer: false, openModalIfSensitive: true, reason: "server_403" });
+});
+
+setStepUpRefreshedHandler((expiresInSec) => {
+  stepUp.refreshExpiration(expiresInSec);
 });
 
 dashboardSettingsTab = createDashboardSettingsTabController({

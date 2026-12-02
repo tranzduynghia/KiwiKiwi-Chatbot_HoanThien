@@ -6,6 +6,7 @@
 
 import { apiRequest, showToast } from "../../core/api.js";
 import { confirmSaveChanges } from "../../core/confirmSave.js";
+import { buildLockCardElement } from "../../core/stepUp.js";
 
 const LOCKABLE_SECTION_ITEMS = [
   { key: "perms", label: "Phân quyền & Admin", desc: "Quản lý Discord User ID, tài khoản Dashboard & Danh sách đen" },
@@ -31,44 +32,18 @@ export function createDashboardSettingsTabController({
     const root = document.getElementById("dashboard-settings-content-root");
     if (!root) return;
     root.replaceChildren();
-
-    const card = document.createElement("div");
-    card.className = "stepup-lock-card text-center max-w-lg mx-auto space-y-4";
-
-    const iconWrap = document.createElement("div");
-    iconWrap.className = "stepup-shield-icon inline-flex items-center justify-center w-12 h-12 mx-auto";
-    iconWrap.setAttribute("aria-hidden", "true");
-    iconWrap.innerHTML = `
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-      </svg>
-    `;
-
-    const title = document.createElement("h3");
-    title.className = "text-base font-semibold stepup-text-primary";
-    title.textContent = "Mục Cấu hình Dashboard đang được khóa";
-
-    const desc = document.createElement("p");
-    desc.className = "text-xs stepup-text-muted leading-relaxed";
-    desc.textContent =
-      "Để bảo vệ thiết lập khóa Step-up Auth và chu kỳ Presence, vui lòng xác thực lại danh tính. Phiên tự khóa sau thời gian nhàn rỗi.";
-
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn-primary stepup-btn-radius text-xs";
-    btn.textContent = "🔓 Xác thực để mở khóa";
-    btn.addEventListener("click", () => {
-      if (typeof onRequestUnlock === "function") {
-        onRequestUnlock("dashboard-settings");
-      }
-    });
-
-    card.appendChild(iconWrap);
-    card.appendChild(title);
-    card.appendChild(desc);
-    card.appendChild(btn);
-    root.appendChild(card);
+    root.appendChild(
+      buildLockCardElement({
+        title: "Mục Cấu hình Dashboard đang được khóa",
+        description:
+          "Để bảo vệ thiết lập khóa Step-up Auth và chu kỳ Presence, vui lòng xác thực lại danh tính. Phiên tự khóa sau thời gian nhàn rỗi.",
+        onUnlockClick: () => {
+          if (typeof onRequestUnlock === "function") {
+            onRequestUnlock("dashboard-settings");
+          }
+        },
+      })
+    );
   }
 
   function destroyAndLock() {

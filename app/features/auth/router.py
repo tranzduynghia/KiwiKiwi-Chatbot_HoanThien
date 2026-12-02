@@ -603,6 +603,16 @@ def create_auth_router(
         )
         return response
 
+    @router.post("/api/auth/step-up/ping")
+    async def api_step_up_ping(
+        _user: dict[str, Any] = Depends(auth_deps.require_step_up_auth),
+    ):
+        """Gia hạn nhẹ cookie `kiwikiwi_stepup` khi người dùng đang thao tác thật trên giao diện."""
+        return {
+            "ok": True,
+            "expires_in": auth_deps.get_step_up_cooldown_seconds(),
+        }
+
     @router.post("/api/auth/step-up/lock")
     async def api_step_up_lock(
         request: Request,
