@@ -417,5 +417,10 @@ export function createAuditTabController() {
     });
   }
 
-  return { loadAuditLogs, bindEvents };
+  function clearSensitiveData() {
+    const tbody = document.getElementById("audit-tbody");
+    if (tbody) tbody.replaceChildren();
+  }
+
+  return { loadAuditLogs, bindEvents, clearSensitiveData };
 }

@@ -5,10 +5,18 @@
       <h2 class="text-lg font-semibold">Cấu hình lệnh /ask &amp; Phiên chat</h2>
       <p class="text-xs text-slate-400">Mọi thông số lưu trực tiếp vào MongoDB Atlas và áp dụng ngay không cần restart bot</p>
     </div>
-    <button id="btn-save-ask" class="btn-primary">💾 Lưu cấu hình /ask</button>
+    <div class="flex flex-wrap items-center gap-2">
+      <div id="ask-stepup-bar" class="flex items-center gap-2"></div>
+      <div id="ask-lockable-header-actions" class="flex flex-wrap items-center gap-2">
+        <button id="btn-save-ask" class="btn-primary">💾 Lưu cấu hình /ask</button>
+      </div>
+    </div>
   </div>
 
-  <form id="form-ask" class="space-y-5">
+  <div id="ask-lock-overlay" class="hidden"></div>
+
+  <div id="ask-lockable-body" class="space-y-5">
+    <form id="form-ask" class="space-y-5">
     <div class="card p-5 space-y-4">
       <h3 class="font-medium text-sm text-rose-400">Tốc độ, Giới hạn &amp; Mặc định lệnh /ask</h3>
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -119,5 +127,6 @@
         </div>
       </div>
     </div>
-  </form>
+    </form>
+  </div>
 </section>

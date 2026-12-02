@@ -5,23 +5,29 @@
       <h2 class="text-lg font-semibold text-white">Nhật ký chỉnh sửa (Audit Log)</h2>
       <p class="text-xs text-[#8b95a7]">Theo dõi mọi thay đổi cấu hình, model và phân quyền (tự ẩn trường nhạy cảm)</p>
     </div>
-    <div class="flex items-center gap-2">
-      <select id="audit-section-filter" class="inp min-w-[205px] w-auto py-1.5 text-xs">
-        <option value="">Tất cả chuyên mục</option>
-        <option value="ask">Cấu hình /ask</option>
-        <option value="prompt">System Instruction</option>
-        <option value="models">Model Gemini</option>
-        <option value="presence">Trạng thái Bot (Presence)</option>
-        <option value="tunnel">Cloudflare Tunnel</option>
-        <option value="discord_permissions">Phân quyền Discord</option>
-        <option value="dashboard_users">Tài khoản Dashboard</option>
-        <option value="system">Hệ thống &amp; Bộ nhớ</option>
-      </select>
-      <button id="btn-refresh-audit" type="button" class="btn-primary">↻ Tải lại</button>
+    <div class="flex flex-wrap items-center gap-2">
+      <div id="audit-stepup-bar" class="flex items-center gap-2"></div>
+      <div id="audit-lockable-header-actions" class="flex items-center gap-2">
+        <select id="audit-section-filter" class="inp min-w-[205px] w-auto py-1.5 text-xs">
+          <option value="">Tất cả chuyên mục</option>
+          <option value="ask">Cấu hình /ask</option>
+          <option value="prompt">System Instruction</option>
+          <option value="models">Model Gemini</option>
+          <option value="presence">Trạng thái Bot (Presence)</option>
+          <option value="tunnel">Cloudflare Tunnel</option>
+          <option value="discord_permissions">Phân quyền Discord</option>
+          <option value="dashboard_users">Tài khoản Dashboard</option>
+          <option value="system">Hệ thống &amp; Bộ nhớ</option>
+        </select>
+        <button id="btn-refresh-audit" type="button" class="btn-primary">↻ Tải lại</button>
+      </div>
     </div>
   </div>
 
-  {# Bảng danh sách nhật ký chỉnh sửa (cố định tối đa 5 dòng/trang, giữ min-height tránh nhảy layout khi chuyển trang) #}
+  <div id="audit-lock-overlay" class="hidden"></div>
+
+  <div id="audit-lockable-body" class="space-y-5">
+    {# Bảng danh sách nhật ký chỉnh sửa (cố định tối đa 5 dòng/trang, giữ min-height tránh nhảy layout khi chuyển trang) #}
   <div class="card p-5 space-y-4">
     <div id="audit-table-wrap" class="overflow-x-auto min-h-[305px]">
       <table class="w-full text-left text-xs border-collapse">
@@ -70,6 +76,7 @@
           Trang sau →
         </button>
       </div>
+    </div>
     </div>
   </div>
 

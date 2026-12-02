@@ -282,5 +282,19 @@ export function createModelsTabController({ onRefreshAll }) {
     });
   }
 
-  return { fill, bindEvents };
+  function clearSensitiveData() {
+    currentConfig = null;
+    currentModelsRuntime = null;
+    autoChainState = [];
+    overridesState = {};
+    initialState = null;
+    const listBox = document.getElementById("auto-chain-list");
+    const selectEl = document.getElementById("auto-chain-select");
+    const tbody = document.getElementById("models-tbody");
+    if (listBox) listBox.replaceChildren();
+    if (selectEl) selectEl.replaceChildren();
+    if (tbody) tbody.replaceChildren();
+  }
+
+  return { fill, bindEvents, clearSensitiveData };
 }

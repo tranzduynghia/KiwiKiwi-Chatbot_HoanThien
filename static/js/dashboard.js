@@ -38,6 +38,7 @@ function readBootstrapData() {
 const bootstrap = readBootstrapData();
 
 const VALID_TABS = new Set(["status", "ask", "prompt", "models", "perms", "sessions", "legal", "audit", "dashboard-settings"]);
+const DYNAMIC_LOCKABLE_TABS = ["prompt", "ask", "models", "legal", "audit", "status"];
 const TAB_ALIASES = {
   admin: "perms",
   permissions: "perms",
@@ -86,8 +87,10 @@ const stepUp = createStepUpController({
     if (sessionsTab) sessionsTab.destroyAndLock();
     if (legalCmsTab) legalCmsTab.lockTempIfActive();
     if (dashboardSettingsTab) dashboardSettingsTab.destroyAndLock();
+    syncDynamicSectionLocks({ clearOnLock: true });
   },
   onUnlockedTab: (tab, afterUnlock) => {
+    syncDynamicSectionLocks({ clearOnLock: false });
     if (tab === "perms") {
       permissionsTab.loadPermissions();
     } else if (tab === "sessions") {
@@ -108,6 +111,11 @@ const stepUp = createStepUpController({
       legalCmsTab.onTabActivated();
     } else if (tab === "audit") {
       auditTab.loadAuditLogs({ silent: false });
+    } else if (tab === "prompt" || tab === "ask" || tab === "models") {
+      loadConfig();
+    } else if (tab === "status") {
+      statusTab.loadStatus(false, { silent: false });
+      loadConfig();
     }
   },
 });
@@ -126,6 +134,11 @@ dashboardSettingsTab = createDashboardSettingsTabController({
     }
     if (res && Number(res.step_up_cooldown_sec)) {
       stepUp.setTimeoutSeconds(Number(res.step_up_cooldown_sec));
+    }
+    syncDynamicSectionLocks({ clearOnLock: true });
+    loadConfig();
+    if (!stepUp.isSectionLocked("status") || stepUp.isUnlocked()) {
+      statusTab.loadStatus(false, { silent: true });
     }
   },
 });
@@ -146,20 +159,62 @@ let presenceCard;
 let promptConfigTab;
 let modelsTab;
 
+function syncDynamicSectionLocks({ clearOnLock = false } = {}) {
+  const unlocked = stepUp.isUnlocked();
+  DYNAMIC_LOCKABLE_TABS.forEach((key) => {
+    const shouldLock = stepUp.isSectionLocked(key) && !unlocked;
+    const bodyEl = document.getElementById(`${key}-lockable-body`);
+    const actionsEl = document.getElementById(`${key}-lockable-header-actions`);
+    const overlayEl = document.getElementById(`${key}-lock-overlay`);
+
+    if (bodyEl) {
+      bodyEl.classList.toggle("hidden", shouldLock);
+      bodyEl.inert = shouldLock;
+    }
+    if (actionsEl) {
+      actionsEl.classList.toggle("hidden", shouldLock);
+      actionsEl.inert = shouldLock;
+    }
+    if (overlayEl) {
+      if (shouldLock) {
+        overlayEl.classList.remove("hidden");
+        if (!overlayEl.hasChildNodes()) {
+          stepUp.renderLockCard(overlayEl, { tab: key });
+        }
+      } else {
+        overlayEl.classList.add("hidden");
+        if (overlayEl.hasChildNodes()) {
+          overlayEl.replaceChildren();
+        }
+      }
+    }
+
+    if (shouldLock && clearOnLock) {
+      if (key === "prompt" && promptConfigTab) promptConfigTab.clearSensitiveData();
+      if (key === "ask" && askConfigTab) askConfigTab.clearSensitiveData();
+      if (key === "models" && modelsTab) modelsTab.clearSensitiveData();
+      if (key === "audit" && auditTab) auditTab.clearSensitiveData();
+    }
+  });
+}
+
 async function loadConfig() {
   try {
     const data = await apiRequest("/api/config");
-    const cfg = data.config;
+    const cfg = data.config || {};
+    const omitted = new Set(Array.isArray(data.locked_sections_omitted) ? data.locked_sections_omitted : []);
     const updatedEl = document.getElementById("hdr-updated");
-    if (updatedEl) {
+    if (updatedEl && cfg.updated_at) {
       updatedEl.textContent = `Cập nhật: ${new Date(cfg.updated_at).toLocaleString("vi-VN")} · ${cfg.updated_by || "system"}`;
     }
 
-    askConfigTab.fill(cfg);
-    presenceCard.fill(cfg);
-    tunnelCard.fill(cfg);
-    promptConfigTab.fill(cfg);
-    modelsTab.fill(cfg, data.models_runtime);
+    if (!omitted.has("ask")) askConfigTab.fill(cfg);
+    if (!omitted.has("status")) {
+      presenceCard.fill(cfg);
+      tunnelCard.fill(cfg);
+    }
+    if (!omitted.has("prompt")) promptConfigTab.fill(cfg);
+    if (!omitted.has("models")) modelsTab.fill(cfg, data.models_runtime);
   } catch (err) {
     showToast("Không tải được cấu hình: " + err.message, false);
   }
@@ -216,6 +271,8 @@ function activateTab(
     window.history.replaceState(null, "", `#${safeTab}`);
   }
 
+  syncDynamicSectionLocks({ clearOnLock: false });
+
   if (stepUp.isSectionLocked(safeTab)) {
     if (!stepUp.isUnlocked()) {
       if (!suppressModal) {
@@ -238,6 +295,10 @@ function activateTab(
       legalCmsTab.onTabActivated();
     } else if (safeTab === "audit") {
       auditTab.loadAuditLogs({ silent: false });
+    } else if (safeTab === "prompt" || safeTab === "ask" || safeTab === "models") {
+      loadConfig();
+    } else if (safeTab === "status") {
+      statusTab.loadStatus(false, { silent: false });
     }
     return;
   }
@@ -250,18 +311,22 @@ function activateTab(
   }
 }
 
-// Nhịp 1000ms (1s): CHỈ cập nhật RAM, CPU, Discord Ping, Uptime & Audit (TUYỆT ĐỐI không poll mục nhạy cảm)
+// Nhịp 1000ms (1s): CHỈ cập nhật RAM, CPU, Discord Ping, Uptime & Audit (TUYỆT ĐỐI không poll mục nhạy cảm khi đang khóa)
 function runSystemPollTick() {
   if (document.hidden) return;
-  statusTab.loadStatus(false, { silent: true });
-  if (activeTab === "audit") {
+  if (!stepUp.isSectionLocked("status") || stepUp.isUnlocked()) {
+    statusTab.loadStatus(false, { silent: true });
+  }
+  if (activeTab === "audit" && (!stepUp.isSectionLocked("audit") || stepUp.isUnlocked())) {
     auditTab.loadAuditLogs({ silent: true });
   }
 }
 
 function runGeminiLatencyTick() {
   if (document.hidden) return;
-  statusTab.loadStatus(true, { silent: true });
+  if (!stepUp.isSectionLocked("status") || stepUp.isUnlocked()) {
+    statusTab.loadStatus(true, { silent: true });
+  }
 }
 
 function stopBackgroundPolling() {
@@ -418,25 +483,36 @@ async function initDashboard() {
 
   applyInitialCardEntrance();
 
+  syncDynamicSectionLocks({ clearOnLock: false });
+
   const callbackOutcome = stepUp.handleCallbackQueryParams();
   const rawInitialHash = window.location.hash.replace(/^#/, "");
   const initialTab = rawInitialHash ? normalizeTabName(rawInitialHash) : "status";
 
-  if (callbackOutcome.status === "ok" && SENSITIVE_TABS.has(initialTab)) {
+  if (callbackOutcome.status === "ok") {
+    const syncTargetTab = callbackOutcome.targetSubTab === "temp" ? "temp" : initialTab;
     activateTab(initialTab, { skipAutoLoad: true, suppressModal: true, updateHash: initialTab !== rawInitialHash });
-    const unlockedNow = await stepUp.syncStatusFromServer(initialTab);
-    if (!unlockedNow) {
-      stepUp.openModal(initialTab);
+    const unlockedNow = await stepUp.syncStatusFromServer(syncTargetTab);
+    if (unlockedNow) {
+      showToast("Đã xác thực thành công qua Discord.", true);
+    } else if (stepUp.isSectionLocked(syncTargetTab)) {
+      stepUp.openModal(syncTargetTab);
     }
   } else if (callbackOutcome.status === "error") {
-    const target = SENSITIVE_TABS.has(initialTab) ? initialTab : "perms";
+    const target = stepUp.isSectionLocked(initialTab) ? initialTab : "perms";
     showToast(callbackOutcome.errorMessage, false);
     activateTab(target, { updateHash: target !== rawInitialHash, stepUpError: callbackOutcome.errorMessage });
-  } else if (initialTab !== "status") {
-    activateTab(initialTab, { updateHash: initialTab !== rawInitialHash });
+  } else {
+    await stepUp.syncStatusFromServer(initialTab);
+    syncDynamicSectionLocks({ clearOnLock: false });
+    if (initialTab !== "status" || stepUp.isSectionLocked("status")) {
+      activateTab(initialTab, { updateHash: initialTab !== rawInitialHash });
+    }
   }
 
-  statusTab.loadStatus(false, { silent: false });
+  if (!stepUp.isSectionLocked("status") || stepUp.isUnlocked()) {
+    statusTab.loadStatus(false, { silent: false });
+  }
   loadConfig();
   startBackgroundPolling({ scheduleInitialGemini: true });
   initWebTosConsentGate();

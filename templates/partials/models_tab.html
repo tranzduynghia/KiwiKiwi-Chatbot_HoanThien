@@ -5,13 +5,19 @@
       <h2 class="text-lg font-semibold">Cấu hình Model Gemini</h2>
       <p class="text-xs text-slate-400">Quản lý tên hiển thị, tag 🆓 Free / 🧪 Preview / 💳 Paid, ẩn model và chuỗi chuyển tự động (Auto)</p>
     </div>
-    <div class="flex gap-2">
-      <button id="btn-refresh-models-tab" class="btn-ghost">↻ Tải lại từ Gemini API</button>
-      <button id="btn-save-models" class="btn-primary">💾 Lưu cấu hình Model</button>
+    <div class="flex flex-wrap items-center gap-2">
+      <div id="models-stepup-bar" class="flex items-center gap-2"></div>
+      <div id="models-lockable-header-actions" class="flex gap-2">
+        <button id="btn-refresh-models-tab" class="btn-ghost">↻ Tải lại từ Gemini API</button>
+        <button id="btn-save-models" class="btn-primary">💾 Lưu cấu hình Model</button>
+      </div>
     </div>
   </div>
 
-  {# Trình dựng chuỗi Auto Chain #}
+  <div id="models-lock-overlay" class="hidden"></div>
+
+  <div id="models-lockable-body" class="space-y-5">
+    {# Trình dựng chuỗi Auto Chain #}
   <div class="card p-5 space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div>
@@ -85,6 +91,7 @@
         </thead>
         <tbody id="models-tbody" class="divide-y divide-slate-800/70"></tbody>
       </table>
+    </div>
     </div>
   </div>
 </section>

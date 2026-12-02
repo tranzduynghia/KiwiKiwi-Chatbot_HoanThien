@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.core.security import sanitize_config_for_response
@@ -50,10 +50,46 @@ def create_config_router(
     router = APIRouter(tags=["config"])
 
     @router.get("/api/config")
-    async def api_get_config(_user: dict[str, Any] = Depends(auth_deps.require_user)):
+    async def api_get_config(
+        request: Request,
+        _user: dict[str, Any] = Depends(auth_deps.require_user),
+    ):
         cfg = await config_service.get_config(force=True)
-        models_info = await get_models_snapshot()
-        return {"config": _mask_config_secrets(cfg), "models_runtime": models_info}
+        safe_cfg = _mask_config_secrets(cfg)
+        user_id = str(getattr(request.state, "auth_user_id", "") or "")
+        session_id = str(getattr(request.state, "auth_session_id", "") or "")
+        step_up_valid, _remaining, _payload = auth_deps.inspect_step_up(
+            request,
+            user_id=user_id,
+            session_id=session_id,
+        )
+
+        locked_sections_omitted: list[str] = []
+        if not step_up_valid:
+            if auth_deps.is_section_locked("ask"):
+                safe_cfg.pop("ask", None)
+                safe_cfg.pop("session", None)
+                locked_sections_omitted.append("ask")
+            if auth_deps.is_section_locked("prompt"):
+                safe_cfg.pop("system_prompt", None)
+                safe_cfg.pop("ocr_instruction", None)
+                safe_cfg.pop("append_current_date", None)
+                locked_sections_omitted.append("prompt")
+            if auth_deps.is_section_locked("models"):
+                safe_cfg.pop("models", None)
+                locked_sections_omitted.append("models")
+            if auth_deps.is_section_locked("status"):
+                safe_cfg.pop("presence", None)
+                safe_cfg.pop("tunnel", None)
+                safe_cfg.pop("warp", None)
+                locked_sections_omitted.append("status")
+
+        models_info = {} if "models" in locked_sections_omitted else await get_models_snapshot()
+        return {
+            "config": safe_cfg,
+            "models_runtime": models_info,
+            "locked_sections_omitted": locked_sections_omitted,
+        }
 
     @router.put("/api/config/ask")
     async def api_update_ask_config(
@@ -101,7 +137,7 @@ def create_config_router(
     @router.put("/api/config/presence")
     async def api_update_presence_config(
         payload: PresenceConfigPayload,
-        user: dict[str, Any] = Depends(auth_deps.require_user),
+        user: dict[str, Any] = Depends(auth_deps.require_section_unlocked("status")),
     ):
         before_cfg = await config_service.get_config(force=False)
         before_presence = before_cfg.get("presence") if isinstance(before_cfg.get("presence"), dict) else {}
@@ -283,7 +319,7 @@ def create_config_router(
     @router.put("/api/config/tunnel")
     async def api_update_tunnel_config(
         payload: TunnelConfigPayload,
-        user: dict[str, Any] = Depends(auth_deps.require_admin),
+        user: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("status")),
     ):
         """Lưu cấu hình Cloudflare Tunnel vào MongoDB, ghi Audit Log và khởi động/tắt nóng tiến trình `cloudflared`."""
         clean_tunnel, updated = await _persist_tunnel_payload(payload, user)
@@ -301,7 +337,7 @@ def create_config_router(
     @router.post("/api/tunnel/update", status_code=202)
     async def api_tunnel_deferred_update(
         payload: TunnelConfigPayload,
-        user: dict[str, Any] = Depends(auth_deps.require_admin),
+        user: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("status")),
     ):
         """Lưu cấu hình Tunnel, ghi Audit Log và trì hoãn restart `cloudflared` 0.8s trong nền (trả 202 Accepted tránh 502 qua Tunnel cũ)."""
         clean_tunnel, updated = await _persist_tunnel_payload(payload, user)
@@ -324,7 +360,7 @@ def create_config_router(
 
     @router.get("/api/tunnel/status")
     async def api_get_tunnel_status(
-        _user: dict[str, Any] = Depends(auth_deps.require_user),
+        _user: dict[str, Any] = Depends(auth_deps.require_section_unlocked("status")),
     ):
         """Trả về trạng thái thực tế của `cloudflared` (`restarting` / `connected` / `error` / `stopped`) để Dashboard xác minh sau khi cập nhật."""
         snap = get_tunnel_status_fn() if callable(get_tunnel_status_fn) else None
@@ -378,7 +414,7 @@ def create_config_router(
     @router.put("/api/config/warp")
     async def api_update_warp_config(
         payload: WarpConfigPayload,
-        user: dict[str, Any] = Depends(auth_deps.require_admin),
+        user: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("status")),
     ):
         """Bật/tắt nóng định tuyến Outbound (Gemini & Discord) qua Cloudflare WARP User-Space Proxy và poll socket loopback."""
         enabled = bool(payload.warp_outbound_enabled)
@@ -399,7 +435,7 @@ def create_config_router(
     @router.post("/api/warp/start")
     async def api_warp_start(
         payload: Optional[WarpActionPayload] = None,
-        user: dict[str, Any] = Depends(auth_deps.require_admin),
+        user: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("status")),
     ):
         """Tạo hồ sơ `wgcf` (nếu thiếu), sinh `wireproxy.conf` bind `127.0.0.1:<port>`, khởi chạy `wireproxy` và poll socket trước khi trả trạng thái."""
         port = payload.warp_proxy_port if payload is not None else None
@@ -416,7 +452,7 @@ def create_config_router(
     @router.post("/api/warp/update")
     async def api_warp_update(
         payload: Optional[WarpActionPayload] = None,
-        user: dict[str, Any] = Depends(auth_deps.require_admin),
+        user: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("status")),
     ):
         """Sinh lại `wireproxy.conf`, khởi động lại `wireproxy` và poll socket `127.0.0.1:<port>` tới 6–8 giây."""
         enabled = True if (payload is None or payload.warp_outbound_enabled is None) else bool(payload.warp_outbound_enabled)
@@ -439,7 +475,7 @@ def create_config_router(
     @router.post("/api/warp/stop")
     async def api_warp_stop(
         payload: Optional[WarpActionPayload] = None,
-        user: dict[str, Any] = Depends(auth_deps.require_admin),
+        user: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("status")),
     ):
         """Tắt định tuyến Outbound Cloudflare WARP, dừng `wireproxy` và chuyển ngay về Direct."""
         changes = payload.changes if payload is not None else None
@@ -453,7 +489,7 @@ def create_config_router(
         )
 
     @router.api_route("/api/warp/trace", methods=["GET", "POST"])
-    async def api_warp_trace(_user: dict[str, Any] = Depends(auth_deps.require_admin)):
+    async def api_warp_trace(_user: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("status"))):
         """Xác minh lưu lượng đi qua WARP bằng `cdn-cgi/trace` qua `socks5h://127.0.0.1:<port>` (chỉ trả `warp`/`colo`/`loc`, không lộ IP thô)."""
         if trace_warp_fn is None:
             return {"ok": False, "trace": None, "warp": None}

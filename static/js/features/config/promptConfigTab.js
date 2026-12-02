@@ -64,5 +64,17 @@ export function createPromptConfigTabController({
     });
   }
 
-  return { fill, bindEvents };
+  function clearSensitiveData() {
+    initialState = null;
+    const sysEl = document.getElementById("inp-system-prompt");
+    const ocrEl = document.getElementById("inp-ocr-prompt");
+    const dateEl = document.getElementById("inp-append-date");
+    const countEl = document.getElementById("prompt-char-count");
+    if (sysEl) sysEl.value = "";
+    if (ocrEl) ocrEl.value = "";
+    if (dateEl) dateEl.checked = true;
+    if (countEl) countEl.textContent = "0 ký tự";
+  }
+
+  return { fill, bindEvents, clearSensitiveData };
 }

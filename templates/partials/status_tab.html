@@ -7,16 +7,22 @@
       <p class="text-xs text-[#8b95a7]">Giám sát thời gian thực tiến trình Discord Bot, Gemini API và MongoDB Atlas</p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
-      <label class="inline-flex items-center gap-2 text-xs text-[#8b95a7] mr-1 cursor-pointer select-none">
-        <input id="auto-refresh-toggle" type="checkbox" checked class="accent-rose-600" />
-        Tự làm mới (1s)
-      </label>
-      <button id="btn-check-gemini" type="button" class="btn-ghost">🔌 Kiểm tra Gemini API</button>
-      <button id="btn-refresh-status" type="button" class="btn-primary">↻ Làm mới</button>
+      <div id="status-stepup-bar" class="flex items-center gap-2"></div>
+      <div id="status-lockable-header-actions" class="flex flex-wrap items-center gap-2">
+        <label class="inline-flex items-center gap-2 text-xs text-[#8b95a7] mr-1 cursor-pointer select-none">
+          <input id="auto-refresh-toggle" type="checkbox" checked class="accent-rose-600" />
+          Tự làm mới (1s)
+        </label>
+        <button id="btn-check-gemini" type="button" class="btn-ghost">🔌 Kiểm tra Gemini API</button>
+        <button id="btn-refresh-status" type="button" class="btn-primary">↻ Làm mới</button>
+      </div>
     </div>
   </div>
 
-  {# Biểu ngữ cảnh báo nổi bật khi Bot đang ở chế độ bảo trì Không làm phiền (DND) #}
+  <div id="status-lock-overlay" class="hidden"></div>
+
+  <div id="status-lockable-body" class="space-y-5">
+    {# Biểu ngữ cảnh báo nổi bật khi Bot đang ở chế độ bảo trì Không làm phiền (DND) #}
   <div
     id="dnd-maintenance-banner"
     role="status"
@@ -903,6 +909,7 @@
     <div class="card p-5 space-y-2.5">
       <h3 class="font-semibold text-sm text-white">🏠 Danh sách Server Discord</h3>
       <div id="st-guild-list" class="max-h-40 overflow-y-auto divide-y divide-[#1e232e] text-xs"></div>
+    </div>
     </div>
   </div>
 </section>

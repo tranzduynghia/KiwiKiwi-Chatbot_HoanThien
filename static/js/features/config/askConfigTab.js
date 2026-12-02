@@ -101,5 +101,13 @@ export function createAskConfigTabController({ onConfigSaved }) {
     });
   }
 
-  return { fill, bindEvents };
+  function clearSensitiveData() {
+    initialState = null;
+    const form = document.getElementById("form-ask");
+    if (form && typeof form.reset === "function") {
+      form.reset();
+    }
+  }
+
+  return { fill, bindEvents, clearSensitiveData };
 }

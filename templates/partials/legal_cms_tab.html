@@ -5,15 +5,22 @@
       <h2 class="text-lg font-semibold">Điều khoản &amp; Pháp lý (5-Page Legal CMS)</h2>
       <p class="text-xs text-[#8b95a7]">Soạn thảo Rich-Text cho 5 trang pháp lý công khai, nâng phiên bản ToS và quản lý danh sách chấp thuận</p>
     </div>
-    <div class="flex flex-wrap items-center gap-1.5">
-      <a href="/toslinks" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /toslinks</a>
-      <a href="/legal" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /legal</a>
-      <a href="/terms" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /terms</a>
-      <a href="/policies" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /policies</a>
-      <a href="/guidelines" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /guidelines</a>
-      <a href="/temp" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /temp (Nháp)</a>
+    <div class="flex flex-wrap items-center gap-2">
+      <div id="legal-stepup-bar" class="flex items-center gap-2"></div>
+      <div id="legal-lockable-header-actions" class="flex flex-wrap items-center gap-1.5">
+        <a href="/toslinks" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /toslinks</a>
+        <a href="/legal" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /legal</a>
+        <a href="/terms" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /terms</a>
+        <a href="/policies" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /policies</a>
+        <a href="/guidelines" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /guidelines</a>
+        <a href="/temp" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /temp (Nháp)</a>
+      </div>
     </div>
   </div>
+
+  <div id="legal-lock-overlay" class="hidden"></div>
+
+  <div id="legal-lockable-body" class="space-y-5">
 
   {% if not user.is_admin %}
   <div class="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
@@ -442,6 +449,7 @@
         <button type="button" id="btn-tos-prev" class="btn-ghost text-xs disabled:opacity-40" disabled>← Trang trước</button>
         <button type="button" id="btn-tos-next" class="btn-ghost text-xs disabled:opacity-40" disabled>Trang sau →</button>
       </div>
+    </div>
     </div>
   </div>
 </section>

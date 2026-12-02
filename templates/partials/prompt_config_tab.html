@@ -5,10 +5,18 @@
       <h2 class="text-lg font-semibold">System Instruction của Chatbot</h2>
       <p class="text-xs text-slate-400">Chỉnh tính cách, quy tắc trả lời và hướng dẫn OCR theo thời gian thực</p>
     </div>
-    <button id="btn-save-prompt" class="btn-primary">💾 Lưu System Instruction</button>
+    <div class="flex flex-wrap items-center gap-2">
+      <div id="prompt-stepup-bar" class="flex items-center gap-2"></div>
+      <div id="prompt-lockable-header-actions" class="flex flex-wrap items-center gap-2">
+        <button id="btn-save-prompt" class="btn-primary">💾 Lưu System Instruction</button>
+      </div>
+    </div>
   </div>
 
-  <div class="card p-5 space-y-4">
+  <div id="prompt-lock-overlay" class="hidden"></div>
+
+  <div id="prompt-lockable-body" class="space-y-5">
+    <div class="card p-5 space-y-4">
     <div>
       <div class="flex items-center justify-between mb-1.5">
         <label class="text-xs font-medium text-slate-300">System Instruction chính (Chatbot)</label>
@@ -31,6 +39,7 @@
         <button type="button" id="btn-reset-ocr-prompt" class="text-[11px] text-rose-400 hover:underline">Khôi phục mặc định</button>
       </div>
       <textarea id="inp-ocr-prompt" rows="4" class="inp font-sans leading-relaxed"></textarea>
+    </div>
     </div>
   </div>
 </section>

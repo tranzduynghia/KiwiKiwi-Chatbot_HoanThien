@@ -317,7 +317,7 @@ def create_auth_router(
             if target_tab == "temp-page":
                 ok_url = "/temp?step_up=ok"
             elif target_tab == "temp":
-                ok_url = "/dashboard?step_up=ok#legal"
+                ok_url = "/dashboard?step_up=ok&step_up_tab=temp#legal"
             else:
                 ok_url = f"/dashboard?step_up=ok#{target_tab}"
             response = RedirectResponse(url=ok_url, status_code=302)

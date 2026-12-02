@@ -23,6 +23,19 @@ const TAB_LABELS = {
   status: "Trạng thái Bot",
 };
 
+const ALL_BAR_TABS = [
+  "perms",
+  "sessions",
+  "temp",
+  "dashboard-settings",
+  "legal",
+  "audit",
+  "ask",
+  "prompt",
+  "models",
+  "status",
+];
+
 const ERROR_MESSAGES = {
   cancelled: "Bạn đã hủy xác thực lại bằng Discord.",
   missing_params: "Thiếu tham số xác thực từ Discord OAuth2.",
@@ -76,6 +89,9 @@ export function createStepUpController({
 
   function setLockedSections(list) {
     lockedSet = new Set(Array.isArray(list) ? list.map((s) => String(s).toLowerCase()) : ["perms", "sessions", "temp"]);
+    if (unlocked) {
+      renderStepUpBars();
+    }
   }
 
   function getRemainingSeconds() {
@@ -92,13 +108,12 @@ export function createStepUpController({
   }
 
   function renderStepUpBars() {
-    const barIds = ["perms-stepup-bar", "sessions-stepup-bar", "temp-stepup-bar", "dashboard-settings-stepup-bar"];
     const remaining = getRemainingSeconds();
-    barIds.forEach((id) => {
-      const bar = document.getElementById(id);
+    ALL_BAR_TABS.forEach((tab) => {
+      const bar = document.getElementById(`${tab}-stepup-bar`);
       if (!bar) return;
       bar.replaceChildren();
-      if (!unlocked) return;
+      if (!unlocked || !isSectionLocked(tab)) return;
 
       const badge = document.createElement("span");
       badge.className = "stepup-countdown-badge font-mono";
@@ -325,8 +340,8 @@ export function createStepUpController({
     detachActivityListeners();
 
     // Xóa sạch thanh đếm ngược trên tất cả các tab nhạy cảm
-    ["perms-stepup-bar", "sessions-stepup-bar", "temp-stepup-bar", "dashboard-settings-stepup-bar"].forEach((id) => {
-      const bar = document.getElementById(id);
+    ALL_BAR_TABS.forEach((tab) => {
+      const bar = document.getElementById(`${tab}-stepup-bar`);
       if (bar) bar.replaceChildren();
     });
 
@@ -352,7 +367,7 @@ export function createStepUpController({
     }
 
     if (wasUnlocked && reason === "timeout") {
-      showToast("Đã tự động khóa các mục nhạy cảm sau 60 giây không hoạt động.", false);
+      showToast(`Đã tự động khóa các mục nhạy cảm sau ${currentTimeoutSec} giây không hoạt động.`, false);
     } else if (wasUnlocked && reason === "manual") {
       showToast("Đã khóa ngay các mục nhạy cảm.", true);
     }
@@ -361,7 +376,7 @@ export function createStepUpController({
     if (openModalIfSensitive && isSensitiveTab(currentTab)) {
       const msg =
         reason === "timeout"
-          ? "Phiên mở khóa đã hết hạn sau 60 giây nhàn rỗi. Vui lòng xác thực lại."
+          ? `Phiên mở khóa đã hết hạn sau ${currentTimeoutSec} giây nhàn rỗi. Vui lòng xác thực lại.`
           : reason === "server_403"
             ? "Phiên xác thực đã hết hạn trên máy chủ. Vui lòng xác thực lại."
             : "";
@@ -410,19 +425,66 @@ export function createStepUpController({
     const url = new URL(window.location.href);
     const stepUpStatus = url.searchParams.get("step_up");
     const stepUpError = url.searchParams.get("step_up_error");
-    if (!stepUpStatus && !stepUpError) {
-      return { status: null, errorMessage: "" };
+    const stepUpTab = url.searchParams.get("step_up_tab") || "";
+    if (!stepUpStatus && !stepUpError && !stepUpTab) {
+      return { status: null, errorMessage: "", targetSubTab: "" };
     }
     url.searchParams.delete("step_up");
     url.searchParams.delete("step_up_error");
+    url.searchParams.delete("step_up_tab");
     const cleanUrl = `${url.pathname}${url.search}${url.hash}`;
     window.history.replaceState(null, "", cleanUrl);
 
     if (stepUpError) {
       const msg = ERROR_MESSAGES[stepUpError] || "Xác thực lại qua Discord thất bại. Vui lòng thử lại.";
-      return { status: "error", errorMessage: msg };
+      return { status: "error", errorMessage: msg, targetSubTab: stepUpTab };
     }
-    return { status: stepUpStatus, errorMessage: "" };
+    return { status: stepUpStatus, errorMessage: "", targetSubTab: stepUpTab };
+  }
+
+  function renderLockCard(containerEl, { tab, title, description } = {}) {
+    if (!containerEl) return;
+    containerEl.replaceChildren();
+
+    const safeTab = TAB_LABELS[tab] ? tab : "perms";
+    const label = TAB_LABELS[safeTab] || safeTab;
+
+    const card = document.createElement("div");
+    card.className = "stepup-lock-card text-center max-w-lg mx-auto space-y-4";
+
+    const iconWrap = document.createElement("div");
+    iconWrap.className = "stepup-shield-icon inline-flex items-center justify-center w-12 h-12 mx-auto";
+    iconWrap.setAttribute("aria-hidden", "true");
+    iconWrap.innerHTML = `
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+      </svg>
+    `;
+
+    const h3 = document.createElement("h3");
+    h3.className = "text-base font-semibold stepup-text-primary";
+    h3.textContent = title || `Mục ${label} đang được khóa`;
+
+    const desc = document.createElement("p");
+    desc.className = "text-xs stepup-text-muted leading-relaxed";
+    desc.textContent =
+      description ||
+      "Mục này yêu cầu xác thực lại danh tính (Step-up Auth) trước khi xem hoặc chỉnh sửa. Phiên tự khóa sau thời gian nhàn rỗi.";
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn-primary stepup-btn-radius text-xs";
+    btn.textContent = "🔓 Xác thực để mở khóa";
+    btn.addEventListener("click", () => {
+      openModal(safeTab);
+    });
+
+    card.appendChild(iconWrap);
+    card.appendChild(h3);
+    card.appendChild(desc);
+    card.appendChild(btn);
+    containerEl.appendChild(card);
   }
 
   function bindEvents() {
@@ -449,9 +511,9 @@ export function createStepUpController({
             body: JSON.stringify({ password }),
             redirectOn401: false,
           });
-          showToast("Đã xác thực thành công. Tự động khóa sau 60 giây nhàn rỗi.", true);
+          showToast(`Đã xác thực thành công. Tự động khóa sau ${currentTimeoutSec} giây nhàn rỗi.`, true);
           unlock({
-            remainingSeconds: Number(data.expires_in) || timeoutSeconds,
+            remainingSeconds: Number(data.expires_in) || currentTimeoutSec,
             targetTab: pendingTargetTab,
             freshAuth: true,
           });
@@ -510,6 +572,7 @@ export function createStepUpController({
     unlock,
     syncStatusFromServer,
     handleCallbackQueryParams,
+    renderLockCard,
     bindEvents,
   };
 }

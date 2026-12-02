@@ -34,13 +34,13 @@ def create_monitoring_router(
     @router.get("/api/status")
     async def api_status(
         check_gemini: bool = Query(default=False),
-        _user: dict[str, Any] = Depends(auth_deps.require_user),
+        _user: dict[str, Any] = Depends(auth_deps.require_section_unlocked("status")),
     ):
         return await monitoring_service.build_status_snapshot(get_bot(), check_gemini=check_gemini)
 
     @router.post("/api/system/watchdog/test")
     async def api_test_memory_watchdog(
-        user: dict[str, Any] = Depends(auth_deps.require_admin),
+        user: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("status")),
     ):
         """Kích hoạt an toàn quy trình 4 bước Sync-Before-Purge của MemoryWatchdog theo yêu cầu Admin."""
         if memory_watchdog is None:
@@ -69,7 +69,7 @@ def create_monitoring_router(
 
     @router.post("/api/system/reload-commands")
     async def api_reload_commands(
-        admin: dict[str, Any] = Depends(auth_deps.require_admin),
+        admin: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("status")),
     ):
         """Hot-Reload an toàn 4 module lệnh Discord + gc.collect() (giữ nguyên Gateway, WARP, Tunnel và MongoDB)."""
         if lifecycle_controller is None:
@@ -94,7 +94,7 @@ def create_monitoring_router(
 
     @router.post("/api/system/soft-restart")
     async def api_soft_restart_container(
-        admin: dict[str, Any] = Depends(auth_deps.require_admin),
+        admin: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("status")),
     ):
         """Trả HTTP 202 Accepted trước khi đóng sạch bot/DB và thoát mã 0 để Northflank khởi động lại container sạch RAM."""
         if lifecycle_controller is None:
