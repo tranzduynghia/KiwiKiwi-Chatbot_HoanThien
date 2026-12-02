@@ -1,7 +1,8 @@
 # KiwiKiwi Gemini Discord Bot + Web Dashboard (MongoDB Atlas)
-[![License: AGPL v3](https://shields.io)](https://gnu.org)
+[![License: AGPL v3](https://shields.io)](LICENSE)
 [![Custom Exception](https://shields.io)](LICENSE-EXCEPTION.md)
 [![PRs Welcome](https://shields.io)](CONTRIBUTING.md)
+
 
 Bot Discord AI sử dụng Gemini API kết hợp **Web Dashboard quản trị thời gian thực** (FastAPI + Tailwind CSS tĩnh cục bộ) chạy chung tiến trình bot và đồng bộ hoàn toàn qua **MongoDB Atlas**.
 
