@@ -3,7 +3,7 @@
 [![Custom Exception](https://img.shields.io/badge/License-Custom%20Exception-orange.svg)](./LICENSE-EXCEPTION.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](./CONTRIBUTING.md)
 
-Phiên bản Rust hoá sắp ra mắt
+Phiên bản Rust hoá sắp ra mắt, bạn có thể tham khảo ở: https://github.com/tranzduynghia/KiwiKiwi_Canary
 
 Bot Discord AI sử dụng Gemini API kết hợp **Web Dashboard quản trị thời gian thực** (FastAPI + Tailwind CSS tĩnh cục bộ) chạy chung tiến trình bot và đồng bộ hoàn toàn qua **MongoDB Atlas**.
 
