@@ -124,12 +124,12 @@ This project uses open-source libraries including `discord.py`, `FastAPI`, `PyMo
 
 Copyright (c) 2026 **tranzduynghia**.
 
-This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**, subject to the **Additional Terms & File-Level Exception** detailed in [LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md):
+This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** in [LICENSE](LICENSE), subject to the **Additional Terms & File-Level Exception** detailed in [LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md):
 
 * **Attribution:** If you fork or build upon this project, you must retain the copyright notice and clearly state: *"A Project Forked From KiwiKiwi-Chatbot_HoanThien by tranzduynghia"*.
 * **No Endorsement / Sponsorship:** You may not use the author's name or project name to endorse, sponsor, solicit donations, or imply official affiliation.
-* **Source Disclosure:** Modifying original files requires disclosing those modified files; deploying a modified version as a public network service/bot requires disclosing the complete source code (`AGPL-3.0`).
-* **Disclaimer:** Provided **"AS IS", "WHERE IS", AND "AS AVAILABLE"** without warranty of any kind.
+* **Source Disclosure:** Modifying original files requires disclosing those modified files; deploying a modified version as a network service/bot requires disclosing the complete source code (`AGPL-3.0`).
+* **Disclaimer:** Provided **"AS IS"**, **"WHERE IS"**, AND **"AS AVAILABLE"** without warranty of any kind.
 
 See [LICENSE](LICENSE) and [LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md) for full legal terms.
 
