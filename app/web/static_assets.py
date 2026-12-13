@@ -36,6 +36,11 @@ _MEDIA_TYPES = {
     ".css": "text/css; charset=utf-8",
 }
 
+_UNMODIFIED_VENDOR_ASSETS = frozenset({
+    "vendor/quill/quill.js",
+    "vendor/quill/quill.snow.css",
+})
+
 ALLOWED_STATIC_EXTENSIONS = frozenset({
     ".js",
     ".mjs",
@@ -362,6 +367,23 @@ def create_sanitized_static_router(static_dir: Path, *, asset_version: str = "")
         suffix = target.suffix.lower()
         if suffix not in ALLOWED_STATIC_EXTENSIONS:
             raise HTTPException(status_code=404, detail="Không tìm thấy tài nguyên.")
+
+        # Serve the original vendor build, including its license header.
+        if target.relative_to(resolved_root).as_posix() in _UNMODIFIED_VENDOR_ASSETS:
+            response = FileResponse(
+                target,
+                media_type=_MEDIA_TYPES[suffix],
+                stat_result=target.stat(),
+                headers={"Cache-Control": immutable_cache_control},
+            )
+            etag = response.headers["ETag"]
+            if (request.headers.get("If-None-Match") or "").strip() == etag:
+                return Response(
+                    status_code=304,
+                    headers={"ETag": etag, "Cache-Control": immutable_cache_control},
+                )
+            return response
+
         if suffix not in _MEDIA_TYPES:
             return FileResponse(
                 target,

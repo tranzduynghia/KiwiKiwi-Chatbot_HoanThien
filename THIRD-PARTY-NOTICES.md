@@ -1,4 +1,4 @@
-﻿| Name               | Version    | License                                                                     | Author                                                             | URL                                                                                |
+| Name               | Version    | License                                                                     | Author                                                             | URL                                                                                |
 |--------------------|------------|-----------------------------------------------------------------------------|--------------------------------------------------------------------|------------------------------------------------------------------------------------|
 | Jinja2             | 3.1.6      | BSD License                                                                 | []                                                                 | https://github.com/pallets/jinja/                                                  |
 | MarkupSafe         | 3.0.4      | BSD-3-Clause                                                                | []                                                                 | https://github.com/pallets/markupsafe/                                             |
@@ -58,3 +58,15 @@
 | websockets         | 17.4       | BSD-3-Clause                                                                | ['Aymeric Augustin']                                               | https://github.com/python-websockets/websockets                                    |
 | yarl               | 1.25.1     | Apache-2.0                                                                  | ['Andrew Svetlov', 'andrew.svetlov@gmail.com']                     | https://github.com/aio-libs/yarl                                                   |
 
+
+## Quill.js 2.0.3
+
+Quill.js by Slab, Inc. is distributed under the [BSD 3-Clause License](static/vendor/quill/LICENSE).
+
+- Copyright (c) 2017-2024, Slab
+- Copyright (c) 2014, Jason Chen
+- Copyright (c) 2013, salesforce.com
+
+All rights reserved.
+
+The repository includes the unmodified [JavaScript](https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.js) and [Snow stylesheet](https://cdn.jsdelivr.net/npm/quill@2.0.3/dist/quill.snow.css) from jsDelivr, along with the [build notice](static/vendor/quill/quill.js.LICENSE.txt). The application serves both assets locally from `static/vendor/quill/`.

@@ -11,6 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/css/tailwind.css?v={{ asset_version }}" />
+  <link rel="stylesheet" href="/static/vendor/quill/quill.snow.css?v=2.0.3" />
   <link rel="stylesheet" href="/static/css/dashboard.css?v={{ asset_version }}" />
 </head>
 <body class="ox-body">
@@ -52,9 +53,6 @@
   {# Hộp thoại xác thực tăng cường Step-up Authentication (60s idle lock) #}
   {% include "partials/step_up_modal.html" %}
 
-  {# Hộp thoại Thêm Google Font cho trình soạn thảo Rich-Text #}
-  {% include "partials/google_font_modal.html" %}
-
   {# Dữ liệu khởi tạo từ server cho các module JavaScript #}
   <script id="dashboard-bootstrap" type="application/json">
     {{ {
@@ -70,6 +68,7 @@
   </script>
 
   {# Điểm vào chính của giao diện Dashboard #}
+  <script src="/static/vendor/quill/quill.js?v=2.0.3"></script>
   <script type="module" src="/static/js/dashboard.js?v={{ asset_version }}"></script>
 </body>
 </html>

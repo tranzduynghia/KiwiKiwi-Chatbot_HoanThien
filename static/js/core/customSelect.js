@@ -1,12 +1,4 @@
-/**
- * Thành phần Custom Dropdown Popover đồng bộ 100% với bộ chọn phông chữ Rich-Text.
- * - Giữ nguyên thẻ <select> gốc (id, name, value, data-*, disabled, sự kiện change)
- *   để tương thích tuyệt đối với mọi form, bộ lọc và API hiện có.
- * - Hỗ trợ tự động căn vị trí/chiều rộng không tràn viewport, nhóm <optgroup>,
- *   điều hướng bàn phím (ArrowUp/Down/Home/End/Enter/Space/Esc), và bảo toàn
- *   vùng chọn văn bản (Range) khi dùng trong trình soạn thảo Rich-Text.
- */
-
+/* Dropdown dùng chung cho biểu mẫu và bộ lọc. */
 const NATIVE_VALUE_DESC = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
 const NATIVE_INDEX_DESC = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex");
 
@@ -16,15 +8,10 @@ let globalListenersInitialized = false;
 
 function isCompactSelect(selectEl) {
   if (!selectEl) return false;
-  if (selectEl.classList.contains("ox-rte-select")) return true;
   if (selectEl.classList.contains("text-xs")) return true;
   if (selectEl.classList.contains("py-1") || selectEl.classList.contains("py-1.5")) return true;
   if (selectEl.dataset.field === "tag_preset") return true;
   return false;
-}
-
-function shouldPreserveSelection(selectEl) {
-  return Boolean(selectEl.closest(".ox-rte-toolbar") || selectEl.dataset.preserveSelection === "true");
 }
 
 function getSelectedOption(selectEl) {
@@ -147,14 +134,13 @@ function initGlobalListeners() {
 }
 
 export function enhanceSelect(selectEl) {
-  if (!selectEl || selectEl.tagName !== "SELECT") return null;
+  if (!selectEl || selectEl.tagName !== "SELECT" || selectEl.closest(".ql-toolbar")) return null;
   if (selectEl.dataset.oxSelectEnhanced === "1") return null;
 
   initGlobalListeners();
   selectEl.dataset.oxSelectEnhanced = "1";
 
   const compact = isCompactSelect(selectEl);
-  const preserveSelection = shouldPreserveSelection(selectEl);
 
   const wrap = document.createElement("div");
   wrap.className = "ox-select-wrap";
@@ -199,9 +185,6 @@ export function enhanceSelect(selectEl) {
   const popover = document.createElement("div");
   popover.className = "ox-select-popover hidden";
   popover.setAttribute("role", "listbox");
-  if (preserveSelection) {
-    popover.dataset.preserveSelection = "true";
-  }
 
   let isOpen = false;
   let focusedIndex = -1;
@@ -269,10 +252,6 @@ export function enhanceSelect(selectEl) {
     btn.appendChild(textSpan);
     btn.appendChild(checkSpan);
 
-    btn.addEventListener("mousedown", (e) => {
-      if (preserveSelection) e.preventDefault();
-    });
-
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -321,7 +300,7 @@ export function enhanceSelect(selectEl) {
     NATIVE_VALUE_DESC.set.call(selectEl, nextValue);
     optEl.selected = true;
     syncTriggerState();
-    closePopover(!preserveSelection);
+    closePopover(true);
     if (prevValue !== nextValue) {
       selectEl.dispatchEvent(new Event("change", { bubbles: true }));
     }
@@ -363,7 +342,7 @@ export function enhanceSelect(selectEl) {
     }
     trigger.setAttribute("aria-expanded", "false");
     wrap.classList.remove("is-open");
-    if (restoreFocus && !preserveSelection) {
+    if (restoreFocus) {
       trigger.focus();
     }
   }
@@ -396,10 +375,6 @@ export function enhanceSelect(selectEl) {
       highlightFocused(matchIdx);
     }
   }
-
-  trigger.addEventListener("mousedown", (e) => {
-    if (preserveSelection) e.preventDefault();
-  });
 
   trigger.addEventListener("click", (e) => {
     e.preventDefault();

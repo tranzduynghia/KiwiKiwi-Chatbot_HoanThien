@@ -42,6 +42,36 @@ def test_legal_sanitizer_supports_10_to_72px_and_blocks_xss():
     assert sanitize_inline_style("font-size: 73px") == ""
 
 
+def test_legal_sanitizer_preserves_quill_semantic_html():
+    body = (
+        '<h1>Title</h1><h2 style="text-align: center;">Subtitle</h2><h3>Section</h3>'
+        '<p><span style="font-family: Georgia; font-size: 18px; color: rgb(230, 0, 0); '
+        'background-color: rgb(255, 255, 0);"><strong><em><u><s>Formatted</s></u></em></strong></span></p>'
+        '<ol><li>First<ul><li>Nested bullet</li></ul></li><li>Second</li></ol>'
+        '<blockquote>A&nbsp;quote</blockquote><p><a href="/tos">Terms</a></p>'
+    )
+    clean = sanitize_legal_html(body)
+    assert "<h1>Title</h1>" in clean
+    assert '<h2 style="text-align: center">Subtitle</h2><h3>Section</h3>' in clean
+    assert 'style="font-family: Georgia; font-size: 18px; color: rgb(230, 0, 0); background-color: rgb(255, 255, 0)"' in clean
+    assert "<strong><em><u><s>Formatted</s></u></em></strong>" in clean
+    assert "<ol><li>First<ul><li>Nested bullet</li></ul></li><li>Second</li></ol>" in clean
+    assert "<blockquote>A&nbsp;quote</blockquote>" in clean
+    assert '<a href="/tos">Terms</a>' in clean
+    assert sanitize_legal_html(clean) == clean
+
+
+def test_legal_sanitizer_restricts_quill_classes_and_background_values():
+    body = (
+        '<p class="ql-align-right ql-indent-2 ql-indent-9 hidden ql-editor" '
+        'style="background-color: url(https://example.invalid/pixel); color: red">Text</p>'
+        '<span class="ql-align-right">Inline</span>'
+    )
+    assert sanitize_legal_html(body) == (
+        '<p class="ql-align-right ql-indent-2" style="color: red">Text</p><span>Inline</span>'
+    )
+
+
 @pytest.mark.asyncio
 async def test_public_5_legal_pages_inject_google_fonts_link(app_container, fake_db, fake_bot):
     """Lưu nội dung Rich-Text có Google Font qua PUT /api/legal -> 5 trang pháp lý công khai tự động chèn <link> Google Fonts."""
@@ -60,8 +90,9 @@ async def test_public_5_legal_pages_inject_google_fonts_link(app_container, fake
                     "title": f"Tiêu đề {doc_key}",
                     "subtitle": f"Phụ đề {doc_key}",
                     "body": (
-                        '<p><span style="font-family: \'Playfair Display\', serif; font-size: 28px">'
+                        '<p><span style="font-family: \'Playfair Display\', serif; font-size: 28px; background-color: #ffff00">'
                         f'Nội dung {doc_key}</span><script>alert(1)</script></p>'
+                        '<ol><li>First</li><li>Second</li></ol>'
                     ),
                     "active_tos_version": "v1.0",
                 },
@@ -73,6 +104,8 @@ async def test_public_5_legal_pages_inject_google_fonts_link(app_container, fake
             assert pub.status_code == 200
             assert f"Nội dung {doc_key}" in pub.text
             assert "<script>alert(1)</script>" not in pub.text
+            assert "background-color: #ffff00" in pub.text
+            assert "<ol><li>First</li><li>Second</li></ol>" in pub.text
             assert 'href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600;700&amp;display=swap"' in pub.text or (
                 'href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600;700&display=swap"' in pub.text
             )

@@ -49,8 +49,15 @@ DROP_CONTENT_TAGS = frozenset({
 
 SAFE_HREF_RE = re.compile(r"^(?:/(?![/\\])|https://)", re.IGNORECASE)
 
-# Chỉ cho phép 4 thuộc tính CSS inline an toàn
-ALLOWED_STYLE_PROPS = frozenset({"font-family", "font-size", "text-align", "color"})
+# Chỉ cho phép các thuộc tính CSS inline dùng để định dạng văn bản.
+ALLOWED_STYLE_PROPS = frozenset({"font-family", "font-size", "text-align", "color", "background-color"})
+_QUILL_BLOCK_CLASSES = frozenset({
+    "ql-align-center",
+    "ql-align-right",
+    "ql-align-justify",
+    *(f"ql-indent-{level}" for level in range(1, 9)),
+})
+_QUILL_CLASS_TAGS = ("p", "h1", "h2", "h3", "h4", "div", "li", "blockquote")
 _DANGEROUS_CSS_RE = re.compile(r"(?:url\s*\(|expression\s*\(|javascript:|vbscript:|data:|@import|<|>|\\|[;{}]|behavior\s*:)", re.IGNORECASE)
 _SAFE_FONT_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,60}$")
 _FONT_SIZE_RE = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2})?(?:px|rem|em|%))$", re.IGNORECASE)
@@ -108,7 +115,7 @@ def _sanitize_font_family(val: str) -> str:
 
 
 def sanitize_inline_style(raw_style: Optional[str]) -> str:
-    """Lọc thuộc tính `style` inline: chỉ giữ `font-family`, `font-size` (10px–72px), `text-align`, `color` hợp lệ."""
+    """Giữ các kiểu chữ, cỡ chữ, căn lề, màu chữ và màu nền hợp lệ."""
     if not raw_style:
         return ""
     text = str(raw_style).strip()
@@ -146,9 +153,9 @@ def sanitize_inline_style(raw_style: Optional[str]) -> str:
             low = val.lower()
             if low in _TEXT_ALIGN_VALUES:
                 safe_parts.append(f"text-align: {low}")
-        elif prop == "color":
+        elif prop in {"color", "background-color"}:
             if _COLOR_RE.fullmatch(val):
-                safe_parts.append(f"color: {val}")
+                safe_parts.append(f"{prop}: {val}")
 
     return "; ".join(safe_parts)
 
@@ -167,13 +174,15 @@ _EXTERNAL_ANCHOR_RE = re.compile(r'<a\s+([^>]*href="https://[^"]*"[^>]*)>', re.I
 
 
 def _filter_legal_attribute(tag: str, attr: str, value: str) -> Optional[str]:
-    """Lọc từng thuộc tính HTML qua allowlist `style` và `href` trước khi `nh3` xuất HTML5."""
+    """Lọc style và liên kết, để nh3 áp dụng danh sách lớp CSS được phép."""
     if attr == "style":
         cleaned_style = sanitize_inline_style(value)
         return cleaned_style or None
     if tag == "a" and attr == "href":
         cleaned_href = sanitize_href(value)
         return cleaned_href or None
+    if attr == "class":
+        return value  # nh3 tiếp tục lọc từng lớp bằng allowed_classes.
     return None
 
 
@@ -211,6 +220,7 @@ def sanitize_legal_html(raw_html: Optional[str], *, max_length: int = 48000) -> 
         tags=set(ALLOWED_TAGS),
         clean_content_tags=set(DROP_CONTENT_TAGS),
         attributes={"*": {"style"}, "a": {"href"}},
+        allowed_classes={tag: set(_QUILL_BLOCK_CLASSES) for tag in _QUILL_CLASS_TAGS},
         attribute_filter=_filter_legal_attribute,
         strip_comments=True,
         link_rel=None,
