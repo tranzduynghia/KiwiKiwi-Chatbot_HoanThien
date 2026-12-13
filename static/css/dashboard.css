@@ -1227,68 +1227,191 @@ html[data-theme="light"] .presence-status-btn[data-selected="true"] {
   font-weight: 600;
 }
 
-.ox-rte-toolbar {
+.ox-legal-quill .ql-toolbar.ql-snow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 6px 10px;
   padding: 8px 10px;
-  background-color: var(--bg-surface);
-  border-bottom: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control) var(--radius-control) 0 0;
+  background-color: var(--bg-elevated);
+  font-family: inherit;
 }
 
-.ox-rte-btn {
+.ox-legal-quill .ql-toolbar:is([hidden], .hidden) {
+  display: none;
+}
+
+.ox-legal-quill .ql-toolbar .ql-formats {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  min-width: 28px;
-  height: 28px;
-  padding: 0 7px;
-  border-radius: 6px;
-  font-size: 11px;
-  color: var(--text-primary);
-  background-color: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 0;
 }
 
-.ox-rte-btn:hover {
-  border-color: var(--accent-primary);
+.ox-legal-quill .ql-toolbar.ql-snow button {
+  width: 30px;
+  height: 30px;
+  padding: 5px;
 }
 
-.ox-rte-select {
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 6px;
-  font-size: 11px;
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker-label) {
+  border-radius: var(--radius-button);
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker, .ql-picker-label, .ql-picker-item) {
   color: var(--text-primary);
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker-label, .ql-picker-item):is(:hover, :focus-visible, .ql-active, .ql-selected),
+.ox-legal-quill .ql-toolbar.ql-snow .ql-picker.ql-expanded .ql-picker-label {
+  color: var(--accent-hover);
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker-label):is(:hover, .ql-active),
+.ox-legal-quill .ql-toolbar.ql-snow .ql-picker.ql-expanded .ql-picker-label {
+  background-color: var(--tab-active-bg);
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker-label, .ql-picker-item):focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker-label, .ql-picker-item) :is(.ql-stroke, .ql-stroke-miter) {
+  stroke: currentColor;
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker-label, .ql-picker-item) .ql-fill {
+  fill: currentColor;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker {
+  height: 30px;
+  font-size: 0.8rem;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker.ql-font {
+  width: 148px;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker.ql-header {
+  width: 110px;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker.ql-size {
+  width: 82px;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker.ql-icon-picker .ql-picker-label,
+.ox-legal-quill .ql-toolbar .ql-picker.ql-color-picker .ql-picker-label {
+  padding: 5px 4px;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker-label::before {
+  line-height: 28px;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker.ql-expanded .ql-picker-label {
+  border-color: var(--border-strong);
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker .ql-picker-options {
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background-color: var(--bg-surface);
+  box-shadow: 0 8px 24px var(--modal-backdrop);
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker.ql-expanded .ql-picker-options {
+  margin-top: 4px;
+  border-color: var(--border-strong);
+  z-index: 10;
+}
+
+.ox-legal-quill .ql-toolbar .ql-color-picker .ql-picker-item:is(:hover, .ql-selected) {
+  border-color: var(--text-primary);
+  box-shadow: 0 0 0 1px var(--bg-surface);
+}
+
+.ox-legal-quill .ql-container.ql-snow {
+  height: auto;
+  border-color: var(--border-strong);
+  border-radius: 0 0 var(--radius-control) var(--radius-control);
   background-color: var(--bg-input);
-  border: 1px solid var(--border-subtle);
-  cursor: pointer;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.9rem;
 }
 
-.ox-rte-sep {
-  width: 1px;
-  height: 18px;
-  background-color: var(--border-subtle);
-  margin: 0 2px;
+.ox-legal-quill .ql-toolbar:is([hidden], .hidden) + .ql-container.ql-snow {
+  border-top: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
 }
 
-.ox-rte-editor {
+.ox-legal-quill .ql-editor {
   min-height: 280px;
   max-height: 520px;
-  overflow-y: auto;
   padding: 16px 18px;
-  background-color: var(--bg-base);
-  color: var(--text-primary);
-  outline: none;
-  font-size: 0.9rem;
   line-height: 1.7;
 }
 
-.ox-rte-editor:focus {
+.ox-legal-quill .ql-editor.ql-blank::before {
+  color: var(--text-secondary);
+}
+
+.ox-legal-quill .ql-container:focus-within {
   box-shadow: inset 0 0 0 1px var(--accent-primary);
+}
+
+.ox-legal-quill .ql-snow .ql-tooltip {
+  z-index: 5;
+  max-width: calc(100% - 8px);
+  border-color: var(--border-strong);
+  border-radius: var(--radius-control);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 8px 24px var(--modal-backdrop);
+  white-space: normal;
+}
+
+.ox-legal-quill .ql-snow .ql-tooltip input[type="text"] {
+  max-width: 100%;
+  border-color: var(--border-strong);
+  border-radius: var(--radius-button);
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+}
+
+.ox-legal-quill .ql-snow .ql-tooltip a.ql-preview {
+  max-width: min(200px, 100%);
+}
+
+.ox-legal-quill .ql-snow .ql-tooltip a.ql-action::after {
+  border-color: var(--border-strong);
+}
+
+.ox-legal-quill .ql-snow a {
+  color: var(--accent-hover);
+  text-underline-offset: 2px;
+}
+
+.ox-legal-quill .ql-snow .ql-editor blockquote {
+  border-color: var(--accent-primary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ox-legal-quill :is(.ql-toolbar, .ql-container, .ql-tooltip, button, .ql-picker-label, .ql-picker-options, .ql-tooltip input) {
+    transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+  }
+}
+
+.ox-legal-prose {
+  overflow-wrap: anywhere;
 }
 
 .ox-legal-prose h1 {
@@ -1363,11 +1486,24 @@ html[data-theme="light"] .presence-status-btn[data-selected="true"] {
   text-underline-offset: 2px;
 }
 
+.ox-legal-prose .ql-align-center { text-align: center; }
+.ox-legal-prose .ql-align-right { text-align: right; }
+.ox-legal-prose .ql-align-justify { text-align: justify; }
+/* Semantic HTML uses native lists, so we only restore Quill's indent classes. */
+.ox-legal-prose .ql-indent-1 { margin-inline-start: 3em; }
+.ox-legal-prose .ql-indent-2 { margin-inline-start: 6em; }
+.ox-legal-prose .ql-indent-3 { margin-inline-start: 9em; }
+.ox-legal-prose .ql-indent-4 { margin-inline-start: 12em; }
+.ox-legal-prose .ql-indent-5 { margin-inline-start: 15em; }
+.ox-legal-prose .ql-indent-6 { margin-inline-start: 18em; }
+.ox-legal-prose .ql-indent-7 { margin-inline-start: 21em; }
+.ox-legal-prose .ql-indent-8 { margin-inline-start: 24em; }
+
 
 
 
 /* ==========================================================================
-   3-tier Border-Radius Tokens, Step-up Auth & Rich-Text Popover / Modal
+   3-tier Border-Radius Tokens & Step-up Auth
    (14px cards/modals, 10px controls/inputs/popovers/tables, 8px buttons)
    Tương thích hoàn toàn 3 giao diện: Normal, Dark, Light
    ========================================================================== */
@@ -1410,8 +1546,7 @@ html[data-theme="light"] .presence-status-btn[data-selected="true"] {
 }
 
 .stepup-modal-panel,
-.stepup-card,
-.rt-modal-panel {
+.stepup-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-modal);
@@ -1435,8 +1570,7 @@ html[data-theme="light"] .presence-status-btn[data-selected="true"] {
   color: var(--accent-primary);
 }
 
-.stepup-callout,
-.rt-callout {
+.stepup-callout {
   background-color: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-control);
@@ -1451,8 +1585,7 @@ html[data-theme="light"] .presence-status-btn[data-selected="true"] {
 }
 
 .stepup-input,
-.stepup-select,
-.rt-input {
+.stepup-select {
   background-color: var(--bg-input);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-control);
@@ -1464,8 +1597,7 @@ html[data-theme="light"] .presence-status-btn[data-selected="true"] {
 }
 
 .stepup-input:focus,
-.stepup-select:focus,
-.rt-input:focus {
+.stepup-select:focus {
   outline: none;
   border-color: var(--accent-primary);
 }
@@ -1477,8 +1609,7 @@ html[data-theme="light"] .presence-status-btn[data-selected="true"] {
   overflow-x: auto;
 }
 
-.stepup-btn-radius,
-.rt-btn {
+.stepup-btn-radius {
   border-radius: var(--radius-button);
 }
 
@@ -1538,146 +1669,12 @@ html[data-theme="light"] .presence-status-btn[data-selected="true"] {
   padding: 2rem 1.5rem;
 }
 
-/* Custom Font Popover, Arbitrary Font Size & Google Font Modal Transitions */
-.rt-modal-panel {
-  transform: translateY(8px) scale(0.985);
-  opacity: 0;
-  transition: transform 160ms ease-out, opacity 160ms ease-out;
-}
-
-.rt-modal-backdrop.is-open .rt-modal-panel {
-  transform: translateY(0) scale(1);
-  opacity: 1;
-}
-
-.rt-font-trigger {
-  height: 30px;
-  min-width: 158px;
-  max-width: 210px;
-  padding: 0 10px;
-  border-radius: var(--radius-button);
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
-  color: var(--text-primary);
-  font-size: 0.78rem;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  cursor: pointer;
-  transition: transform 140ms ease-out, background-color 140ms ease-out, border-color 140ms ease-out;
-}
-
-.rt-font-trigger:hover {
-  background-color: var(--bg-elevated);
-  border-color: var(--border-strong);
-}
-
-.rt-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 60;
-  width: 240px;
-  max-height: 320px;
-  overflow-y: auto;
-  padding: 8px;
-  border-radius: var(--radius-control);
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
-  transform: translateY(-4px) scale(0.98);
-  opacity: 0;
-  transition: transform 150ms ease-out, opacity 150ms ease-out;
-}
-
-.rt-popover.is-open {
-  transform: translateY(0) scale(1);
-  opacity: 1;
-}
-
-.rt-font-option {
-  width: 100%;
-  text-align: left;
-  padding: 6px 10px;
-  border-radius: var(--radius-button);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: 0.8rem;
-  cursor: pointer;
-  transition: background-color 120ms ease-out, transform 120ms ease-out;
-}
-
-.rt-font-option:hover {
-  background-color: var(--bg-elevated);
-}
-
-.rt-font-delete-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-button);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 0.7rem;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background-color 120ms ease-out, color 120ms ease-out;
-}
-
-.rt-font-delete-btn:hover {
-  background-color: var(--alert-danger-bg);
-  color: var(--alert-danger-text);
-}
-
-.rt-fontsize-input-wrap {
-  height: 30px;
-  padding: 0 8px;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
-  transition: border-color 140ms ease-out;
-}
-
-.rt-fontsize-input-wrap:focus-within {
-  border-color: var(--accent-primary);
-}
-
-.rt-fontsize-input {
-  width: 56px;
-  background: transparent;
-  border: none;
-  color: var(--text-primary);
-  font-size: 0.78rem;
-  text-align: center;
-  outline: none;
-}
-
-.rt-fontsize-input::placeholder {
-  color: var(--text-dim);
-  font-size: 0.7rem;
-}
-
-.rt-fontsize-unit {
-  font-size: 0.7rem;
-  color: var(--text-dim);
-  user-select: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .ox-tab-enter,
   .ox-enter,
   .ox-modal-enter,
   .stepup-modal-backdrop,
   .stepup-modal-panel,
-  .rt-popover,
-  .rt-modal-panel,
-  .rt-font-trigger,
-  .rt-font-option,
   .ox-select-trigger,
   .ox-select-chevron,
   .ox-select-popover,

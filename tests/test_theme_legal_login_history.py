@@ -227,6 +227,15 @@ async def test_public_legal_routes_cms_version_bump_and_zero_html_comments(
     dash_html = client.get("/dashboard").text
     assert 'id="tab-legal"' in dash_html
     assert 'id="legal-rte-editor"' in dash_html
+    for editor_page in (dash_html, client.get("/temp").text):
+        assert 'href="/static/vendor/quill/quill.snow.css?v=2.0.3"' in editor_page
+        assert 'src="/static/vendor/quill/quill.js?v=2.0.3"' in editor_page
+        assert 'id="legal-rte-toolbar"' not in editor_page
+        assert "contenteditable=" not in editor_page
+    quill_js = client.get("/static/vendor/quill/quill.js")
+    quill_css = client.get("/static/vendor/quill/quill.snow.css")
+    assert quill_js.status_code == 200 and "2.0.3" in quill_js.text
+    assert quill_css.status_code == 200 and ".ql-snow" in quill_css.text
     assert 'id="tos-consent-modal"' in dash_html
     assert 'id="perms-content-root"' in dash_html
     assert 'id="stepup-modal"' in dash_html

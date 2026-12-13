@@ -94,8 +94,11 @@ async def test_rendered_pages_and_static_endpoints_strip_all_developer_comments(
             assert res.status_code == 200
             assert "text/css" in res.headers["content-type"]
             assert "ETag" in res.headers
-            assert "/*" not in res.text
-            assert "*/" not in res.text
+            if rel == "vendor/quill/quill.snow.css":
+                assert res.content == css_file.read_bytes()
+            else:
+                assert "/*" not in res.text
+                assert "*/" not in res.text
             # Xác minh 304 Not Modified hoạt động với ETag
             res_304 = client.get(f"/static/{rel}", headers={"If-None-Match": res.headers["ETag"]})
             assert res_304.status_code == 304
@@ -110,9 +113,12 @@ async def test_rendered_pages_and_static_endpoints_strip_all_developer_comments(
                 res = client.get(f"/static/{rel}")
                 assert res.status_code == 200
                 assert "javascript" in res.headers["content-type"]
-                assert "/*" not in res.text, f"Còn comment block trong /static/{rel}"
-                for lineno, line in enumerate(res.text.splitlines(), 1):
-                    assert not comment_line_re.match(line), f"Còn dòng comment ở /static/{rel}:{lineno}: {line}"
+                if rel == "vendor/quill/quill.js":
+                    assert res.content == js_file.read_bytes()
+                else:
+                    assert "/*" not in res.text, f"Còn comment block trong /static/{rel}"
+                    for lineno, line in enumerate(res.text.splitlines(), 1):
+                        assert not comment_line_re.match(line), f"Còn dòng comment ở /static/{rel}:{lineno}: {line}"
 
                 # Kiểm tra cú pháp JS đã lọc bằng `node --check` (module mode)
                 tmp_js = Path(tmpdir) / js_file.name.replace(".js", ".mjs")

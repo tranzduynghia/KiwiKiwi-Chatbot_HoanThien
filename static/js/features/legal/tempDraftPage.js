@@ -49,7 +49,6 @@ function mountTempEditorDom() {
   root.replaceChildren();
 
   const disabledAttr = isAdmin ? "" : "disabled";
-  const toolbarDisabledClass = isAdmin ? "" : "opacity-60 pointer-events-none";
   const activeVer = bootstrap.activeTosVersion || "v1.0";
 
   root.innerHTML = `
@@ -92,86 +91,8 @@ function mountTempEditorDom() {
         </div>
       </div>
 
-      <div id="legal-rte-container" class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] overflow-hidden">
-        <div id="legal-rte-toolbar" class="ox-rte-toolbar ${toolbarDisabledClass}">
-          <div class="relative" id="rte-font-picker">
-            <button type="button" id="rte-font-family" class="rt-font-trigger" aria-haspopup="listbox" aria-expanded="false" title="Chọn phông chữ">
-              <span id="rte-font-trigger-label" class="truncate">Sans-serif (Inter)</span>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
-            </button>
-            <div id="rte-font-popover" class="rt-popover hidden" role="listbox" aria-label="Danh sách phông chữ">
-              <div class="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider stepup-text-dim">Phông chữ có sẵn</div>
-              <div id="rte-builtin-fonts-list" class="space-y-0.5"></div>
-              <div id="rte-custom-fonts-section" class="hidden mt-1.5 pt-1.5 border-t border-[var(--border-subtle)]">
-                <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider stepup-text-dim">Google Fonts đã thêm</div>
-                <div id="rte-custom-fonts-list" class="space-y-0.5"></div>
-              </div>
-              <div class="mt-2 pt-2 border-t border-[var(--border-subtle)]">
-                <button type="button" id="btn-open-google-font-modal" class="btn-primary rt-btn w-full text-xs py-1.5 flex items-center justify-center gap-1.5"><span>+ Thêm Google Font</span></button>
-              </div>
-            </div>
-          </div>
-
-          <select id="rte-block-format" class="ox-rte-select min-w-[152px]" title="Kiểu đoạn / Tiêu đề" aria-label="Kiểu đoạn">
-            <option value="p">Đoạn văn (&lt;p&gt;)</option>
-            <option value="h1">Tiêu đề H1</option>
-            <option value="h2">Tiêu đề H2</option>
-            <option value="h3">Tiêu đề H3</option>
-            <option value="h4">Tiêu đề H4</option>
-          </select>
-
-          <div class="rt-fontsize-group flex items-center gap-1" title="Cỡ chữ tùy ý (10–72px)">
-            <button type="button" id="rte-fontsize-dec" class="ox-rte-btn w-7 px-0" aria-label="Giảm cỡ chữ" title="Giảm 1px">−</button>
-            <div class="rt-fontsize-input-wrap flex items-center">
-              <input id="rte-font-size" type="text" inputmode="numeric" autocomplete="off" aria-label="Cỡ chữ (px)" placeholder="14" class="rt-fontsize-input font-mono" />
-              <span class="rt-fontsize-unit font-mono">px</span>
-            </div>
-            <button type="button" id="rte-fontsize-inc" class="ox-rte-btn w-7 px-0" aria-label="Tăng cỡ chữ" title="Tăng 1px">+</button>
-          </div>
-
-          <span class="ox-rte-sep" aria-hidden="true"></span>
-          <button type="button" class="ox-rte-btn font-bold" data-rte-cmd="bold" title="In đậm (Ctrl+B)">B</button>
-          <button type="button" class="ox-rte-btn italic" data-rte-cmd="italic" title="In nghiêng (Ctrl+I)">I</button>
-          <button type="button" class="ox-rte-btn underline" data-rte-cmd="underline" title="Gạch chân (Ctrl+U)">U</button>
-          <button type="button" class="ox-rte-btn line-through" data-rte-cmd="strikeThrough" title="Gạch ngang">S</button>
-          <label class="ox-rte-btn cursor-pointer gap-1" title="Màu chữ">
-            <span>A</span>
-            <input id="rte-text-color" type="color" value="#f1f5f9" class="w-4 h-4 p-0 border-0 bg-transparent cursor-pointer" aria-label="Màu chữ" />
-          </label>
-          <span class="ox-rte-sep" aria-hidden="true"></span>
-          <button type="button" class="ox-rte-btn" data-rte-cmd="justifyLeft" title="Căn trái">⬅</button>
-          <button type="button" class="ox-rte-btn" data-rte-cmd="justifyCenter" title="Căn giữa">⬌</button>
-          <button type="button" class="ox-rte-btn" data-rte-cmd="justifyRight" title="Căn phải">➡</button>
-          <button type="button" class="ox-rte-btn" data-rte-cmd="justifyFull" title="Căn đều">☰</button>
-          <span class="ox-rte-sep" aria-hidden="true"></span>
-          <button type="button" class="ox-rte-btn" data-rte-cmd="insertUnorderedList" title="Danh sách chấm tròn">• List</button>
-          <button type="button" class="ox-rte-btn" data-rte-cmd="insertOrderedList" title="Danh sách đánh số">1. List</button>
-          <button type="button" class="ox-rte-btn" data-rte-action="blockquote" title="Trích dẫn (Blockquote)">❝</button>
-          <button type="button" class="ox-rte-btn" data-rte-cmd="insertHorizontalRule" title="Đường kẻ ngang">―</button>
-          <button type="button" class="ox-rte-btn" id="btn-rte-toggle-link" title="Chèn / sửa liên kết">🔗 Link</button>
-          <span class="ox-rte-sep" aria-hidden="true"></span>
-          <button type="button" class="ox-rte-btn" data-rte-cmd="undo" title="Hoàn tác (Ctrl+Z)">↶</button>
-          <button type="button" class="ox-rte-btn" data-rte-cmd="redo" title="Làm lại (Ctrl+Y)">↷</button>
-          <button type="button" class="ox-rte-btn" data-rte-cmd="removeFormat" title="Xóa định dạng">🧹</button>
-        </div>
-
-        <div id="rte-link-builder" class="hidden px-3 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex flex-wrap items-center gap-2 text-xs">
-          <select id="rte-link-preset" class="ox-rte-select">
-            <option value="">— Chọn nhanh tuyến nội bộ —</option>
-            <option value="/toslinks">/toslinks (Cổng danh mục)</option>
-            <option value="/legal">/legal (Pháp lý)</option>
-            <option value="/terms">/terms (Điều khoản sử dụng)</option>
-            <option value="/policies">/policies (Chính sách bảo mật)</option>
-            <option value="/guidelines">/guidelines (Chính sách cộng đồng)</option>
-            <option value="/me">/me (Cổng người dùng)</option>
-          </select>
-          <input id="rte-link-url" type="text" placeholder="Hoặc nhập https://... hay /route" class="inp text-xs flex-1 min-w-[180px] py-1" />
-          <input id="rte-link-text" type="text" placeholder="Nhãn hiển thị (tùy chọn)" class="inp text-xs w-44 py-1" />
-          <button type="button" id="btn-rte-apply-link" class="btn-primary text-xs py-1 px-2.5">Chèn liên kết</button>
-          <button type="button" id="btn-rte-cancel-link" class="btn-ghost text-xs py-1 px-2">Đóng</button>
-        </div>
-
-        <div id="legal-rte-editor" class="ox-rte-editor ox-legal-prose" contenteditable="${isAdmin ? "true" : "false"}" role="textbox" aria-multiline="true" aria-label="Nội dung Rich-Text trang nháp"></div>
+      <div id="legal-rte-container" class="ox-legal-quill">
+        <div id="legal-rte-editor" data-editor-label="Nội dung trang nháp"></div>
       </div>
 
       <div id="legal-rte-preview-wrap" class="hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] p-5 space-y-3">
@@ -187,7 +108,7 @@ function mountTempEditorDom() {
         isAdmin
           ? `<div class="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div id="legal-temp-push-wrap" class="flex flex-wrap items-center gap-2">
-                <select id="legal-temp-push-target" class="ox-rte-select text-xs" aria-label="Chọn trang đích để ghi đè">
+                <select id="legal-temp-push-target" class="text-xs" aria-label="Chọn trang đích để ghi đè">
                   <option value="toslinks">/toslinks · Danh mục</option>
                   <option value="legal">/legal · Pháp lý</option>
                   <option value="terms">/terms · Điều khoản</option>
@@ -212,6 +133,7 @@ const stepUp = createStepUpController({
   timeoutSeconds: Number(bootstrap.stepUpTimeoutSeconds) || 60,
   getActiveTab: () => "temp-page",
   onLockAll: () => {
+    activeController?.lockTempIfActive();
     activeController = null;
     renderLockedState(() => stepUp.openModal("temp-page"));
   },
