@@ -88,7 +88,7 @@ const DEFAULT_FIELD_LABELS = {
   "presence.custom_status": "Custom Status (Bong bóng chữ)",
   "presence.activity_type": "Loại hoạt động chính",
   "presence.activity_text": "Nội dung hoạt động chính",
-  "presence.auto_rotate": "Luân phiên tự động (mỗi 20s)",
+  "presence.auto_rotate": "Luân phiên tự động",
   // Cloudflare Tunnel & WARP
   "tunnel.cf_tunnel_enabled": "Trạng thái Cloudflare Tunnel",
   "tunnel.cf_tunnel_mode": "Chế độ Cloudflare Tunnel",

@@ -166,6 +166,7 @@ export function createDashboardSettingsTabController({
           subtitle: "Áp dụng ngay lập tức cho bộ đếm Step-up Auth và vòng lặp Discord Presence đang chạy",
           before: initialSnapshot || {},
           after: nextSnapshot,
+          labels: { "presence.auto_rotate": `Luân phiên tự động (mỗi ${nextInterval}s)` },
           confirmLabel: "Lưu & Áp dụng ngay",
           confirmTone: "primary",
           onConfirm: async (changes) => {
@@ -181,7 +182,7 @@ export function createDashboardSettingsTabController({
               }),
             });
             if (typeof onSettingsUpdated === "function") {
-              onSettingsUpdated(res);
+              await onSettingsUpdated(res);
             }
             showToast("✅ Đã lưu và áp dụng tức thì Cấu hình Dashboard!", true);
             await loadSettings();

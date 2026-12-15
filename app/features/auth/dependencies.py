@@ -160,8 +160,10 @@ class AuthDependencies:
     def is_section_locked(self, section: str) -> bool:
         """Kiểm tra mục có đang bật khóa Step-up hay không (`dashboard_settings` luôn khóa cứng)."""
         key = str(section or "").strip().lower()
-        if key in ("dashboard_settings", "security"):
+        if key in ("dashboard_settings", "dashboard-settings", "security"):
             return True
+        if key == "temp-page":
+            key = "temp"
         return key in self.get_locked_sections()
 
     @staticmethod

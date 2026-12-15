@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.core.sync import WriteBehindSyncCoordinator
@@ -169,6 +169,21 @@ def create_config_router(
 
     ALLOWED_LOCKABLE_SECTIONS = ("perms", "sessions", "temp", "legal", "audit", "ask", "prompt", "models", "status")
 
+    @router.get("/api/dashboard-security-policy")
+    async def api_dashboard_security_policy(
+        response: Response,
+        _user: dict[str, Any] = Depends(auth_deps.require_user),
+    ):
+        """Chỉ công bố chính sách UI cho phiên hợp lệ, không lộ cấu hình nhạy cảm."""
+        cfg = await config_service.get_config(force=False)
+        sec = cfg.get("security") if isinstance(cfg.get("security"), dict) else {}
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "locked_sections": auth_deps.get_locked_sections(),
+            "step_up_cooldown_sec": auth_deps.get_step_up_cooldown_seconds(),
+            "presence_interval_sec": max(15, min(3600, int(sec.get("presence_interval_sec", 20)))),
+        }
+
     @router.get("/api/dashboard-settings")
     async def api_get_dashboard_settings(
         request: Request,
@@ -195,6 +210,7 @@ def create_config_router(
     async def api_update_dashboard_settings(
         payload: DashboardSettingsPayload,
         request: Request,
+        response: Response,
         admin: dict[str, Any] = Depends(auth_deps.require_admin_step_up),
     ):
         """Cập nhật & áp dụng tức thì (live) danh sách mục khóa, cooldown Step-up và chu kỳ Presence."""
@@ -236,18 +252,24 @@ def create_config_router(
             updated_presence = updated.get("presence") if isinstance(updated.get("presence"), dict) else {}
             applied_presence_live = bool(await apply_presence_fn(updated_presence))
 
+        # Gia hạn cả grant và cookie bằng timeout vừa lưu, không chỉ đổi bộ đếm UI.
+        # Không hồi sinh một grant đã hết hạn trong lúc chờ I/O.
+        if has_current_step_up(request, auth_deps):
+            auth_deps._require_valid_step_up(request, response, renew=True)
+
         result = {
             "ok": True,
             "applied_presence_live": applied_presence_live,
             "sync": sync_coordinator.sync_status(),
         }
-        if has_current_step_up(request, auth_deps):
-            result.update({
-                "locked_sections": cleaned_sections,
-                "step_up_cooldown_sec": cooldown_sec,
-                "presence_interval_sec": interval_sec,
-                "presence_auto_rotate": bool((updated.get("presence") or {}).get("auto_rotate", False)),
-            })
+        # Request đã qua Admin + Step-up trước khi cập nhật. Trả chính sách vừa lưu
+        # kể cả khi timeout mới ngắn hơn tuổi grant cũ để UI đồng bộ tức thì.
+        result.update({
+            "locked_sections": cleaned_sections,
+            "step_up_cooldown_sec": cooldown_sec,
+            "presence_interval_sec": interval_sec,
+            "presence_auto_rotate": bool((updated.get("presence") or {}).get("auto_rotate", False)),
+        })
         return result
 
     async def _persist_tunnel_payload(

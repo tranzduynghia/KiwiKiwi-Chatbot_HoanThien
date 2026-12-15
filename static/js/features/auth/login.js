@@ -55,9 +55,27 @@ if (loginAvatar && loginAvatarFallback) {
 }
 
 if (loginForm) {
+  const fields = [document.getElementById("username"), document.getElementById("password")];
+  fields.forEach((field) => field?.addEventListener("input", () => {
+    field.removeAttribute("aria-invalid");
+    field.style.removeProperty("border-color");
+    errorBox.classList.add("hidden");
+  }));
+  errorBox.setAttribute("role", "alert");
   loginForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     errorBox.classList.add("hidden");
+    const emptyFields = fields.filter((field, index) => !field || !(index === 0 ? field.value.trim() : field.value));
+    if (emptyFields.length) {
+      emptyFields.forEach((field) => {
+        field?.setAttribute("aria-invalid", "true");
+        if (field) field.style.borderColor = "#f43f5e";
+      });
+      errorBox.textContent = emptyFields[0] === fields[0] ? "Vui lòng nhập tên đăng nhập." : "Vui lòng nhập mật khẩu.";
+      errorBox.classList.remove("hidden");
+      emptyFields[0]?.focus();
+      return;
+    }
     submitBtn.disabled = true;
     submitBtn.textContent = "Đang xác thực...";
 

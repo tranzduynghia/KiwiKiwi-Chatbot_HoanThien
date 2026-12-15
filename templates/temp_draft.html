@@ -31,7 +31,7 @@
         {% endif %}
         <div class="min-w-0">
           <div class="text-sm font-bold tracking-tight truncate">{{ bot_display_name or 'KiwiKiwi' }} · Trang nháp (/temp)</div>
-          <div class="text-[10px] text-[var(--text-secondary)] truncate">Khu vực nhạy cảm · Yêu cầu Step-up Auth (60s tự khóa)</div>
+          <div id="temp-security-summary" class="text-[10px] text-[var(--text-secondary)] truncate">Khu vực nhạy cảm · Step-up Auth (<span data-stepup-timeout>{{ step_up_cooldown_sec or 60 }}</span>s tự khóa khi bật)</div>
         </div>
       </div>
 
@@ -54,7 +54,7 @@
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="text-lg font-semibold stepup-text-primary">Soạn thảo Trang nháp (/temp)</h1>
-        <p class="text-xs stepup-text-muted">Ẩn hoàn toàn khỏi công chúng &amp; /toslinks · Tự xóa DOM và khóa sau 60 giây nhàn rỗi</p>
+        <p id="temp-security-description" class="text-xs stepup-text-muted">Ẩn hoàn toàn khỏi công chúng &amp; /toslinks · Khi bật Step-up, tự xóa DOM và khóa sau <span data-stepup-timeout>{{ step_up_cooldown_sec or 60 }}</span> giây nhàn rỗi</p>
       </div>
       {# Thanh trạng thái đếm ngược 60s + nút Khóa ngay (chỉ dựng bằng JS khi đã mở khóa) #}
       <div id="temp-stepup-bar" class="flex items-center gap-2"></div>

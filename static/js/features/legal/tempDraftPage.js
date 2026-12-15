@@ -4,7 +4,7 @@
  * - Khi hết 60s hoặc khóa thủ công: xóa sạch toàn bộ DOM bằng `replaceChildren()` và mở lại modal xác thực.
  */
 
-import { setStepUpRefreshedHandler, setStepUpRequiredHandler } from "../../core/api.js";
+import { apiRequest, setStepUpRefreshedHandler, setStepUpRequiredHandler } from "../../core/api.js";
 import { initCustomSelects } from "../../core/customSelect.js";
 import { createStepUpController, buildLockCardElement } from "../../core/stepUp.js";
 import { initThemeSwitcher } from "../../core/themeSwitcher.js";
@@ -133,6 +133,7 @@ const stepUp = createStepUpController({
   timeoutSeconds: Number(bootstrap.stepUpTimeoutSeconds) || 60,
   getActiveTab: () => "temp-page",
   onLockAll: () => {
+    if (!stepUp.isSectionLocked("temp")) return;
     activeController?.lockTempIfActive();
     activeController = null;
     renderLockedState(() => stepUp.openModal("temp-page"));
@@ -141,7 +142,7 @@ const stepUp = createStepUpController({
     mountTempEditorDom();
     activeController = createLegalCmsTabController({
       isAdmin,
-      isStepUpUnlocked: () => stepUp.isUnlocked(),
+      isStepUpUnlocked: () => !stepUp.isSectionLocked("temp") || stepUp.isUnlocked(),
       onRequestUnlock: (_t, opts) => stepUp.openModal("temp-page", opts),
     });
     // Khởi tạo editor và tải nội dung /temp từ MongoDB sau khi xác thực thành công
@@ -162,7 +163,23 @@ setStepUpRefreshedHandler((expiresInSec) => {
 async function initTempDraftPage() {
   initThemeSwitcher();
   initCustomSelects();
+  try {
+    const policy = await apiRequest("/api/dashboard-security-policy", { cache: "no-store" });
+    stepUp.setLockedSections(policy.locked_sections);
+    stepUp.setTimeoutSeconds(policy.step_up_cooldown_sec);
+  } catch {
+    // Không đọc được chính sách: giữ các khóa mặc định an toàn.
+  }
   stepUp.bindEvents();
+  if (!stepUp.isSectionLocked("temp")) {
+    document.getElementById("temp-security-summary").textContent = "Trang nháp nội bộ · Step-up Auth đã tắt cho mục này";
+    document.getElementById("temp-security-description").textContent = "Ẩn hoàn toàn khỏi công chúng & /toslinks · Chỉ dành cho người đã đăng nhập";
+    mountTempEditorDom();
+    activeController = createLegalCmsTabController({ isAdmin, isStepUpUnlocked: () => true });
+    activeController.initEditor();
+    await activeController.loadPage("temp");
+    return;
+  }
   renderLockedState(() => stepUp.openModal("temp-page"));
 
   const cb = stepUp.handleCallbackQueryParams();

@@ -72,7 +72,7 @@ const statusTab = createStatusTabController({
 });
 const legalCmsTab = createLegalCmsTabController({
   isAdmin: Boolean(bootstrap.isAdmin),
-  isStepUpUnlocked: () => stepUp.isUnlocked(),
+  isStepUpUnlocked: () => !stepUp.isSectionLocked("temp") || stepUp.isUnlocked(),
   onRequestUnlock: (tab, opts) => stepUp.openModal(tab, opts),
 });
 const auditTab = createAuditTabController();
@@ -83,9 +83,9 @@ const stepUp = createStepUpController({
   lockedSections: Array.isArray(bootstrap.lockedSections) ? bootstrap.lockedSections : ["perms", "sessions", "temp"],
   getActiveTab: () => (activeTab === "legal" && legalCmsTab.isTempActive() ? "temp" : activeTab),
   onLockAll: () => {
-    if (permissionsTab) permissionsTab.destroyAndLock();
-    if (sessionsTab) sessionsTab.destroyAndLock();
-    if (legalCmsTab) legalCmsTab.lockTempIfActive();
+    if (permissionsTab && stepUp.isSectionLocked("perms")) permissionsTab.destroyAndLock();
+    if (sessionsTab && stepUp.isSectionLocked("sessions")) sessionsTab.destroyAndLock();
+    if (legalCmsTab && stepUp.isSectionLocked("temp")) legalCmsTab.lockTempIfActive();
     if (dashboardSettingsTab) dashboardSettingsTab.destroyAndLock();
     syncDynamicSectionLocks({ clearOnLock: true });
   },
@@ -139,6 +139,9 @@ dashboardSettingsTab = createDashboardSettingsTabController({
     if (res && Number(res.step_up_cooldown_sec)) {
       stepUp.setTimeoutSeconds(Number(res.step_up_cooldown_sec));
     }
+    if (res && Number(res.presence_interval_sec)) {
+      presenceCard.setRotationInterval(res.presence_interval_sec);
+    }
     syncDynamicSectionLocks({ clearOnLock: true });
     loadConfig();
     if (!stepUp.isSectionLocked("status") || stepUp.isUnlocked()) {
@@ -149,12 +152,12 @@ dashboardSettingsTab = createDashboardSettingsTabController({
 
 permissionsTab = createPermissionsTabController({
   isAdmin: Boolean(bootstrap.isAdmin),
-  isStepUpUnlocked: () => stepUp.isUnlocked(),
+  isStepUpUnlocked: () => !stepUp.isSectionLocked("perms") || stepUp.isUnlocked(),
   onRequestUnlock: (tab) => stepUp.openModal(tab),
 });
 
 sessionsTab = createSessionsTabController({
-  isStepUpUnlocked: () => stepUp.isUnlocked(),
+  isStepUpUnlocked: () => !stepUp.isSectionLocked("sessions") || stepUp.isUnlocked(),
   onRequestUnlock: (tab) => stepUp.openModal(tab),
 });
 
@@ -308,7 +311,12 @@ function activateTab(
   }
 
   if (skipAutoLoad) return;
-  if (safeTab === "legal") {
+  if (safeTab === "perms") {
+    permissionsTab.loadPermissions();
+  } else if (safeTab === "sessions") {
+    if (typeof afterUnlock === "function") afterUnlock();
+    else sessionsTab.searchSessions(0);
+  } else if (safeTab === "legal") {
     legalCmsTab.onTabActivated();
   } else if (safeTab === "audit") {
     auditTab.loadAuditLogs({ silent: false });
@@ -471,6 +479,14 @@ function bindShellControls() {
 }
 
 async function initDashboard() {
+  try {
+    const policy = await apiRequest("/api/dashboard-security-policy", { cache: "no-store" });
+    stepUp.setLockedSections(policy.locked_sections);
+    stepUp.setTimeoutSeconds(policy.step_up_cooldown_sec);
+    presenceCard.setRotationInterval(policy.presence_interval_sec);
+  } catch {
+    // Không có chính sách mới: giữ khóa mặc định an toàn từ bootstrap.
+  }
   initThemeSwitcher();
   initCustomSelects();
   bindShellControls();
