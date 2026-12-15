@@ -5,6 +5,7 @@ const NATIVE_INDEX_DESC = Object.getOwnPropertyDescriptor(HTMLSelectElement.prot
 let activeInstance = null;
 let globalObserverInitialized = false;
 let globalListenersInitialized = false;
+let nextSearchListId = 0;
 
 function isCompactSelect(selectEl) {
   if (!selectEl) return false;
@@ -141,6 +142,7 @@ export function enhanceSelect(selectEl) {
   selectEl.dataset.oxSelectEnhanced = "1";
 
   const compact = isCompactSelect(selectEl);
+  const searchPlaceholder = selectEl.getAttribute("data-search-placeholder");
 
   const wrap = document.createElement("div");
   wrap.className = "ox-select-wrap";
@@ -159,7 +161,7 @@ export function enhanceSelect(selectEl) {
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.className = compact ? "ox-select-trigger ox-select-trigger--compact" : "ox-select-trigger";
-  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-haspopup", searchPlaceholder ? "dialog" : "listbox");
   trigger.setAttribute("aria-expanded", "false");
 
   const labelEl = document.createElement("span");
@@ -184,7 +186,35 @@ export function enhanceSelect(selectEl) {
 
   const popover = document.createElement("div");
   popover.className = "ox-select-popover hidden";
-  popover.setAttribute("role", "listbox");
+  const optionList = searchPlaceholder ? document.createElement("div") : popover;
+  optionList.setAttribute("role", "listbox");
+
+  let searchInput = null;
+  let suggestions = null;
+  if (searchPlaceholder) {
+    optionList.id = `ox-select-search-list-${++nextSearchListId}`;
+    popover.id = `${optionList.id}-popup`;
+    popover.setAttribute("role", "dialog");
+    trigger.setAttribute("aria-controls", popover.id);
+
+    const controls = document.createElement("div");
+    controls.className = "p-2 space-y-2";
+    searchInput = document.createElement("input");
+    searchInput.type = "search";
+    searchInput.className = "inp w-full";
+    searchInput.placeholder = searchPlaceholder;
+    searchInput.autocomplete = "off";
+    searchInput.setAttribute("role", "combobox");
+    searchInput.setAttribute("aria-label", searchPlaceholder);
+    searchInput.setAttribute("aria-autocomplete", "list");
+    searchInput.setAttribute("aria-controls", optionList.id);
+    searchInput.setAttribute("aria-expanded", "false");
+
+    suggestions = document.createElement("div");
+    suggestions.className = "flex flex-wrap gap-1.5";
+    controls.append(searchInput, suggestions);
+    popover.append(controls, optionList);
+  }
 
   let isOpen = false;
   let focusedIndex = -1;
@@ -200,8 +230,11 @@ export function enhanceSelect(selectEl) {
     const ariaLabel = selectEl.getAttribute("aria-label");
     if (ariaLabel) {
       trigger.setAttribute("aria-label", ariaLabel);
-      popover.setAttribute("aria-label", ariaLabel);
     }
+    if (ariaLabel || searchInput) {
+      popover.setAttribute("aria-label", ariaLabel || searchPlaceholder);
+    }
+    if (searchInput) optionList.setAttribute("aria-label", ariaLabel || searchPlaceholder);
     const isDisabled = Boolean(selectEl.disabled);
     trigger.disabled = isDisabled;
     trigger.setAttribute("aria-disabled", String(isDisabled));
@@ -222,6 +255,7 @@ export function enhanceSelect(selectEl) {
       btn.classList.toggle("is-focused", i === clamped);
     });
     const target = optionButtons[clamped];
+    if (searchInput) searchInput.setAttribute("aria-activedescendant", target.id);
     if (target) {
       target.scrollIntoView({ block: "nearest" });
     }
@@ -233,7 +267,11 @@ export function enhanceSelect(selectEl) {
     btn.className = "ox-select-option";
     btn.setAttribute("role", "option");
     btn.dataset.value = optEl.value;
-    btn.disabled = Boolean(optEl.disabled);
+    btn.disabled = Boolean(optEl.disabled || (searchInput && optEl.closest("optgroup")?.disabled));
+    if (searchInput) {
+      btn.id = `${optionList.id}-option-${optionButtons.length}`;
+      btn.tabIndex = -1;
+    }
 
     const isSelected = optEl.selected;
     btn.setAttribute("aria-selected", String(isSelected));
@@ -255,43 +293,86 @@ export function enhanceSelect(selectEl) {
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (optEl.disabled) return;
+      if (btn.disabled) return;
       selectOptionByElement(optEl);
     });
 
     return btn;
   }
 
-  function renderPopoverOptions() {
-    popover.replaceChildren();
+  function isVisibleSearchOption(option) {
+    return !option.hidden && !option.closest("optgroup")?.hidden;
+  }
+
+  function renderSuggestions() {
+    if (!suggestions) return;
+    const focusedChip = suggestions.contains(document.activeElement) ? document.activeElement.dataset.value : null;
+    const choices = Array.from(selectEl.options)
+      .filter((option) => isVisibleSearchOption(option) && !option.disabled && !option.closest("optgroup")?.disabled)
+      .slice(0, 5);
+    const chips = choices.map((option) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "rounded-full border border-slate-600 px-2 py-1 text-xs hover:bg-slate-700";
+      chip.dataset.value = option.value;
+      chip.textContent = option.textContent.trim();
+      chip.addEventListener("click", () => selectOptionByElement(option));
+      return chip;
+    });
+    suggestions.replaceChildren(...chips);
+    if (focusedChip !== null) {
+      (chips.find((chip) => chip.dataset.value === focusedChip) || searchInput).focus({ preventScroll: true });
+    }
+  }
+
+  function renderPopoverOptions(updateSuggestions = true) {
+    const previousFocus = searchInput && optionButtons[focusedIndex]?.dataset.value;
+    const query = searchInput?.value.trim().toLowerCase() || "";
+    optionList.replaceChildren();
     optionButtons = [];
     focusedIndex = -1;
+
+    function appendOption(option) {
+      const btn = buildOptionButton(option);
+      optionButtons.push(btn);
+      optionList.appendChild(btn);
+    }
+
+    function matches(option) {
+      return option.tagName === "OPTION" && (!searchInput || (
+        isVisibleSearchOption(option) &&
+        (option.value.toLowerCase().includes(query) || option.textContent.toLowerCase().includes(query))
+      ));
+    }
 
     const children = Array.from(selectEl.children);
     children.forEach((child) => {
       if (child.tagName === "OPTGROUP") {
+        const options = Array.from(child.children).filter(matches);
+        if (searchInput && !options.length) return;
         const groupLabel = document.createElement("div");
         groupLabel.className = "ox-select-group-label";
         groupLabel.textContent = child.label || "";
-        popover.appendChild(groupLabel);
-        Array.from(child.children).forEach((opt) => {
-          if (opt.tagName !== "OPTION") return;
-          const btn = buildOptionButton(opt);
-          optionButtons.push(btn);
-          popover.appendChild(btn);
-        });
-      } else if (child.tagName === "OPTION") {
-        const btn = buildOptionButton(child);
-        optionButtons.push(btn);
-        popover.appendChild(btn);
+        optionList.appendChild(groupLabel);
+        options.forEach(appendOption);
+      } else if (matches(child)) {
+        appendOption(child);
       }
     });
 
     const selectedIdx = optionButtons.findIndex((b) => b.classList.contains("is-selected"));
-    if (selectedIdx >= 0) {
-      focusedIndex = selectedIdx;
-      optionButtons[selectedIdx].classList.add("is-focused");
+    focusedIndex = selectedIdx;
+    if (searchInput) {
+      const previousIdx = optionButtons.findIndex((button) => !button.disabled && button.dataset.value === previousFocus);
+      if (previousIdx >= 0) focusedIndex = previousIdx;
+      else if (focusedIndex < 0 || optionButtons[focusedIndex].disabled) {
+        focusedIndex = optionButtons.findIndex((button) => !button.disabled);
+      }
+      if (focusedIndex >= 0) searchInput.setAttribute("aria-activedescendant", optionButtons[focusedIndex].id);
+      else searchInput.removeAttribute("aria-activedescendant");
+      if (updateSuggestions) renderSuggestions();
     }
+    optionButtons[focusedIndex]?.classList.add("is-focused");
   }
 
   function selectOptionByElement(optEl) {
@@ -311,6 +392,11 @@ export function enhanceSelect(selectEl) {
     if (activeInstance && activeInstance !== instanceApi) {
       closeActiveInstance(false);
     }
+    if (searchInput) {
+      searchInput.value = "";
+      focusedIndex = -1;
+      searchInput.setAttribute("aria-expanded", "true");
+    }
     renderPopoverOptions();
     if (!document.body.contains(popover)) {
       document.body.appendChild(popover);
@@ -321,11 +407,12 @@ export function enhanceSelect(selectEl) {
     positionPopover(trigger, popover);
     trigger.setAttribute("aria-expanded", "true");
     wrap.classList.add("is-open");
+    searchInput?.focus({ preventScroll: true });
     requestAnimationFrame(() => {
       if (!isOpen) return;
       popover.classList.add("is-open");
       const selectedBtn = optionButtons[focusedIndex];
-      if (selectedBtn) selectedBtn.scrollIntoView({ block: "nearest" });
+      if (selectedBtn && !searchInput) selectedBtn.scrollIntoView({ block: "nearest" });
     });
   }
 
@@ -341,6 +428,7 @@ export function enhanceSelect(selectEl) {
       document.body.removeChild(popover);
     }
     trigger.setAttribute("aria-expanded", "false");
+    searchInput?.setAttribute("aria-expanded", "false");
     wrap.classList.remove("is-open");
     if (restoreFocus) {
       trigger.focus();
@@ -376,6 +464,35 @@ export function enhanceSelect(selectEl) {
     }
   }
 
+  function chooseFocusedOption() {
+    const focused = optionButtons[focusedIndex];
+    if (!focused || focused.disabled) return;
+    const option = Array.from(selectEl.options).find((entry) => entry.value === focused.dataset.value);
+    if (option) selectOptionByElement(option);
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      renderPopoverOptions(false);
+      positionPopover(trigger, popover);
+    });
+    searchInput.addEventListener("keydown", (event) => {
+      if (event.isComposing) return;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        moveFocus(event.key === "ArrowDown" ? 1 : -1);
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        chooseFocusedOption();
+      }
+    });
+    popover.addEventListener("focusout", (event) => {
+      if (event.relatedTarget && !popover.contains(event.relatedTarget) && event.relatedTarget !== trigger) {
+        closePopover(false);
+      }
+    });
+  }
+
   trigger.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -409,11 +526,7 @@ export function enhanceSelect(selectEl) {
       e.preventDefault();
       if (!isOpen) {
         openPopover();
-      } else if (focusedIndex >= 0 && optionButtons[focusedIndex] && !optionButtons[focusedIndex].disabled) {
-        const targetVal = optionButtons[focusedIndex].dataset.value;
-        const matchOpt = Array.from(selectEl.options).find((o) => o.value === targetVal);
-        if (matchOpt) selectOptionByElement(matchOpt);
-      }
+      } else chooseFocusedOption();
     } else if (isOpen) {
       handleTypeAhead(e.key);
     }
@@ -460,7 +573,10 @@ export function enhanceSelect(selectEl) {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ["disabled", "title", "aria-label", "class"],
+    characterData: Boolean(searchInput),
+    attributeFilter: searchInput
+      ? ["disabled", "title", "aria-label", "class", "hidden", "value", "label", "selected"]
+      : ["disabled", "title", "aria-label", "class"],
   });
 
   const instanceApi = {

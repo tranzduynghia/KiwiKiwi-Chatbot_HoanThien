@@ -8,23 +8,15 @@ import { confirmSaveChanges } from "../../core/confirmSave.js";
 const DEFAULT_BUDGET_MODEL = "__default__";
 const ELEMENT_MODEL_NAME = /(?:^|[^a-z])(hydrogen|helium|lithium)(?:$|[^a-z])/i;
 
-function getModelList(runtime) {
-  if (Array.isArray(runtime)) return runtime;
-  return runtime?.all_models ?? runtime?.models_runtime?.all_models ?? runtime?.models?.all_models ??
-    (Array.isArray(runtime?.models) ? runtime.models : undefined);
-}
-
 export function createAskConfigTabController({ onConfigSaved }) {
   let initialState = null;
   let thinkingBudgets = {};
-  let modelsConfig = null;
-  let modelCatalog = [];
-  let activeModels = [];
-  let modelsRequestId = 0;
+  let modelsReady = false;
+  let modelCatalog = new Map();
 
   function updateBudgetFields() {
     const modelId = document.getElementById("ask-tb-model-select").value;
-    const model = activeModels.find((entry) => entry.id === modelId);
+    const model = modelCatalog.get(modelId);
     for (const tier of ["low", "medium", "high"]) {
       document.getElementById(`ask-tb-${tier}`).disabled = Boolean(model);
     }
@@ -38,12 +30,9 @@ export function createAskConfigTabController({ onConfigSaved }) {
   function renderModelOptions() {
     const select = document.getElementById("ask-tb-model-select");
     const selected = select.value;
-    const query = document.getElementById("ask-tb-model-search").value.trim().toLowerCase();
     const options = [new Option("Chung (Mặc định)", DEFAULT_BUDGET_MODEL)];
-    for (const model of activeModels) {
-      if (model.id.toLowerCase().includes(query) || model.label.toLowerCase().includes(query)) {
-        options.push(new Option(model.label, model.id));
-      }
+    for (const model of modelCatalog.values()) {
+      if (!model.hidden) options.push(new Option(model.label, model.id));
     }
     select.replaceChildren(...options);
     select.value = options.some((option) => option.value === selected) ? selected : DEFAULT_BUDGET_MODEL;
@@ -51,38 +40,51 @@ export function createAskConfigTabController({ onConfigSaved }) {
   }
 
   function applyModels(models) {
-    modelCatalog = models;
-    const overrides = modelsConfig?.overrides || {};
-    const hiddenNames = new Set(
-      (modelsConfig?.hidden_models || []).map((id) => id.toLowerCase().replace(/^models\//, ""))
-    );
-    activeModels = [];
-    for (const entry of models) {
-      const model = typeof entry === "string" ? { id: entry } : entry;
-      if (!model?.id || model.id === DEFAULT_BUDGET_MODEL) continue;
-      const override = Object.hasOwn(overrides, model.id) ? overrides[model.id] : null;
-      const id = model.id.toLowerCase().replace(/^models\//, "");
-      const hidden = override?.hidden ?? (model.hidden || hiddenNames.has(id));
-      if (!hidden) {
-        const label = override?.display_name || model.display_name || model.id;
-        activeModels.push({ id: model.id, label });
-      }
-    }
+    modelCatalog = new Map(models.map((model) => [model.id, model]));
     renderModelOptions();
   }
 
-  async function refreshModels() {
-    if (!modelsConfig) return;
-    const requestId = ++modelsRequestId;
-    let runtime;
-    try {
-      runtime = await apiRequest("/api/models");
-    } catch {
+  function readModelRow(row) {
+    const id = row.dataset.modelId;
+    const displayName = row.querySelector('input[data-field="display_name"]');
+    return {
+      id,
+      label: displayName.value.trim() || displayName.placeholder || id,
+      hidden: row.querySelector('input[data-field="hidden"]').checked,
+    };
+  }
+
+  function syncModelsFromDashboard({ catalogChanged = false } = {}) {
+    if (!modelsReady) return;
+    const roster = document.getElementById("auto-chain-select");
+    const table = document.getElementById("models-tbody");
+    if (!roster || !table) return;
+    if (!roster.options.length) {
+      if (catalogChanged) applyModels([]);
       return;
     }
-    const models = getModelList(runtime);
-    if (requestId === modelsRequestId && Array.isArray(models)) {
-      applyModels(models);
+
+    const search = document.getElementById("mod-search");
+    const query = search?.value;
+    const ids = Array.from(roster.options, (option) => option.value).filter(Boolean);
+    const unfilter = query?.trim() && (catalogChanged || ids.some((id) => !modelCatalog.has(id)));
+    if (unfilter) {
+      // The Models table owns effective visibility. Read a full render when its search hides rows.
+      const { selectionStart, selectionEnd, selectionDirection } = search;
+      search.value = "";
+      try {
+        search.dispatchEvent(new Event("input"));
+        applyModels(Array.from(table.querySelectorAll("tr[data-model-id]"), readModelRow));
+      } finally {
+        search.value = query;
+        search.dispatchEvent(new Event("input"));
+        if (selectionStart !== null && selectionEnd !== null) {
+          search.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+        }
+      }
+    } else {
+      const rows = new Map(Array.from(table.querySelectorAll("tr[data-model-id]"), (row) => [row.dataset.modelId, readModelRow(row)]));
+      applyModels(ids.map((id) => rows.get(id) ?? modelCatalog.get(id)).filter(Boolean));
     }
   }
 
@@ -129,14 +131,20 @@ export function createAskConfigTabController({ onConfigSaved }) {
     const ask = config.ask || {};
     const session = config.session || {};
     thinkingBudgets = ask.thinking_budgets || {};
-    modelsConfig = config.models || {};
-    const models = getModelList(modelsRuntime ?? modelsConfig);
-    if (Array.isArray(models)) {
-      modelsRequestId += 1;
-      applyModels(models);
+    modelsReady = true;
+    if (Array.isArray(modelsRuntime?.all_models)) {
+      const overrides = config.models?.overrides || {};
+      applyModels(modelsRuntime.all_models.map((model) => {
+        const override = Object.hasOwn(overrides, model.id) ? overrides[model.id] : null;
+        return {
+          id: model.id,
+          label: override?.display_name || model.display_name || model.id,
+          hidden: Boolean(override?.hidden ?? model.hidden),
+        };
+      }));
     } else {
-      applyModels(modelCatalog);
-      void refreshModels();
+      // The dashboard can fill the Models tab later in this same refresh.
+      queueMicrotask(syncModelsFromDashboard);
     }
 
     document.getElementById("ask-cooldown").value = ask.user_cooldown ?? 5;
@@ -177,13 +185,27 @@ export function createAskConfigTabController({ onConfigSaved }) {
     let wasVisible = isTabVisible();
     const tabObserver = new MutationObserver(() => {
       const visible = isTabVisible();
-      if (visible && !wasVisible) void refreshModels();
+      if (visible && !wasVisible) syncModelsFromDashboard();
       wasVisible = visible;
     });
     tabObserver.observe(tab, { attributes: true, attributeFilter: ["class", "hidden"] });
 
     document.getElementById("ask-tb-model-select").addEventListener("change", updateBudgetFields);
-    document.getElementById("ask-tb-model-search").addEventListener("input", renderModelOptions);
+
+    const roster = document.getElementById("auto-chain-select");
+    const table = document.getElementById("models-tbody");
+    if (roster && table) {
+      const catalogObserver = new MutationObserver(() => syncModelsFromDashboard({ catalogChanged: true }));
+      catalogObserver.observe(roster, { childList: true });
+      table.addEventListener("change", (event) => {
+        if (!modelsReady || !event.target.matches('input[data-field="hidden"], input[data-field="display_name"]')) return;
+        const row = event.target.closest("tr[data-model-id]");
+        if (!row) return;
+        const model = readModelRow(row);
+        modelCatalog.set(model.id, model);
+        renderModelOptions();
+      });
+    }
 
     document.getElementById("btn-save-ask").addEventListener("click", async () => {
       const nextState = readFormState();
@@ -207,12 +229,8 @@ export function createAskConfigTabController({ onConfigSaved }) {
   function clearSensitiveData() {
     initialState = null;
     thinkingBudgets = {};
-    modelsRequestId += 1;
-    modelsConfig = null;
-    modelCatalog = [];
-    activeModels = [];
-    document.getElementById("ask-tb-model-search").value = "";
-    renderModelOptions();
+    modelsReady = false;
+    applyModels([]);
     const form = document.getElementById("form-ask");
     if (form && typeof form.reset === "function") {
       form.reset();
