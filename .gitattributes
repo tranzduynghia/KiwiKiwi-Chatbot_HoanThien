@@ -1,0 +1,2 @@
+# Preserve upstream distribution bytes on every checkout.
+static/vendor/quill/* -text

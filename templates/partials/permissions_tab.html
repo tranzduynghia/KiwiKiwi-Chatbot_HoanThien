@@ -1,0 +1,14 @@
+{# Tab 5: Quản lý phân quyền Discord User ID, tài khoản Dashboard, lịch sử đăng nhập & danh sách đen (Zero DOM khi khóa) #}
+<section id="tab-perms" class="tab-panel hidden space-y-5">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h2 class="text-lg font-semibold stepup-text-primary">Phân quyền Discord &amp; Tài khoản Quản trị</h2>
+      <p class="text-xs stepup-text-muted">Quy định Discord User ID nào là Admin, được dùng <code>/status</code> trên Discord, và được vào Dashboard quản lý</p>
+    </div>
+    {# Thanh trạng thái đếm ngược 60s + nút Khóa ngay (chỉ dựng bằng JS khi đã mở khóa) #}
+    <div id="perms-stepup-bar" class="flex items-center gap-2"></div>
+  </div>
+
+  {# Vùng chứa nội dung động — bị xóa sạch hoàn toàn bằng replaceChildren() khi khóa #}
+  <div id="perms-content-root" class="space-y-5"></div>
+</section>

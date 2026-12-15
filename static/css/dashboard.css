@@ -1,0 +1,1880 @@
+/* ==========================================================================
+   Hệ thống thiết kế 3 Giao diện (Normal / Dark / Light) cho KiwiKiwi Bot Dashboard
+   Biến ngữ nghĩa: --bg-base, --bg-surface, --bg-elevated, --border-subtle,
+   --text-primary, --text-secondary, --accent-primary, --modal-backdrop
+   ========================================================================== */
+
+:root,
+html[data-theme="normal"] {
+  --bg-base: #0b0e14;
+  --bg-surface: #131822;
+  --bg-elevated: #181e2b;
+  --bg-input: #0a0d12;
+  --border-subtle: #1e2430;
+  --border-strong: #2a3140;
+  --text-primary: #f1f5f9;
+  --text-secondary: #8b95a7;
+  --text-dim: #5e6778;
+  --accent-primary: #e11d48;
+  --accent-hover: #f43f5e;
+  --modal-backdrop: rgba(2, 6, 23, 0.55);
+  --topbar-bg: rgba(14, 17, 23, 0.92);
+  --sidebar-bg: #0e1117;
+  --tab-active-bg: #212631;
+  --tab-active-border: #2b3240;
+  --alert-danger-bg: rgba(225, 29, 72, 0.14);
+  --alert-danger-border: rgba(244, 63, 94, 0.35);
+  --alert-danger-text: #fecdd3;
+  --alert-danger-strong: #ffffff;
+  --alert-danger-code-bg: rgba(255, 255, 255, 0.12);
+  --alert-warning-bg: rgba(245, 158, 11, 0.12);
+  --alert-warning-border: rgba(245, 158, 11, 0.35);
+  --alert-warning-text: #fde68a;
+  --alert-warning-strong: #fcd34d;
+  --diff-row-bg: rgba(15, 23, 42, 0.55);
+  --diff-before-bg: rgba(11, 14, 20, 0.85);
+  --diff-before-border: rgba(51, 65, 85, 0.6);
+  --diff-before-text: #cbd5e1;
+  --diff-after-bg: rgba(6, 78, 59, 0.35);
+  --diff-after-border: rgba(16, 185, 129, 0.45);
+  --diff-after-text: #6ee7b7;
+  --diff-after-label: #34d399;
+
+  /* Bí danh tương thích với lớp --ox-* hiện có */
+  --ox-bg: var(--bg-base);
+  --ox-sidebar: var(--sidebar-bg);
+  --ox-topbar: var(--sidebar-bg);
+  --ox-surface: var(--bg-surface);
+  --ox-surface-hover: var(--bg-elevated);
+  --ox-input: var(--bg-input);
+  --ox-border: var(--border-subtle);
+  --ox-border-strong: var(--border-strong);
+  --ox-text: var(--text-primary);
+  --ox-text-muted: var(--text-secondary);
+  --ox-text-dim: var(--text-dim);
+  --ox-accent: var(--accent-primary);
+  --ox-accent-hover: var(--accent-hover);
+  --ox-amber: #facc15;
+  --ox-green: #22c55e;
+  --ox-blue: #3b82f6;
+  --ox-sidebar-width: 244px;
+}
+
+html[data-theme="dark"] {
+  --bg-base: #050507;
+  --bg-surface: #0d0e12;
+  --bg-elevated: #16181f;
+  --bg-input: #16181f;
+  --border-subtle: #1f222a;
+  --border-strong: #2b303c;
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --text-dim: #64748b;
+  --accent-primary: #f43f5e;
+  --accent-hover: #fb7185;
+  --modal-backdrop: rgba(0, 0, 0, 0.68);
+  --topbar-bg: rgba(5, 5, 7, 0.92);
+  --sidebar-bg: #08090c;
+  --tab-active-bg: #181b24;
+  --tab-active-border: #2b303c;
+  --alert-danger-bg: rgba(225, 29, 72, 0.14);
+  --alert-danger-border: rgba(244, 63, 94, 0.35);
+  --alert-danger-text: #fecdd3;
+  --alert-danger-strong: #ffffff;
+  --alert-danger-code-bg: rgba(255, 255, 255, 0.12);
+  --alert-warning-bg: rgba(245, 158, 11, 0.12);
+  --alert-warning-border: rgba(245, 158, 11, 0.35);
+  --alert-warning-text: #fde68a;
+  --alert-warning-strong: #fcd34d;
+  --diff-row-bg: rgba(15, 23, 42, 0.55);
+  --diff-before-bg: rgba(11, 14, 20, 0.85);
+  --diff-before-border: rgba(51, 65, 85, 0.6);
+  --diff-before-text: #cbd5e1;
+  --diff-after-bg: rgba(6, 78, 59, 0.35);
+  --diff-after-border: rgba(16, 185, 129, 0.45);
+  --diff-after-text: #6ee7b7;
+  --diff-after-label: #34d399;
+}
+
+html[data-theme="light"] {
+  --bg-base: #f4f6fa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #e9eef5;
+  --bg-input: #e9eef5;
+  --border-subtle: #dce3ec;
+  --border-strong: #cbd5e1;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-dim: #64748b;
+  --accent-primary: #e11d48;
+  --accent-hover: #be123c;
+  --modal-backdrop: rgba(15, 23, 42, 0.42);
+  --topbar-bg: rgba(255, 255, 255, 0.92);
+  --sidebar-bg: #ffffff;
+  --tab-active-bg: #ffe4e6;
+  --tab-active-border: #fda4af;
+  --alert-danger-bg: #fff1f2;
+  --alert-danger-border: #fecdd3;
+  --alert-danger-text: #9f1239;
+  --alert-danger-strong: #881337;
+  --alert-danger-code-bg: #ffe4e6;
+  --alert-warning-bg: #fffbeb;
+  --alert-warning-border: #fcd34d;
+  --alert-warning-text: #92400e;
+  --alert-warning-strong: #78350f;
+  --diff-row-bg: #f8fafc;
+  --diff-before-bg: #ffffff;
+  --diff-before-border: #cbd5e1;
+  --diff-before-text: #1e293b;
+  --diff-after-bg: #ecfdf5;
+  --diff-after-border: #6ee7b7;
+  --diff-after-text: #065f46;
+  --diff-after-label: #047857;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body.ox-body {
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  margin: 0;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Thanh cuộn tối giản */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--ox-bg);
+}
+::-webkit-scrollbar-thumb {
+  background: #262c3a;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #374054;
+}
+
+/* ==========================================================================
+   Khung bố cục Sidebar + Topbar + Main Content
+   ========================================================================== */
+
+.ox-shell {
+  display: flex;
+  min-height: 100vh;
+  background-color: var(--ox-bg);
+}
+
+.ox-sidebar {
+  width: var(--ox-sidebar-width);
+  flex-shrink: 0;
+  background-color: var(--ox-sidebar);
+  border-right: 1px solid var(--ox-border);
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 40;
+  transition: transform 0.22s ease, width 0.22s ease;
+}
+
+.ox-main-wrapper {
+  flex: 1;
+  min-width: 0;
+  margin-left: var(--ox-sidebar-width);
+  display: flex;
+  flex-direction: column;
+  transition: margin-left 0.22s ease;
+}
+
+/* Trạng thái thu gọn sidebar trên màn hình lớn */
+body.sidebar-collapsed .ox-sidebar {
+  transform: translateX(-100%);
+}
+body.sidebar-collapsed .ox-main-wrapper {
+  margin-left: 0;
+}
+
+/* Đáp ứng màn hình nhỏ / di động */
+.ox-sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.65);
+  z-index: 35;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+@media (max-width: 1023px) {
+  .ox-sidebar {
+    transform: translateX(-100%);
+  }
+  .ox-main-wrapper {
+    margin-left: 0;
+  }
+  body.sidebar-mobile-open .ox-sidebar {
+    transform: translateX(0);
+  }
+  body.sidebar-mobile-open .ox-sidebar-backdrop {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* Khối thương hiệu góc trên bên trái */
+.ox-brand {
+  height: 64px;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  border-bottom: 1px solid var(--ox-border);
+}
+
+.ox-brand-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+/* Mục điều hướng Sidebar */
+.ox-nav {
+  flex: 1;
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+}
+
+.tab-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 9999px;
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--ox-text-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color 200ms ease, color 200ms ease, border-color 200ms ease, transform 150ms ease;
+  text-align: left;
+}
+
+.tab-btn svg {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  opacity: 0.78;
+  transition: color 200ms ease, opacity 200ms ease;
+}
+
+.tab-btn:hover {
+  color: #f8fafc;
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+.tab-btn:active {
+  transform: scale(0.98);
+}
+
+.tab-btn[data-active="true"] {
+  background-color: #212631;
+  color: #ffffff;
+  border-color: #2b3240;
+}
+
+.tab-btn[data-active="true"] svg {
+  opacity: 1;
+  color: #f43f5e;
+}
+
+/* Thanh Topbar cố định */
+.ox-topbar {
+  height: 64px;
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background-color: rgba(14, 17, 23, 0.92);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--ox-border);
+  padding: 0 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ox-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background-color: #161b24;
+  border: 1px solid var(--ox-border);
+  color: var(--ox-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  position: relative;
+  transition: all 150ms ease;
+}
+
+.ox-icon-btn:hover {
+  background-color: #1e2431;
+  color: #ffffff;
+  border-color: var(--ox-border-strong);
+  filter: brightness(1.1);
+}
+
+.ox-icon-btn:active {
+  transform: scale(0.95);
+}
+
+.ox-notif-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 9999px;
+  background-color: var(--ox-accent);
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Ô tìm kiếm trên Topbar */
+.ox-search-box {
+  position: relative;
+  flex: 1 1 0%;
+  min-width: 0;
+  max-width: 28rem;
+}
+
+.ox-search-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px 0 36px;
+  border-radius: 8px;
+  background-color: var(--ox-input);
+  border: 1px solid var(--ox-border);
+  color: var(--ox-text);
+  font-size: 0.82rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ox-search-input::placeholder {
+  color: var(--ox-text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ox-search-input:focus {
+  outline: none;
+  border-color: #394256;
+}
+
+/* ==========================================================================
+   Thẻ nội dung, nút bấm, trường nhập liệu & bảng
+   ========================================================================== */
+
+.card {
+  background-color: var(--ox-surface);
+  border: 1px solid var(--ox-border);
+  border-radius: 10px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.02) inset;
+}
+
+.inp {
+  background-color: var(--ox-input);
+  border: 1px solid var(--ox-border);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.85rem;
+  color: var(--ox-text);
+  width: 100%;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.inp:focus {
+  outline: none;
+  border-color: var(--ox-accent);
+}
+
+.btn-primary {
+  background-color: var(--ox-accent);
+  color: #ffffff;
+  font-weight: 500;
+  padding: 0.5rem 1rem;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  border: 1px solid transparent;
+  transition: all 150ms ease;
+  cursor: pointer;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background-color: var(--ox-accent-hover);
+  filter: brightness(1.1);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.btn-ghost {
+  background-color: #181d27;
+  color: #dbe3ef;
+  font-weight: 500;
+  padding: 0.45rem 0.85rem;
+  border-radius: 8px;
+  font-size: 0.8rem;
+  border: 1px solid var(--ox-border);
+  transition: all 150ms ease;
+  cursor: pointer;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background-color: #212836;
+  border-color: var(--ox-border-strong);
+  filter: brightness(1.1);
+}
+
+.btn-ghost:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.btn-danger {
+  background-color: rgba(225, 29, 72, 0.12);
+  color: #fda4af;
+  border: 1px solid rgba(225, 29, 72, 0.3);
+  padding: 0.35rem 0.7rem;
+  border-radius: 7px;
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: all 150ms ease;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background-color: rgba(225, 29, 72, 0.24);
+  filter: brightness(1.1);
+}
+
+.btn-danger:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+/* ==========================================================================
+   Biểu tượng hình thoi đặc trưng Oxfin (Diamond KPI Badges)
+   ========================================================================== */
+
+/* Lưới 6 thẻ KPI tự động co giãn số cột (không cắt chữ khi phóng to hoặc thu hẹp) */
+.ox-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.ox-kpi-card {
+  background-color: var(--ox-surface);
+  border: 1px solid var(--ox-border);
+  border-radius: 10px;
+  padding: 12px 11px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  transition: border-color 0.18s ease, background-color 0.18s ease;
+}
+
+.ox-kpi-card:hover {
+  border-color: var(--ox-border-strong);
+  background-color: var(--ox-surface-hover);
+}
+
+.ox-kpi-content {
+  min-width: 0;
+  flex: 1;
+}
+
+.ox-kpi-value {
+  font-size: clamp(0.875rem, 1.05vw, 1.05rem);
+  font-weight: 700;
+  line-height: 1.2;
+  color: #ffffff;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ox-kpi-label {
+  font-size: clamp(0.68rem, 0.8vw, 0.75rem);
+  line-height: 1.25;
+  color: var(--ox-text-muted);
+  margin-top: 2px;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+.ox-diamond {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  transform: rotate(45deg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin: 3px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+}
+
+.ox-diamond-inner {
+  transform: rotate(-45deg);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ox-diamond-crimson {
+  background: linear-gradient(135deg, #f43f5e 0%, #be123c 100%);
+}
+.ox-diamond-blue {
+  background: linear-gradient(135deg, #38bdf8 0%, #1d4ed8 100%);
+}
+.ox-diamond-lime {
+  background: linear-gradient(135deg, #a3e635 0%, #4d7c0f 100%);
+}
+.ox-diamond-violet {
+  background: linear-gradient(135deg, #a78bfa 0%, #6d28d9 100%);
+}
+.ox-diamond-orange {
+  background: linear-gradient(135deg, #fb923c 0%, #c2410c 100%);
+}
+.ox-diamond-magenta {
+  background: linear-gradient(135deg, #e879f9 0%, #a21caf 100%);
+}
+
+/* ==========================================================================
+   Biểu đồ cột & đường đặc trưng Oxfin
+   ========================================================================== */
+
+.ox-bar-chart {
+  position: relative;
+  height: 196px;
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  padding: 16px 8px 0 34px;
+}
+
+.ox-bar-grid {
+  position: absolute;
+  inset: 16px 8px 0 34px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.ox-bar-grid-line {
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.06);
+  width: 100%;
+  position: relative;
+}
+
+.ox-bar-grid-label {
+  position: absolute;
+  left: -34px;
+  top: -7px;
+  font-size: 10px;
+  color: var(--ox-text-dim);
+  font-family: "JetBrains Mono", monospace;
+}
+
+.ox-bar-col {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  position: relative;
+  z-index: 1;
+}
+
+.ox-bar-rect {
+  width: 100%;
+  max-width: 44px;
+  min-height: 22px;
+  border-radius: 5px 5px 2px 2px;
+  background: linear-gradient(180deg, #64748b 0%, #475569 100%);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #ffffff;
+  transition: height 0.35s ease, filter 0.15s ease;
+}
+
+.ox-bar-rect:hover {
+  filter: brightness(1.15);
+}
+
+.ox-bar-rect.is-primary {
+  background: linear-gradient(180deg, #f43f5e 0%, #be123c 100%);
+}
+
+/* Thanh tiến trình mảnh kiểu Oxfin */
+.ox-progress-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 9999px;
+  background-color: #1f2532;
+  overflow: hidden;
+}
+
+.ox-progress-fill {
+  height: 100%;
+  border-radius: 9999px;
+  transition: width 0.35s ease, background-color 0.25s ease;
+}
+
+/* Avatar góc phải Topbar */
+.ox-avatar-fallback {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #f43f5e 0%, #9f1239 100%);
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 0.8rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   Hiệu ứng xuất hiện mượt mà khi tải lần đầu & mở Modal (không lặp lại khi poll 2s)
+   ========================================================================== */
+
+@keyframes oxFadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes oxTabFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ox-tab-enter {
+  animation: oxTabFadeIn 200ms ease-out;
+}
+
+.ox-enter {
+  animation: oxFadeSlideUp 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ox-modal-enter {
+  animation: oxFadeSlideUp 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Chuyển động đóng/mở đối xứng và nền kính mờ nhẹ phủ toàn viewport cho mọi hộp thoại Modal */
+.ox-modal-backdrop {
+  background-color: rgba(2, 6, 23, 0.55);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease-out;
+}
+
+.ox-modal-backdrop.is-open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ox-modal-panel {
+  opacity: 0;
+  transform: translate3d(0, 8px, 0) scale(0.95);
+  transition: opacity 200ms ease-out, transform 200ms ease-out;
+}
+
+.ox-modal-backdrop.is-open .ox-modal-panel {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+.ox-kpi-value,
+.ox-progress-fill,
+.ox-bar-rect {
+  transition: all 300ms ease-out;
+}
+
+/* Trạng thái đang chọn của nút Trạng thái hiển thị Bot (Presence) */
+.presence-status-btn[data-selected="true"] {
+  background-color: #1c2230;
+  border-color: var(--ox-accent);
+  color: #ffffff;
+}
+
+/* ==========================================================================
+   Hiệu ứng chuyển trang Audit Log (Fade-Out/Slide + Staggered Row Entry ~40ms)
+   ========================================================================== */
+
+@keyframes oxAuditRowEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ox-audit-row-enter {
+  animation: oxAuditRowEnter 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(var(--row-idx, 0) * 40ms);
+}
+
+#audit-tbody {
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+#audit-tbody.ox-audit-leaving {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@keyframes oxSkeletonPulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.ox-skeleton-bar {
+  display: inline-block;
+  border-radius: 6px;
+  background-color: var(--bg-elevated);
+  animation: oxSkeletonPulse 1.1s ease-in-out infinite;
+}
+
+/* ==========================================================================
+   Bộ chuyển đổi 3 giao diện phân đoạn (Normal | Dark | Light)
+   ========================================================================== */
+
+.ox-theme-switcher {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 9px;
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  gap: 2px;
+}
+
+.ox-theme-btn {
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+  line-height: 1.25;
+}
+
+.ox-theme-btn:hover {
+  color: var(--text-primary);
+}
+
+.ox-theme-btn[aria-pressed="true"] {
+  background-color: var(--accent-primary);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+/* Đồng bộ biến ngữ nghĩa cho Topbar, Sidebar, Modal Backdrop & Nút */
+.ox-topbar {
+  background-color: var(--topbar-bg);
+}
+
+.ox-brand-title,
+.ox-kpi-value {
+  color: var(--text-primary);
+}
+
+.tab-btn[data-active="true"] {
+  background-color: var(--tab-active-bg);
+  color: var(--text-primary);
+  border-color: var(--tab-active-border);
+}
+
+.ox-icon-btn {
+  background-color: var(--bg-elevated);
+}
+
+.ox-icon-btn:hover {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.btn-ghost {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background-color: var(--bg-surface);
+}
+
+.ox-modal-backdrop {
+  background-color: var(--modal-backdrop);
+}
+
+/* ==========================================================================
+   Tương phản WCAG cao cho chế độ Sáng (Light — Crisp Daylight)
+   ========================================================================== */
+
+html[data-theme="light"] .card,
+html[data-theme="light"] .ox-kpi-card {
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+
+html[data-theme="light"] .ox-sidebar {
+  box-shadow: 1px 0 6px rgba(15, 23, 42, 0.04);
+}
+
+html[data-theme="light"] .text-white,
+html[data-theme="light"] .text-slate-100,
+html[data-theme="light"] .text-slate-200 {
+  color: #0f172a;
+}
+
+html[data-theme="light"] .btn-primary,
+html[data-theme="light"] .btn-primary *,
+html[data-theme="light"] .ox-theme-btn[aria-pressed="true"],
+html[data-theme="light"] .bg-rose-600,
+html[data-theme="light"] .bg-emerald-600,
+html[data-theme="light"] .bg-\[\#5865F2\] {
+  color: #ffffff;
+}
+
+html[data-theme="light"] .text-slate-300,
+html[data-theme="light"] .text-slate-400,
+html[data-theme="light"] .text-\[\#8b95a7\] {
+  color: #475569;
+}
+
+html[data-theme="light"] .text-\[\#5e6778\] {
+  color: #64748b;
+}
+
+html[data-theme="light"] .bg-\[\#0a0d12\],
+html[data-theme="light"] .bg-\[\#0e1117\],
+html[data-theme="light"] .bg-\[\#0e1117\]\/95,
+html[data-theme="light"] .bg-\[\#10141c\],
+html[data-theme="light"] .bg-\[\#10141c\]\/95,
+html[data-theme="light"] .bg-slate-950,
+html[data-theme="light"] .bg-slate-950\/70,
+html[data-theme="light"] .bg-slate-900\/60 {
+  background-color: #f1f5f9;
+}
+
+html[data-theme="light"] .bg-\[\#131720\],
+html[data-theme="light"] .bg-\[\#181d27\],
+html[data-theme="light"] .bg-slate-800,
+html[data-theme="light"] .bg-slate-800\/80 {
+  background-color: #e9eef5;
+}
+
+html[data-theme="light"] .hover\:bg-slate-900\/60:hover,
+html[data-theme="light"] .hover\:bg-\[\#131720\]\/70:hover {
+  background-color: #f1f5f9;
+}
+
+html[data-theme="light"] .border-\[\#1e232e\],
+html[data-theme="light"] .border-\[\#252b38\],
+html[data-theme="light"] .border-\[\#2a3140\],
+html[data-theme="light"] .border-slate-800,
+html[data-theme="light"] .border-slate-800\/80,
+html[data-theme="light"] .border-slate-700,
+html[data-theme="light"] .border-slate-700\/70,
+html[data-theme="light"] .border-slate-700\/80 {
+  border-color: #cbd5e1;
+}
+
+html[data-theme="light"] .divide-slate-800\/70 > :not([hidden]) ~ :not([hidden]),
+html[data-theme="light"] .divide-\[\#1e232e\]\/80 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #e2e8f0;
+}
+
+html[data-theme="light"] .ox-progress-track {
+  background-color: #e2e8f0;
+}
+
+html[data-theme="light"] .ox-bar-grid-line {
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+
+html[data-theme="light"] .tab-btn:hover {
+  color: #0f172a;
+  background-color: rgba(15, 23, 42, 0.05);
+}
+
+html[data-theme="light"] .text-emerald-200,
+html[data-theme="light"] .text-emerald-300,
+html[data-theme="light"] .text-emerald-400 {
+  color: #047857;
+}
+
+html[data-theme="light"] .text-rose-100,
+html[data-theme="light"] .text-rose-200,
+html[data-theme="light"] .text-rose-300,
+html[data-theme="light"] .text-rose-400 {
+  color: #be123c;
+}
+
+html[data-theme="light"] .text-amber-100,
+html[data-theme="light"] .text-amber-100\/90,
+html[data-theme="light"] .text-amber-200,
+html[data-theme="light"] .text-amber-300 {
+  color: #b45309;
+}
+
+html[data-theme="light"] .text-sky-200,
+html[data-theme="light"] .text-sky-300 {
+  color: #0369a1;
+}
+
+html[data-theme="light"] .text-indigo-200,
+html[data-theme="light"] .text-indigo-300 {
+  color: #4338ca;
+}
+
+html[data-theme="light"] .text-violet-300 {
+  color: #6d28d9;
+}
+
+/* Hộp cảnh báo nguy hiểm / bảo trì DND dùng chung cho cả 3 giao diện (Normal / Dark / Light) */
+.ox-alert-danger {
+  background-color: var(--alert-danger-bg);
+  border: 1px solid var(--alert-danger-border);
+  color: var(--alert-danger-text);
+}
+
+.ox-alert-danger .ox-alert-danger-title,
+.ox-alert-danger strong {
+  color: var(--alert-danger-strong);
+}
+
+.ox-alert-danger .ox-alert-danger-body {
+  color: var(--alert-danger-text);
+}
+
+.ox-alert-danger .ox-alert-danger-icon {
+  background-color: var(--alert-danger-code-bg);
+  border: 1px solid var(--alert-danger-border);
+  color: var(--alert-danger-strong);
+}
+
+.ox-alert-danger code,
+.ox-alert-danger .ox-alert-danger-badge {
+  background-color: var(--alert-danger-code-bg);
+  border: 1px solid var(--alert-danger-border);
+  color: var(--alert-danger-strong);
+}
+
+/* Hộp cảnh báo tác động cao (màu vàng) thích ứng 3 giao diện */
+.ox-alert-warning {
+  background-color: var(--alert-warning-bg);
+  border: 1px solid var(--alert-warning-border);
+  color: var(--alert-warning-text);
+}
+
+.ox-alert-warning .ox-alert-warning-title,
+.ox-alert-warning strong {
+  color: var(--alert-warning-strong);
+}
+
+/* Bề mặt Modal & Bảng đối chiếu Before / After ngữ nghĩa cho Normal / Dark / Light */
+.ox-modal-surface {
+  background-color: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+
+.ox-modal-header,
+.ox-modal-footer {
+  background-color: var(--bg-base);
+  border-color: var(--border-subtle);
+}
+
+.ox-diff-table-wrap {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.ox-diff-thead {
+  background-color: var(--bg-elevated);
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.ox-diff-tbody > :not([hidden]) ~ :not([hidden]) {
+  border-color: var(--border-subtle);
+}
+
+.ox-diff-row {
+  background-color: transparent;
+  transition: background-color 140ms ease;
+}
+
+.ox-diff-row:hover {
+  background-color: var(--diff-row-bg);
+}
+
+.ox-diff-long-row {
+  background-color: var(--diff-row-bg);
+}
+
+.ox-diff-meta-pill {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.ox-diff-before-box {
+  background-color: var(--diff-before-bg);
+  border: 1px solid var(--diff-before-border);
+  color: var(--diff-before-text);
+}
+
+.ox-diff-after-box {
+  background-color: var(--diff-after-bg);
+  border: 1px solid var(--diff-after-border);
+  color: var(--diff-after-text);
+}
+
+.ox-diff-after-label {
+  color: var(--diff-after-label);
+}
+
+.ox-diff-impact-box {
+  background-color: var(--alert-warning-bg);
+  border: 1px solid var(--alert-warning-border);
+  color: var(--alert-warning-strong);
+}
+
+.ox-badge-neutral {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.ox-badge-emerald {
+  background-color: var(--diff-after-bg);
+  border: 1px solid var(--diff-after-border);
+  color: var(--diff-after-text);
+}
+
+.ox-badge-amber {
+  background-color: var(--alert-warning-bg);
+  border: 1px solid var(--alert-warning-border);
+  color: var(--alert-warning-strong);
+}
+
+.ox-modal-meta {
+  background-color: var(--bg-elevated);
+  border-color: var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.ox-modal-body {
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+}
+
+.ox-table-row {
+  background-color: var(--bg-surface);
+  border-color: var(--border-subtle);
+  transition: background-color 140ms ease;
+}
+
+.ox-table-row:hover {
+  background-color: var(--bg-elevated);
+}
+
+.ox-text-primary {
+  color: var(--text-primary);
+}
+
+.ox-text-secondary {
+  color: var(--text-secondary);
+}
+
+.ox-surface-chip {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.ox-chat-bubble-bot {
+  background-color: var(--bg-surface);
+  border-color: var(--alert-danger-border);
+  color: var(--text-primary);
+}
+
+.ox-chat-bubble-user {
+  background-color: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+/* Thông báo Toast nổi thích ứng 3 giao diện */
+.ox-toast-success {
+  background-color: var(--bg-surface);
+  border-color: var(--diff-after-border);
+  color: var(--diff-after-text);
+  box-shadow: 0 12px 30px -10px rgba(15, 23, 42, 0.35), inset 0 0 0 999px var(--diff-after-bg);
+}
+
+.ox-toast-error {
+  background-color: var(--bg-surface);
+  border-color: var(--alert-danger-border);
+  color: var(--alert-danger-strong);
+  box-shadow: 0 12px 30px -10px rgba(15, 23, 42, 0.35), inset 0 0 0 999px var(--alert-danger-bg);
+}
+
+html[data-theme="light"] .presence-status-btn[data-selected="true"] {
+  background-color: #ffe4e6;
+  color: #881337;
+}
+
+/* ==========================================================================
+   Trình soạn thảo Rich-Text 5 trang Pháp lý & Hiển thị nội dung (.ox-legal-prose)
+   ========================================================================== */
+
+.ox-legal-page-tab {
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 150ms ease;
+}
+
+.ox-legal-page-tab:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.ox-legal-page-tab[data-active="true"] {
+  background-color: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control) var(--radius-control) 0 0;
+  background-color: var(--bg-elevated);
+  font-family: inherit;
+}
+
+.ox-legal-quill .ql-toolbar:is([hidden], .hidden) {
+  display: none;
+}
+
+.ox-legal-quill .ql-toolbar .ql-formats {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 0;
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow button {
+  width: 30px;
+  height: 30px;
+  padding: 5px;
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker-label) {
+  border-radius: var(--radius-button);
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker, .ql-picker-label, .ql-picker-item) {
+  color: var(--text-primary);
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker-label, .ql-picker-item):is(:hover, :focus-visible, .ql-active, .ql-selected),
+.ox-legal-quill .ql-toolbar.ql-snow .ql-picker.ql-expanded .ql-picker-label {
+  color: var(--accent-hover);
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker-label):is(:hover, .ql-active),
+.ox-legal-quill .ql-toolbar.ql-snow .ql-picker.ql-expanded .ql-picker-label {
+  background-color: var(--tab-active-bg);
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker-label, .ql-picker-item):focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker-label, .ql-picker-item) :is(.ql-stroke, .ql-stroke-miter) {
+  stroke: currentColor;
+}
+
+.ox-legal-quill .ql-toolbar.ql-snow :is(button, .ql-picker-label, .ql-picker-item) .ql-fill {
+  fill: currentColor;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker {
+  height: 30px;
+  font-size: 0.8rem;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker.ql-font {
+  width: 148px;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker.ql-header {
+  width: 110px;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker.ql-size {
+  width: 82px;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker.ql-icon-picker .ql-picker-label,
+.ox-legal-quill .ql-toolbar .ql-picker.ql-color-picker .ql-picker-label {
+  padding: 5px 4px;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker-label::before {
+  line-height: 28px;
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker.ql-expanded .ql-picker-label {
+  border-color: var(--border-strong);
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker .ql-picker-options {
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background-color: var(--bg-surface);
+  box-shadow: 0 8px 24px var(--modal-backdrop);
+}
+
+.ox-legal-quill .ql-toolbar .ql-picker.ql-expanded .ql-picker-options {
+  margin-top: 4px;
+  border-color: var(--border-strong);
+  z-index: 10;
+}
+
+.ox-legal-quill .ql-toolbar .ql-color-picker .ql-picker-item:is(:hover, .ql-selected) {
+  border-color: var(--text-primary);
+  box-shadow: 0 0 0 1px var(--bg-surface);
+}
+
+.ox-legal-quill .ql-container.ql-snow {
+  height: auto;
+  border-color: var(--border-strong);
+  border-radius: 0 0 var(--radius-control) var(--radius-control);
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.9rem;
+}
+
+.ox-legal-quill .ql-toolbar:is([hidden], .hidden) + .ql-container.ql-snow {
+  border-top: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+}
+
+.ox-legal-quill .ql-editor {
+  min-height: 280px;
+  max-height: 520px;
+  padding: 16px 18px;
+  line-height: 1.7;
+}
+
+.ox-legal-quill .ql-editor.ql-blank::before {
+  color: var(--text-secondary);
+}
+
+.ox-legal-quill .ql-container:focus-within {
+  box-shadow: inset 0 0 0 1px var(--accent-primary);
+}
+
+.ox-legal-quill .ql-snow .ql-tooltip {
+  z-index: 5;
+  max-width: calc(100% - 8px);
+  border-color: var(--border-strong);
+  border-radius: var(--radius-control);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 8px 24px var(--modal-backdrop);
+  white-space: normal;
+}
+
+.ox-legal-quill .ql-snow .ql-tooltip input[type="text"] {
+  max-width: 100%;
+  border-color: var(--border-strong);
+  border-radius: var(--radius-button);
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+}
+
+.ox-legal-quill .ql-snow .ql-tooltip a.ql-preview {
+  max-width: min(200px, 100%);
+}
+
+.ox-legal-quill .ql-snow .ql-tooltip a.ql-action::after {
+  border-color: var(--border-strong);
+}
+
+.ox-legal-quill .ql-snow a {
+  color: var(--accent-hover);
+  text-underline-offset: 2px;
+}
+
+.ox-legal-quill .ql-snow .ql-editor blockquote {
+  border-color: var(--accent-primary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ox-legal-quill :is(.ql-toolbar, .ql-container, .ql-tooltip, button, .ql-picker-label, .ql-picker-options, .ql-tooltip input) {
+    transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+  }
+}
+
+.ox-legal-prose {
+  overflow-wrap: anywhere;
+}
+
+.ox-legal-prose h1 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  margin: 1rem 0 0.5rem;
+  color: var(--text-primary);
+}
+
+.ox-legal-prose h2 {
+  font-size: 1.18rem;
+  font-weight: 600;
+  margin: 1rem 0 0.45rem;
+  color: var(--text-primary);
+}
+
+.ox-legal-prose h3 {
+  font-size: 1.02rem;
+  font-weight: 600;
+  margin: 0.85rem 0 0.35rem;
+  color: var(--text-primary);
+}
+
+.ox-legal-prose h4 {
+  font-size: 0.94rem;
+  font-weight: 600;
+  margin: 0.7rem 0 0.3rem;
+  color: var(--text-primary);
+}
+
+.ox-legal-prose p {
+  margin: 0.55rem 0;
+  color: var(--text-primary);
+}
+
+.ox-legal-prose ul,
+.ox-legal-prose ol {
+  margin: 0.55rem 0 0.55rem 1.35rem;
+  padding: 0;
+}
+
+.ox-legal-prose ul {
+  list-style-type: disc;
+}
+
+.ox-legal-prose ol {
+  list-style-type: decimal;
+}
+
+.ox-legal-prose li {
+  margin: 0.25rem 0;
+}
+
+.ox-legal-prose blockquote {
+  margin: 0.75rem 0;
+  padding: 0.65rem 1rem;
+  border-left: 3px solid var(--accent-primary);
+  background-color: var(--bg-elevated);
+  border-radius: 0 8px 8px 0;
+  color: var(--text-secondary);
+}
+
+.ox-legal-prose hr {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1rem 0;
+}
+
+.ox-legal-prose a {
+  color: var(--accent-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ox-legal-prose .ql-align-center { text-align: center; }
+.ox-legal-prose .ql-align-right { text-align: right; }
+.ox-legal-prose .ql-align-justify { text-align: justify; }
+/* Semantic HTML uses native lists, so we only restore Quill's indent classes. */
+.ox-legal-prose .ql-indent-1 { margin-inline-start: 3em; }
+.ox-legal-prose .ql-indent-2 { margin-inline-start: 6em; }
+.ox-legal-prose .ql-indent-3 { margin-inline-start: 9em; }
+.ox-legal-prose .ql-indent-4 { margin-inline-start: 12em; }
+.ox-legal-prose .ql-indent-5 { margin-inline-start: 15em; }
+.ox-legal-prose .ql-indent-6 { margin-inline-start: 18em; }
+.ox-legal-prose .ql-indent-7 { margin-inline-start: 21em; }
+.ox-legal-prose .ql-indent-8 { margin-inline-start: 24em; }
+
+
+
+
+/* ==========================================================================
+   3-tier Border-Radius Tokens & Step-up Auth
+   (14px cards/modals, 10px controls/inputs/popovers/tables, 8px buttons)
+   Tương thích hoàn toàn 3 giao diện: Normal, Dark, Light
+   ========================================================================== */
+
+:root {
+  --radius-card: 14px;
+  --radius-modal: 14px;
+  --radius-control: 10px;
+  --radius-button: 8px;
+}
+
+.stepup-text-primary { color: var(--text-primary); }
+.stepup-text-muted { color: var(--text-secondary); }
+.stepup-text-dim { color: var(--text-dim); }
+
+.stepup-modal-backdrop {
+  background: var(--modal-backdrop);
+  backdrop-filter: blur(6px);
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+}
+
+.stepup-modal-backdrop.is-open {
+  opacity: 1;
+}
+
+.stepup-modal-backdrop.is-closing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.stepup-modal-panel {
+  transition: transform 160ms ease-out, opacity 160ms ease-out;
+}
+
+.stepup-modal-backdrop.is-closing .stepup-modal-panel {
+  animation: none;
+  opacity: 0;
+  transform: translate3d(0, 8px, 0) scale(0.97);
+}
+
+.stepup-modal-panel,
+.stepup-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-modal);
+  color: var(--text-primary);
+}
+
+.stepup-card {
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-card);
+}
+
+.stepup-modal-header {
+  background-color: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.stepup-shield-icon {
+  border-radius: var(--radius-control);
+  background-color: var(--alert-danger-bg);
+  border: 1px solid var(--alert-danger-border);
+  color: var(--accent-primary);
+}
+
+.stepup-callout {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+}
+
+.stepup-callout-danger {
+  background-color: var(--alert-danger-bg);
+  border: 1px solid var(--alert-danger-border);
+  border-radius: var(--radius-control);
+  color: var(--alert-danger-text);
+}
+
+.stepup-input,
+.stepup-select {
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  padding: 0.55rem 0.75rem;
+  font-size: 0.85rem;
+  color: var(--text-primary);
+  width: 100%;
+  transition: border-color 140ms ease-out, background-color 140ms ease-out;
+}
+
+.stepup-input:focus,
+.stepup-select:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+.stepup-table-wrap {
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-input);
+  overflow-x: auto;
+}
+
+.stepup-btn-radius {
+  border-radius: var(--radius-button);
+}
+
+.stepup-countdown-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0.35rem 0.7rem;
+  border-radius: var(--radius-control);
+  background-color: var(--alert-warning-bg);
+  border: 1px solid var(--alert-warning-border);
+  color: var(--alert-warning-text);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.stepup-lock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0.38rem 0.75rem;
+  border-radius: var(--radius-button);
+  background-color: var(--alert-danger-bg);
+  border: 1px solid var(--alert-danger-border);
+  color: var(--alert-danger-text);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 140ms ease-out, opacity 140ms ease-out, filter 140ms ease-out;
+}
+
+.stepup-lock-btn:hover { filter: brightness(1.08); }
+.stepup-lock-btn:active { transform: scale(0.96); }
+
+.stepup-discord-btn {
+  background-color: #5865f2;
+  color: #ffffff;
+  border-radius: var(--radius-button);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color 140ms ease-out, transform 140ms ease-out;
+}
+
+.stepup-discord-btn:hover { background-color: #4752c4; }
+.stepup-discord-btn:active { transform: scale(0.97); }
+
+.stepup-form-box {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+}
+
+.stepup-lock-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  padding: 2rem 1.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ox-tab-enter,
+  .ox-enter,
+  .ox-modal-enter,
+  .stepup-modal-backdrop,
+  .stepup-modal-panel,
+  .ox-select-trigger,
+  .ox-select-chevron,
+  .ox-select-popover,
+  .ox-select-option,
+  .stepup-lock-btn,
+  .stepup-discord-btn {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Custom Dropdown Popover đồng bộ 100% với bộ chọn phông chữ Rich-Text (3 theme + 3-tier radius) */
+.ox-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ox-select-wrap--block {
+  display: flex;
+  width: 100%;
+}
+
+.ox-select-native {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+}
+
+.ox-select-trigger {
+  width: 100%;
+  min-height: 38px;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+  font-weight: 500;
+  line-height: 1.3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 140ms ease-out, background-color 140ms ease-out, box-shadow 140ms ease-out;
+}
+
+.ox-select-trigger--compact {
+  min-height: 32px;
+  padding: 0.35rem 0.65rem;
+  font-size: 0.78rem;
+  gap: 6px;
+  background-color: var(--bg-surface);
+}
+
+.ox-select-trigger:hover:not(:disabled) {
+  background-color: var(--bg-elevated);
+  border-color: var(--border-strong);
+}
+
+.ox-select-trigger:focus-visible,
+.ox-select-wrap.is-open .ox-select-trigger {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+.ox-select-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ox-select-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ox-select-chevron {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  transition: transform 150ms ease-out, color 150ms ease-out;
+}
+
+.ox-select-wrap.is-open .ox-select-chevron {
+  transform: rotate(180deg);
+  color: var(--text-primary);
+}
+
+.ox-select-popover {
+  position: fixed;
+  z-index: 90;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--radius-control);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+  transform-origin: top center;
+  transform: translateY(-4px) scale(0.98);
+  opacity: 0;
+  transition: transform 150ms ease-out, opacity 150ms ease-out;
+}
+
+.ox-select-popover[data-placement="top"] {
+  transform-origin: bottom center;
+  transform: translateY(4px) scale(0.98);
+}
+
+.ox-select-popover.is-open {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+}
+
+html[data-theme="light"] .ox-select-popover {
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+}
+
+.ox-select-group-label {
+  padding: 6px 10px 4px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-dim);
+  user-select: none;
+}
+
+.ox-select-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: var(--radius-button);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+}
+
+.ox-select-option:hover:not(:disabled),
+.ox-select-option.is-focused:not(:disabled) {
+  background-color: var(--bg-elevated);
+}
+
+.ox-select-option.is-selected {
+  background-color: var(--tab-active-bg);
+  border-color: var(--tab-active-border);
+  font-weight: 600;
+}
+
+.ox-select-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ox-select-option-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ox-select-check {
+  flex: 0 0 auto;
+  width: 14px;
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--accent-primary);
+}
+
+.ox-select-popover::-webkit-scrollbar {
+  width: 6px;
+}
+
+.ox-select-popover::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ox-select-popover::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}

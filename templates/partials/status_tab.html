@@ -1,0 +1,915 @@
+{# Tab 1: Bảng điều khiển tổng quan theo bố cục Oxfin Dark Admin (Biểu đồ cột + 6 thẻ hình thoi + Biểu đồ đường) #}
+<section id="tab-status" class="tab-panel space-y-5">
+  {# Tiêu đề và điều khiển làm mới #}
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h1 class="text-lg font-semibold tracking-tight text-white">Tổng quan hệ thống Bot</h1>
+      <p class="text-xs text-[#8b95a7]">Giám sát thời gian thực tiến trình Discord Bot, Gemini API và MongoDB Atlas</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <div id="status-stepup-bar" class="flex items-center gap-2"></div>
+      <div id="status-lockable-header-actions" class="flex flex-wrap items-center gap-2">
+        <label class="inline-flex items-center gap-2 text-xs text-[#8b95a7] mr-1 cursor-pointer select-none">
+          <input id="auto-refresh-toggle" type="checkbox" checked class="accent-rose-600" />
+          Tự làm mới (1s)
+        </label>
+        <button id="btn-check-gemini" type="button" class="btn-ghost">🔌 Kiểm tra Gemini API</button>
+        <button id="btn-refresh-status" type="button" class="btn-primary">↻ Làm mới</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="status-lock-overlay" class="hidden"></div>
+
+  <div id="status-lockable-body" class="space-y-5">
+    {# Biểu ngữ cảnh báo nổi bật khi Bot đang ở chế độ bảo trì Không làm phiền (DND) #}
+  <div
+    id="dnd-maintenance-banner"
+    role="status"
+    aria-live="polite"
+    class="{{ 'flex' if dnd_maintenance else 'hidden' }} ox-alert-danger flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 shadow-lg"
+  >
+    <div class="flex items-start gap-3 min-w-0">
+      <div class="ox-alert-danger-icon w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5" aria-hidden="true">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10" />
+          <line x1="8" y1="12" x2="16" y2="12" />
+        </svg>
+      </div>
+      <div class="min-w-0 space-y-0.5">
+        <p class="ox-alert-danger-title text-xs sm:text-sm font-semibold leading-snug">
+          Chế độ bảo trì DND đang bật — Đã tạm khóa /ask &amp; session từ user thường
+        </p>
+        <p class="ox-alert-danger-body text-[11px] leading-relaxed">
+          Mọi lệnh Discord, nút bấm và phiên AI của người dùng thường đều bị chặn tức thì trước khi gọi Gemini API. Quản trị viên (<span class="ox-alert-danger-badge inline-block px-1.5 py-0.5 rounded font-semibold text-[10px] align-baseline">Admin toàn quyền</span> trong mục <strong>Phân quyền &amp; Admin</strong>) vẫn được vượt khóa để kiểm thử trực tiếp.
+        </p>
+      </div>
+    </div>
+    <button
+      id="btn-disable-dnd-maintenance"
+      type="button"
+      class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-500/40 transition-colors duration-150 cursor-pointer"
+    >
+      <span>Chuyển về Trực tuyến</span>
+    </button>
+  </div>
+
+  {# Lưới chính 2 cột bất đối xứng giống mẫu Oxfin #}
+  <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+    {# CỘT TRÁI (7/12): Biểu đồ cột thống kê + 2 thẻ tiến độ RAM & MongoDB #}
+    <div class="xl:col-span-7 space-y-5">
+      {# Thẻ biểu đồ cột (kiểu "Tickets" trong Oxfin) #}
+      <div class="card p-5">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h2 class="text-sm font-semibold text-white">Thống kê Yêu cầu &amp; Tính năng</h2>
+            <p id="st-requests-brief" class="text-[11px] text-[#8b95a7] mt-0.5">Request hôm nay: —</p>
+          </div>
+          <span id="st-botname" class="text-xs font-mono text-[#8b95a7] bg-[#0a0d12] border border-[#1e232e] px-2.5 py-1 rounded-md">—</span>
+        </div>
+
+        {# Vùng biểu đồ cột #}
+        <div id="ox-usage-chart" class="ox-bar-chart">
+          <div class="ox-bar-grid">
+            <div class="ox-bar-grid-line"><span class="ox-bar-grid-label" id="chart-y-max">10</span></div>
+            <div class="ox-bar-grid-line"><span class="ox-bar-grid-label" id="chart-y-mid">5</span></div>
+            <div class="ox-bar-grid-line"><span class="ox-bar-grid-label">0</span></div>
+          </div>
+          <div id="ox-usage-bars" class="w-full h-full flex items-end justify-around gap-3 relative z-10"></div>
+        </div>
+        <div id="ox-usage-labels" class="flex justify-around gap-3 pl-[34px] pr-2 mt-2 text-[10px] text-[#8b95a7]"></div>
+      </div>
+
+      {# 2 thẻ tiến độ song song (kiểu "Today's Tickets" & "New Tickets" trong Oxfin) #}
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-5">
+        {# Thẻ tài nguyên RAM & CPU #}
+        <div class="card p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold text-white">Tài nguyên RAM &amp; CPU</h3>
+            <span id="st-cpu" class="text-xs font-mono text-amber-400">—% CPU</span>
+          </div>
+          <div class="flex items-baseline justify-between text-xs">
+            <span class="text-[#8b95a7]">RAM Container</span>
+            <span id="st-ram-pct" class="font-mono font-semibold text-white">—%</span>
+          </div>
+          <div class="ox-progress-track">
+            <div id="st-ram-bar" class="ox-progress-fill bg-emerald-500" style="width:0%"></div>
+          </div>
+          <div class="flex items-center justify-between text-[11px] text-[#8b95a7] pt-0.5">
+            <span id="st-ram" class="font-mono text-slate-300">—</span>
+            <span id="st-ram-rss">Tiến trình: —</span>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-[#0a0d12] border border-[#1e232e] rounded-lg px-2.5 py-1.5">
+            <span id="st-ram-reserve" class="font-medium text-emerald-400 truncate">🛡️ Dự phòng 20MB: Sẵn sàng</span>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span id="st-ram-watchdog-meta" class="font-mono text-[10px] text-[#5e6778]">Ngưỡng 464MB</span>
+              {% if user.is_admin %}
+              <button
+                id="btn-test-watchdog"
+                type="button"
+                title="Mô phỏng quy trình 4 bước Sync-Before-Purge (không gây tăng RAM thật)"
+                class="px-2 py-0.5 rounded bg-[#181d27] hover:bg-rose-600/20 border border-[#2a3140] hover:border-rose-500/40 text-[10px] font-medium text-slate-200 hover:text-rose-200 transition-all duration-150 hover:brightness-110 active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                🧪 Test Watchdog
+              </button>
+              {% endif %}
+            </div>
+          </div>
+          <div class="flex items-center justify-between text-[11px] text-[#5e6778] border-t border-[#1e232e] pt-2">
+            <span id="st-threads">— luồng</span>
+            <span id="st-version" class="truncate max-w-[170px]">—</span>
+          </div>
+        </div>
+
+        {# Thẻ MongoDB Atlas & Dung lượng #}
+        <div class="card p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold text-white">MongoDB Atlas</h3>
+            <span id="st-db-badge" class="text-[11px] px-2 py-0.5 rounded-full bg-[#181d27] text-[#8b95a7]">—</span>
+          </div>
+          <div class="flex items-baseline justify-between text-xs">
+            <span class="text-[#8b95a7]">Dung lượng lưu trữ</span>
+            <span id="st-db-storage" class="font-mono font-semibold text-white">—</span>
+          </div>
+          <div class="ox-progress-track">
+            <div id="st-db-bar" class="ox-progress-fill bg-rose-500" style="width:0%"></div>
+          </div>
+          <div class="flex items-center justify-between text-[11px] text-[#8b95a7] pt-0.5">
+            <span>Ping: <strong id="st-db-ms" class="font-mono text-slate-200">—</strong></span>
+            <span>Uptime: <strong id="st-uptime" class="font-mono text-slate-200">—</strong></span>
+          </div>
+          <div id="st-sync-detail" class="text-[11px] text-[#5e6778] border-t border-[#1e232e] pt-2 truncate">
+            Bộ đệm RAM: 0 mục chờ đồng bộ
+          </div>
+        </div>
+      </div>
+
+      {% if user.is_admin %}
+      {# Thẻ Điều khiển Vòng đời Bot (Lifecycle Controls): Hot-Reload module lệnh & Soft-Restart sạch RAM #}
+      <div class="card p-5 space-y-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-semibold text-white">Điều khiển Vòng đời Bot (Lifecycle Controls)</h3>
+            <p class="text-[11px] text-[#8b95a7] mt-0.5">
+              Nạp nóng module lệnh kèm dọn rác RAM (giữ nguyên kết nối) hoặc khởi động lại mềm container trên Northflank
+            </p>
+          </div>
+          <span class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30">
+            Admin Only
+          </span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            id="btn-reload-commands"
+            type="button"
+            class="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-300 border border-emerald-500/35 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <span>🔄</span>
+            <span>Reload Module Lệnh (Giữ kết nối)</span>
+          </button>
+          <button
+            id="btn-soft-restart"
+            type="button"
+            class="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold bg-rose-600/15 hover:bg-rose-600/25 text-rose-300 border border-rose-500/35 transition-all duration-150 active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <span>♻️</span>
+            <span>Soft Restart Container (Làm sạch RAM)</span>
+          </button>
+        </div>
+      </div>
+      {% endif %}
+    </div>
+
+    {# Lớp phủ toàn màn hình khi đang Soft Restart Container và chờ Northflank khởi động lại (3-5 giây) #}
+    <div
+      id="soft-restart-overlay"
+      class="fixed inset-0 z-[70] hidden items-center justify-center p-4 bg-slate-950/65 backdrop-blur-[3px]"
+      role="status"
+      aria-live="assertive"
+    >
+      <div class="card w-full max-w-md p-6 text-center space-y-4 shadow-2xl border border-rose-500/40">
+        <div class="mx-auto w-12 h-12 rounded-full bg-rose-500/15 border border-rose-500/40 flex items-center justify-center">
+          <svg class="animate-spin w-6 h-6 text-rose-400" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+            <path class="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+          </svg>
+        </div>
+        <div class="space-y-1">
+          <h3 class="text-base font-semibold text-white">Đang khởi động lại container (3–5 giây)...</h3>
+          <p id="soft-restart-overlay-detail" class="text-xs text-[#8b95a7] leading-relaxed">
+            Đã ghi nhận lệnh Soft Restart (HTTP 202). Hệ thống đang dọn sạch RAM và tự động kết nối lại ngay khi container mới sẵn sàng.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    {# CỘT PHẢI (5/12): Lưới 3x2 thẻ KPI hình thoi + Biểu đồ đường độ trễ & Chuỗi Auto #}
+    <div class="xl:col-span-5 space-y-5">
+      {# 6 thẻ KPI biểu tượng hình thoi tự co giãn, không cắt chữ khi zoom #}
+      <div class="ox-kpi-grid">
+        {# 1. Trạng thái & Ping #}
+        <div class="ox-kpi-card">
+          <div class="ox-diamond ox-diamond-crimson">
+            <div class="ox-diamond-inner">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+              </svg>
+            </div>
+          </div>
+          <div class="ox-kpi-content">
+            <div id="st-ping" class="ox-kpi-value font-mono">— ms</div>
+            <div id="st-online" class="ox-kpi-label">Đang tải</div>
+          </div>
+        </div>
+
+        {# 2. Phiên chat đang hoạt động #}
+        <div class="ox-kpi-card">
+          <div class="ox-diamond ox-diamond-blue">
+            <div class="ox-diamond-inner">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+              </svg>
+            </div>
+          </div>
+          <div class="ox-kpi-content">
+            <div id="st-db-active" class="ox-kpi-value font-mono">—</div>
+            <div class="ox-kpi-label">Phiên chat</div>
+          </div>
+        </div>
+
+        {# 3. Phiên đã lưu #}
+        <div class="ox-kpi-card">
+          <div class="ox-diamond ox-diamond-lime">
+            <div class="ox-diamond-inner">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <polyline points="21 8 21 21 3 21 3 8" />
+                <rect x="1" y="3" width="22" height="5" />
+                <line x1="10" y1="12" x2="14" y2="12" />
+              </svg>
+            </div>
+          </div>
+          <div class="ox-kpi-content">
+            <div id="st-db-archived" class="ox-kpi-value font-mono">—</div>
+            <div class="ox-kpi-label">Đã lưu</div>
+          </div>
+        </div>
+
+        {# 4. Model Gemini phát hiện #}
+        <div class="ox-kpi-card">
+          <div class="ox-diamond ox-diamond-violet">
+            <div class="ox-diamond-inner">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                <polyline points="2 17 12 22 22 17" />
+              </svg>
+            </div>
+          </div>
+          <div class="ox-kpi-content">
+            <div id="st-models-count" class="ox-kpi-value font-mono">—</div>
+            <div class="ox-kpi-label">Models</div>
+          </div>
+        </div>
+
+        {# 5. Yêu cầu hôm nay #}
+        <div class="ox-kpi-card">
+          <div class="ox-diamond ox-diamond-orange">
+            <div class="ox-diamond-inner">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+              </svg>
+            </div>
+          </div>
+          <div class="ox-kpi-content">
+            <div id="st-today-kpi" class="ox-kpi-value font-mono">—</div>
+            <div class="ox-kpi-label">Hôm nay</div>
+          </div>
+        </div>
+
+        {# 6. Số Server Discord #}
+        <div class="ox-kpi-card">
+          <div class="ox-diamond ox-diamond-magenta">
+            <div class="ox-diamond-inner">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+              </svg>
+            </div>
+          </div>
+          <div class="ox-kpi-content">
+            <div id="st-guilds" class="ox-kpi-value font-mono">—</div>
+            <div class="ox-kpi-label">Servers</div>
+          </div>
+        </div>
+      </div>
+
+      {# Thẻ biểu đồ đường vàng (kiểu "Avg. Response Time" trong Oxfin) + Chuỗi Auto Gemini #}
+      <div class="card p-5 space-y-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-semibold text-white">Độ trễ &amp; Gemini Auto Chain</h3>
+            <div id="st-gemini-check" class="text-[11px] text-[#8b95a7] mt-0.5">Bấm "Kiểm tra Gemini API" để đo độ trễ trực tiếp.</div>
+          </div>
+          <div class="flex gap-1.5">
+            <button id="btn-refresh-models-st" type="button" class="btn-ghost text-[11px] px-2.5 py-1">Tải lại Model</button>
+            <button id="btn-clear-cd" type="button" class="btn-ghost text-[11px] px-2.5 py-1">Xóa Cooldown</button>
+          </div>
+        </div>
+
+        {# Biểu đồ đường cong màu vàng hổ phách #}
+        <div class="bg-[#0a0d12] border border-[#1e232e] rounded-lg p-3">
+          <svg id="ox-latency-svg" viewBox="0 0 360 110" class="w-full h-[110px] overflow-visible" aria-label="Biểu đồ độ trễ">
+            <line x1="28" y1="15" x2="352" y2="15" stroke="#1e232e" stroke-dasharray="3 3" />
+            <line x1="28" y1="52" x2="352" y2="52" stroke="#1e232e" stroke-dasharray="3 3" />
+            <line x1="28" y1="88" x2="352" y2="88" stroke="#1e232e" />
+            <text id="lat-y-max" x="2" y="18" fill="#5e6778" font-size="9" font-family="JetBrains Mono, monospace">100</text>
+            <text id="lat-y-mid" x="2" y="55" fill="#5e6778" font-size="9" font-family="JetBrains Mono, monospace">50</text>
+            <text x="2" y="91" fill="#5e6778" font-size="9" font-family="JetBrains Mono, monospace">0</text>
+            <path id="ox-latency-area" d="" fill="url(#oxAmberGrad)" opacity="0.22" />
+            <path id="ox-latency-path" d="" fill="none" stroke="#facc15" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+            <defs>
+              <linearGradient id="oxAmberGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#facc15" stop-opacity="0.6" />
+                <stop offset="100%" stop-color="#facc15" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+          </svg>
+          <div class="flex items-center justify-between text-[10px] text-[#5e6778] mt-1 font-mono">
+            <span>Discord Ping &amp; MongoDB (ms)</span>
+            <span id="st-gemini-meta">—</span>
+          </div>
+        </div>
+
+        {# Chuỗi Auto đang áp dụng #}
+        <div>
+          <div class="text-[11px] text-[#8b95a7] mb-1.5">Chuỗi Auto đang áp dụng:</div>
+          <div id="st-auto-chain" class="flex flex-wrap items-center gap-1.5 text-xs"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {# Thẻ điều khiển Trạng thái hiển thị & Hoạt động Discord của Bot (Presence & Status) #}
+  <div class="card p-5 space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h3 class="font-semibold text-sm text-white">🎭 Trạng thái hiển thị &amp; Hoạt động Bot (Discord Presence)</h3>
+        <p class="text-[11px] text-[#8b95a7] mt-0.5">
+          Đặt đồng thời Bong bóng Custom Status và Hoạt động chính (VD: Ngôi nhà nhỏ của KiwiKiwi~ + Listening to m!help) — áp dụng tức thì, lưu MongoDB Atlas và ghi Audit Log
+        </p>
+      </div>
+      <button type="button" id="btn-save-presence" class="btn-primary">✨ Cập nhật trạng thái</button>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {# Cột cấu hình (7/12): Trạng thái Online + Custom Status (bong bóng chữ) + Hoạt động chính #}
+      <div class="lg:col-span-7 space-y-4">
+        {# Bộ chọn Trạng thái hiển thị kèm chấm màu (mỗi nút giữ trên 1 dòng) #}
+        <div>
+          <label class="block text-xs text-[#8b95a7] mb-2">Trạng thái hiển thị</label>
+          <div id="presence-status-group" class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-presence-status="online"
+              data-selected="true"
+              class="presence-status-btn inline-flex items-center gap-2 whitespace-nowrap px-3 py-2 rounded-lg text-xs font-medium bg-[#0a0d12] border border-[#1e232e] text-slate-200 transition-all duration-150 hover:brightness-110 active:scale-95 cursor-pointer"
+            >
+              <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0 shadow-[0_0_8px_rgba(34,197,94,0.65)]"></span>
+              <span>Trực tuyến</span>
+            </button>
+            <button
+              type="button"
+              data-presence-status="idle"
+              data-selected="false"
+              class="presence-status-btn inline-flex items-center gap-2 whitespace-nowrap px-3 py-2 rounded-lg text-xs font-medium bg-[#0a0d12] border border-[#1e232e] text-slate-200 transition-all duration-150 hover:brightness-110 active:scale-95 cursor-pointer"
+            >
+              <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0 shadow-[0_0_8px_rgba(250,204,21,0.6)]"></span>
+              <span>Chờ</span>
+            </button>
+            <button
+              type="button"
+              data-presence-status="dnd"
+              data-selected="false"
+              class="presence-status-btn inline-flex items-center gap-2 whitespace-nowrap px-3 py-2 rounded-lg text-xs font-medium bg-[#0a0d12] border border-[#1e232e] text-slate-200 transition-all duration-150 hover:brightness-110 active:scale-95 cursor-pointer"
+            >
+              <span class="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0 shadow-[0_0_8px_rgba(244,63,94,0.65)]"></span>
+              <span>Không làm phiền</span>
+            </button>
+            <button
+              type="button"
+              data-presence-status="invisible"
+              data-selected="false"
+              class="presence-status-btn inline-flex items-center gap-2 whitespace-nowrap px-3 py-2 rounded-lg text-xs font-medium bg-[#0a0d12] border border-[#1e232e] text-slate-200 transition-all duration-150 hover:brightness-110 active:scale-95 cursor-pointer"
+            >
+              <span class="w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0"></span>
+              <span>Ẩn</span>
+            </button>
+          </div>
+          <p
+            id="presence-dnd-hint"
+            class="{{ '' if dnd_maintenance else 'hidden' }} ox-alert-danger mt-2 text-[11px] rounded-lg px-3 py-2 leading-relaxed"
+          >
+            ⛔ Chọn <strong>Không làm phiền (DND)</strong> sẽ kích hoạt chế độ bảo trì: tạm khóa mọi lệnh <code class="inline-block px-1.5 py-0.5 rounded font-mono text-[10px] align-baseline">/ask</code>, nút bấm và phiên AI từ người dùng thường (Admin vẫn được vượt khóa).
+          </p>
+        </div>
+
+        {# Custom Status độc lập (Bong bóng chữ cạnh avatar) #}
+        <div>
+          <div class="flex items-center justify-between gap-2 mb-1.5">
+            <label class="block text-xs text-[#8b95a7]" for="presence-custom-status">
+              💬 Custom Status (Bong bóng chữ)
+            </label>
+            <span class="text-[10px] text-[#5e6778]">Tùy chọn · Hiển thị cạnh avatar</span>
+          </div>
+          <input
+            id="presence-custom-status"
+            type="text"
+            maxlength="128"
+            value=""
+            placeholder="VD: Ngôi nhà nhỏ của KiwiKiwi~"
+            class="inp"
+          />
+        </div>
+
+        {# Hoạt động chính độc lập (Primary Activity) #}
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          <div class="sm:col-span-5">
+            <label class="block text-xs text-[#8b95a7] mb-1.5" for="presence-activity-type">Hoạt động chính</label>
+            <select id="presence-activity-type" class="inp">
+              <option value="none">None (Không hiển thị)</option>
+              <option value="playing">Playing (Đang chơi)</option>
+              <option value="listening" selected>Listening to (Đang nghe)</option>
+              <option value="watching">Watching (Đang xem)</option>
+              <option value="competing">Competing in (Thi đấu)</option>
+            </select>
+          </div>
+          <div class="sm:col-span-7">
+            <label class="block text-xs text-[#8b95a7] mb-1.5" for="presence-activity-text">Nội dung hoạt động chính</label>
+            <input
+              id="presence-activity-text"
+              type="text"
+              maxlength="128"
+              value="m!help"
+              placeholder="VD: m!help hoặc /ask"
+              class="inp"
+            />
+          </div>
+        </div>
+
+        {# Công tắc Luân phiên tự động mỗi 20s vs Gộp thông minh (Smart Merge) #}
+        <div class="rounded-lg bg-[#0a0d12] border border-[#1e232e] px-3.5 py-2.5 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <label for="presence-auto-rotate" class="block text-xs font-medium text-slate-200 cursor-pointer">
+              🔄 Luân phiên tự động (mỗi 20s)
+            </label>
+            <p id="presence-mode-hint" class="text-[11px] text-[#8b95a7] mt-0.5 leading-snug">
+              Tắt (mặc định): Gộp thông minh thành 1 bong bóng chữ (Custom Status · Hoạt động) để Discord không ẩn hoạt động chính.
+            </p>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input id="presence-auto-rotate" type="checkbox" class="sr-only peer" />
+            <span class="w-10 h-5 bg-[#1e232e] rounded-full peer peer-checked:bg-rose-600 transition-colors duration-200 after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-transform after:duration-200 peer-checked:after:translate-x-5"></span>
+          </label>
+        </div>
+      </div>
+
+      {# Cột xem trước trực tiếp (5/12): Mô phỏng chính xác giao diện Discord theo chế độ Smart Merge hoặc Luân phiên 20s #}
+      <div class="lg:col-span-5">
+        <div class="flex items-center justify-between gap-2 mb-2">
+          <span class="text-xs text-[#8b95a7]">Xem trước trên Discord</span>
+          <span
+            id="presence-preview-mode-badge"
+            class="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#181d27] border border-[#2a3140] text-[#8b95a7]"
+          >
+            Hoạt động đơn
+          </span>
+        </div>
+        <div class="rounded-xl bg-[#0a0d12] border border-[#1e232e] p-4 space-y-3">
+          <div class="flex items-start gap-3.5">
+            {# Avatar bot + chấm trạng thái #}
+            <div class="relative shrink-0 mt-0.5">
+              <img
+                id="presence-preview-avatar"
+                src="{{ bot_avatar_url or '' }}"
+                alt="{{ bot_display_name or 'KiwiKiwi' }}"
+                class="w-12 h-12 rounded-full object-cover border border-[#2a3140] bg-[#131720] {{ '' if bot_avatar_url else 'hidden' }}"
+              />
+              <div
+                id="presence-preview-avatar-fallback"
+                class="w-12 h-12 rounded-full bg-gradient-to-br from-rose-500 to-rose-800 border border-[#2a3140] flex items-center justify-center text-white font-bold text-base {{ 'hidden' if bot_avatar_url else '' }}"
+                aria-hidden="true"
+              >
+                🤖
+              </div>
+              <span
+                id="presence-preview-dot"
+                class="w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-[#0a0d12] absolute -bottom-0.5 -right-0.5 transition-colors duration-200"
+              ></span>
+            </div>
+
+            {# Thông tin hồ sơ + Bong bóng chữ + Dòng hoạt động #}
+            <div class="min-w-0 flex-1 space-y-1.5">
+              {# Bong bóng Custom Status giống Discord (ẩn tự động khi không hiển thị bong bóng) #}
+              <div id="presence-preview-custom-wrap" class="hidden pl-2">
+                <div class="relative inline-flex items-center max-w-full px-3 py-1.5 rounded-2xl bg-[#181d27] border border-[#2a3140] text-xs text-slate-100 shadow-sm">
+                  <span class="w-2 h-2 rounded-full bg-[#181d27] border border-[#2a3140] absolute -left-2 bottom-2" aria-hidden="true"></span>
+                  <span class="w-1.5 h-1.5 rounded-full bg-[#181d27] border border-[#2a3140] absolute -left-3.5 bottom-1" aria-hidden="true"></span>
+                  <span id="presence-preview-custom-text" class="break-words leading-snug"></span>
+                </div>
+              </div>
+
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span id="presence-preview-botname" class="text-sm font-semibold text-white truncate">{{ bot_display_name or 'KiwiKiwi' }}</span>
+                <span class="px-1.5 py-0.5 rounded bg-[#5865F2] text-white text-[9px] font-bold tracking-wide">APP</span>
+              </div>
+
+              <div id="presence-preview-activity" class="text-xs text-[#8b95a7] break-words">
+                Listening to <strong class="text-slate-200 font-medium">m!help</strong>
+              </div>
+
+              <div id="presence-preview-status-label" class="text-[10px] text-[#5e6778]">
+                Trực tuyến (online)
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {# Thẻ điều khiển Cloudflare Tunnel (cloudflared) hỗ trợ hot-reload không cần restart bot #}
+  <div id="cf-tunnel-card" class="card p-5 space-y-4">
+    <div class="space-y-1.5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2 min-w-0">
+          <h3 class="font-semibold text-sm text-white inline-flex items-center gap-2">
+            {# Biểu tượng đám mây Cloudflare chính thức (SVG inline, không tải tài nguyên ngoài) #}
+            <svg
+              class="w-6 h-6 inline-block align-middle shrink-0"
+              viewBox="0 0 24 24"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+            >
+              <path
+                fill="#F38020"
+                d="M16.5088 16.8447c.1475-.5068.0908-.9707-.1553-1.3154-.2246-.3164-.6045-.499-1.0615-.5205l-8.6592-.1123a.1559.1559 0 0 1-.1333-.0713c-.0283-.042-.0351-.0986-.021-.1553.0278-.084.1123-.1484.2036-.1562l8.7359-.1123c1.0351-.0489 2.1601-.8868 2.5537-1.9136l.499-1.3013c.0215-.0561.0293-.1128.0147-.168-.5625-2.5463-2.835-4.4453-5.5499-4.4453-2.5039 0-4.6284 1.6177-5.3876 3.8614-.4927-.3658-1.1187-.5625-1.794-.499-1.2026.119-2.1665 1.083-2.2861 2.2856-.0283.31-.0069.6128.0635.894C1.5683 13.171 0 14.7754 0 16.752c0 .1748.0142.3515.0352.5214.0141.084.0844.1475.1689.1475h15.9814c.0909 0 .1758-.0635.2032-.1553l.1201-.4209z"
+              />
+              <path
+                fill="#FAAD3F"
+                d="M19.2378 11.4941c-.0771 0-.1543 0-.2314.0074-.0567 0-.1055.042-.1265.0986l-.3374 1.1675c-.1475.5068-.0913.9707.1548 1.3164.2246.3164.6045.498 1.0615.5195l1.8437.1133c.0557 0 .1055.0283.1329.0703.0283.043.0351.1055.0214.1553-.0283.084-.1123.1484-.2031.1553l-1.9209.1123c-1.041.0498-2.1592.8867-2.5528 1.914l-.1406.3584c-.0283.0713.0215.1416.0986.1416h6.5977c.0771 0 .1475-.0498.1689-.1269.1123-.4082.1758-.8369.1758-1.2803 0-2.6162-2.124-4.7227-4.7426-4.7227z"
+              />
+            </svg>
+            <span>Cloudflare Tunnel (cloudflared)</span>
+          </h3>
+          <span
+            id="cf-status-badge"
+            class="text-[11px] font-medium px-2.5 py-0.5 rounded-full border bg-[#181d27] text-[#8b95a7] border-[#2a3140]"
+          >
+            ⚫ Đã tắt
+          </span>
+          <span
+            id="cf-outbound-badge"
+            class="inline-flex items-center gap-1.5 text-[10px] font-mono px-2.5 py-0.5 rounded-full border bg-[#181d27] text-[#8b95a7] border-[#2a3140] transition-colors duration-200"
+          >
+            <span id="cf-outbound-dot" class="hidden w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span id="cf-outbound-text">Outbound: Direct</span>
+          </span>
+        </div>
+
+        {% if user.is_admin %}
+        {# Nút bật/tắt nguồn Tunnel chính đặt gọn ở góc phải tiêu đề thẻ #}
+        <button
+          type="button"
+          id="btn-toggle-tunnel"
+          data-tunnel-active="{{ 'true' if tunnel_running else 'false' }}"
+          class="shrink-0 whitespace-nowrap inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold text-white border shadow-sm transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed {{ 'bg-rose-600 hover:bg-rose-500 border-rose-500/40' if tunnel_running else 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500/40' }}"
+        >
+          {# Biểu tượng nguồn IEC (⏻) nội tuyến #}
+          <svg
+            class="w-4 h-4 shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 2v10" />
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+          </svg>
+          <span id="btn-toggle-tunnel-label">{{ 'Tắt Tunnel' if tunnel_running else 'Bật Tunnel' }}</span>
+        </button>
+        {% else %}
+        <span class="text-[11px] text-[#5e6778] italic">Chỉ Admin mới được chỉnh Cloudflare Tunnel</span>
+        {% endif %}
+      </div>
+      <p class="text-[11px] text-[#8b95a7]">
+        Quản lý đường hầm Zero Trust / Quick Tunnel và định tuyến Outbound Cloudflare WARP trực tiếp trong container — áp dụng nóng không cần khởi động lại bot
+      </p>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      {# Chọn chế độ Tunnel, nhập Token toàn chiều rộng & nút Cập nhật Tunnel ở chân form cấu hình #}
+      <div class="lg:col-span-7 space-y-3">
+        <div class="space-y-3">
+          <div>
+            <label class="block text-xs text-[#8b95a7] mb-1.5" for="cf-tunnel-mode">Chế độ Tunnel</label>
+            <select id="cf-tunnel-mode" class="inp" {{ '' if user.is_admin else 'disabled' }}>
+              <option value="named">Named Tunnel (Token)</option>
+              <option value="quick">Quick Tunnel (trycloudflare.com)</option>
+            </select>
+          </div>
+          <div id="cf-tunnel-token-wrap">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label class="block text-xs text-[#8b95a7]" for="cf-tunnel-token">Cloudflare Tunnel Token</label>
+              <span id="cf-token-hint" class="text-[10px] text-[#5e6778]">Chưa lưu Token</span>
+            </div>
+            <input
+              id="cf-tunnel-token"
+              type="password"
+              autocomplete="new-password"
+              placeholder="Dán Cloudflare Tunnel Token (eyJhIjoi...)"
+              class="inp w-full font-mono text-xs"
+              {{ '' if user.is_admin else 'disabled' }}
+            />
+          </div>
+
+          {% if user.is_admin %}
+          <div class="flex items-center justify-end pt-0.5">
+            <button
+              type="button"
+              id="btn-save-tunnel"
+              class="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium bg-[#181d27] hover:bg-[#222938] text-slate-200 border border-[#2a3140] transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              {# Biểu tượng làm mới / áp dụng lại cấu hình nội tuyến #}
+              <svg
+                id="btn-save-tunnel-icon"
+                class="w-3.5 h-3.5 shrink-0 text-slate-300"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
+              {# Biểu tượng xoay khi đang chờ cloudflared khởi động lại và xác minh kết nối #}
+              <svg
+                id="btn-save-tunnel-spinner"
+                class="hidden w-3.5 h-3.5 shrink-0 text-amber-300 animate-spin"
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+                <path class="opacity-90" fill="currentColor" d="M4 12a8 8 0 0 1 8-8v3a5 5 0 0 0-5 5H4z"></path>
+              </svg>
+              <span id="btn-save-tunnel-label">Cập nhật Tunnel</span>
+            </button>
+          </div>
+          {% endif %}
+        </div>
+
+        {# Công tắc Chỉ nhận truy cập qua Cloudflare Tunnel #}
+        <div class="rounded-lg bg-[#0a0d12] border border-[#1e232e] px-3.5 py-2.5 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <label for="cf-tunnel-only-inbound" class="block text-xs font-medium text-slate-200 cursor-pointer">
+              🔒 Chỉ nhận truy cập qua Cloudflare Tunnel (Chặn truy cập trực tiếp)
+            </label>
+            <p class="text-[11px] text-[#8b95a7] mt-0.5 leading-snug">
+              Kiểm tra header cạnh Cloudflare (<code>Cf-Ray</code> / <code>CF-Connecting-IP</code>) để chặn truy cập trực tiếp bỏ qua Tunnel (giữ nguyên <code>/health</code>).
+            </p>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input id="cf-tunnel-only-inbound" type="checkbox" class="sr-only peer" {{ '' if user.is_admin else 'disabled' }} />
+            <span class="w-10 h-5 bg-[#1e232e] rounded-full peer peer-checked:bg-rose-600 transition-colors duration-200 after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-transform after:duration-200 peer-checked:after:translate-x-5"></span>
+          </label>
+        </div>
+
+        {# Công tắc Proxy Headers (X-Forwarded-For / X-Forwarded-Proto) #}
+        <div class="rounded-lg bg-[#0a0d12] border border-[#1e232e] px-3.5 py-2.5 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <label for="cf-proxy-headers" class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-200 cursor-pointer">
+              {# Biểu tượng khiên bảo vệ Proxy Headers (SVG inline) #}
+              <svg
+                class="w-4 h-4 text-sky-400 inline-block align-middle shrink-0"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+              <span>Tin cậy Proxy Headers (<code>X-Forwarded-For</code> / <code>X-Forwarded-Proto</code>)</span>
+            </label>
+            <p class="text-[11px] text-[#8b95a7] mt-0.5 leading-snug">
+              Chỉ áp dụng sau khi xác thực proxy tin cậy (<code>127.0.0.1</code> / <code>TRUSTED_PROXY_IPS</code>); Uvicorn chạy <code>proxy_headers=False</code> để không làm hỏng khóa Tunnel.
+            </p>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input id="cf-proxy-headers" type="checkbox" class="sr-only peer" {{ '' if user.is_admin else 'disabled' }} />
+            <span class="w-10 h-5 bg-[#1e232e] rounded-full peer peer-checked:bg-sky-600 transition-colors duration-200 after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-transform after:duration-200 peer-checked:after:translate-x-5"></span>
+          </label>
+        </div>
+
+        {# Công tắc bật/tắt nhanh định tuyến Outbound Cloudflare WARP (127.0.0.1:40000) #}
+        <div class="rounded-lg bg-[#0a0d12] border border-[#1e232e] px-3.5 py-2.5 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <label for="cf-warp-outbound-toggle" class="text-xs font-medium text-slate-200 cursor-pointer">
+                ⚡ Outbound qua Cloudflare WARP (<code class="whitespace-nowrap">127.0.0.1:40000</code>)
+              </label>
+              <span
+                id="cf-warp-state-pill"
+                class="text-[10px] font-mono px-1.5 py-0.5 rounded border bg-[#181d27] text-[#8b95a7] border-[#2a3140]"
+              >
+                Direct
+              </span>
+              <span id="cf-warp-ram-badge" class="text-[10px] font-mono text-[#5e6778]">
+                WARP RAM: —
+              </span>
+            </div>
+            <p class="text-[11px] text-[#8b95a7] mt-0.5 leading-snug">
+              Định tuyến Gemini API &amp; Discord qua WARP user-space proxy (wgcf + wireproxy, ~10 MB RAM); tự động chuyển Direct nếu proxy ngừng phản hồi (MongoDB Atlas luôn giữ TLS trực tiếp).
+            </p>
+          </div>
+          <label class="relative inline-flex items-center cursor-pointer shrink-0">
+            <input id="cf-warp-outbound-toggle" type="checkbox" class="sr-only peer" {{ '' if user.is_admin else 'disabled' }} />
+            <span class="w-10 h-5 bg-[#1e232e] rounded-full peer peer-checked:bg-emerald-600 transition-colors duration-200 after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-transform after:duration-200 peer-checked:after:translate-x-5"></span>
+          </label>
+        </div>
+      </div>
+
+      {# Thông tin kết nối trực tiếp, Public URL, WARP Outbound & hướng dẫn 2 chế độ Tunnel #}
+      <div class="lg:col-span-5 min-w-0 rounded-xl bg-[#0a0d12] border border-[#1e232e] p-4 space-y-3 text-xs">
+        {# Hàng tiêu đề: tên thẻ bên trái + huy hiệu Origin nội bộ kèm nút sao chép 1 chạm bên phải #}
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+          <h4 class="text-sm font-semibold text-slate-100 select-none">Thông tin kết nối trực tiếp</h4>
+          <div class="inline-flex items-center gap-1.5 rounded-full bg-slate-800/80 border border-slate-700/70 pl-2.5 pr-1 py-0.5 max-w-full min-w-0">
+            <span class="text-[10px] text-slate-400 font-medium shrink-0 select-none">Origin:</span>
+            <code id="cf-origin-url" class="font-mono text-[11px] text-slate-200 whitespace-nowrap overflow-x-auto max-w-full select-all cursor-pointer">{{ tunnel_origin_url }}</code>
+            <button
+              type="button"
+              id="btn-copy-cf-origin"
+              title="Sao chép địa chỉ Origin vào clipboard"
+              aria-label="Sao chép Origin"
+              class="inline-flex items-center justify-center w-6 h-6 rounded-full text-slate-400 hover:text-white hover:bg-slate-700/80 transition-colors shrink-0 select-none"
+            >
+              {# Biểu tượng sao chép nội tuyến #}
+              <svg
+                id="cf-copy-icon"
+                class="w-3.5 h-3.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+              </svg>
+              {# Biểu tượng dấu tích xác nhận đã sao chép #}
+              <svg
+                id="cf-copy-check-icon"
+                class="hidden w-3.5 h-3.5 text-emerald-400"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M20 6 9 17l-5-5" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        {# Đường dẫn Public URL hiện hành (hiển thị tự động khi Quick Tunnel chạy) #}
+        <div id="cf-public-url-wrap" class="hidden rounded-lg bg-[#131720] border border-emerald-500/30 p-2.5">
+          <div class="text-[10px] text-[#8b95a7] mb-1 select-none">Public URL đang hoạt động:</div>
+          <a
+            id="cf-public-url"
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="block font-mono text-xs text-emerald-300 hover:text-emerald-200 underline whitespace-nowrap overflow-x-auto max-w-full"
+          >—</a>
+        </div>
+
+        {# Trạng thái định tuyến Outbound Cloudflare WARP kèm chẩn đoán và nút kết nối lại #}
+        <div class="rounded-lg bg-slate-900/60 border border-slate-800/80 p-2.5 space-y-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+            <span class="text-slate-300 font-medium select-none">Outbound Proxy (WARP)</span>
+            <div class="inline-flex flex-wrap items-center gap-1.5 max-w-full min-w-0">
+              <code id="cf-warp-endpoint" class="font-mono text-slate-400 whitespace-nowrap overflow-x-auto max-w-full select-all">socks5h://127.0.0.1:40000</code>
+              {% if user.is_admin %}
+              <button
+                type="button"
+                id="btn-warp-trace"
+                title="Kiểm tra cdn-cgi/trace qua WARP proxy (warp=on / warp=plus)"
+                class="px-2 py-0.5 rounded bg-[#181d27] hover:bg-[#222938] text-slate-200 border border-[#2a3140] text-[10px] font-medium transition-colors whitespace-nowrap"
+              >
+                🔍 Trace
+              </button>
+              <button
+                type="button"
+                id="btn-warp-reconnect"
+                title="Khởi động / kết nối lại WARP (wgcf + wireproxy)"
+                class="px-2 py-0.5 rounded bg-[#181d27] hover:bg-[#222938] text-slate-200 border border-[#2a3140] text-[10px] font-medium transition-colors whitespace-nowrap"
+              >
+                ↻ Kết nối lại
+              </button>
+              {% endif %}
+            </div>
+          </div>
+          <div id="cf-warp-detail" class="text-[11px] text-slate-400 leading-snug select-none">
+            Direct (chưa kết nối WARP proxy) · MongoDB Atlas: Direct TLS
+          </div>
+          <div id="cf-warp-trace" class="hidden text-[10px] font-mono text-slate-400 select-none"></div>
+          <div
+            id="cf-warp-diagnostic"
+            class="hidden text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-md px-2 py-1 break-words"
+          ></div>
+        </div>
+
+        {# Bố cục 2 cột phân tách rõ ràng chế độ Named Tunnel và Quick Tunnel (chống ngắt dòng giữa tên miền URL) #}
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+          {# Thẻ 1: Named Tunnel (Cố định) #}
+          <div class="min-w-0 bg-slate-900/60 border border-slate-800/80 rounded-lg p-3 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-1.5 select-none">
+              <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-100">
+                <span class="w-1.5 h-1.5 rounded-full bg-amber-400/80 shrink-0"></span>
+                <span>Named Tunnel</span>
+              </span>
+              <span class="px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
+                Khuyên dùng
+              </span>
+            </div>
+            <p class="text-xs text-slate-300 leading-relaxed select-none">
+              Trỏ Public Hostname trên Cloudflare Zero Trust về đúng địa chỉ
+              <code
+                id="cf-named-origin-code"
+                class="inline-block max-w-full whitespace-nowrap overflow-x-auto align-bottom px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700/70 font-mono text-[11px] text-slate-200 select-all cursor-pointer"
+              >{{ tunnel_origin_url }}</code>
+              <span class="text-slate-400">(yêu cầu Tunnel Token).</span>
+            </p>
+          </div>
+
+          {# Thẻ 2: Quick Tunnel (Dùng thử) #}
+          <div class="min-w-0 bg-slate-900/60 border border-slate-800/80 rounded-lg p-3 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-1.5 select-none">
+              <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-100">
+                <span class="w-1.5 h-1.5 rounded-full bg-sky-400/80 shrink-0"></span>
+                <span>Quick Tunnel</span>
+              </span>
+              <span class="px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-slate-800 text-slate-300 border border-slate-700">
+                Không cần Token
+              </span>
+            </div>
+            <p class="text-xs text-slate-300 leading-relaxed select-none">
+              Tự cấp tên miền tạm
+              <code
+                class="inline-block max-w-full whitespace-nowrap overflow-x-auto align-bottom px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700/70 font-mono text-[11px] text-slate-200 select-all cursor-pointer"
+              >https://*.trycloudflare.com</code>
+              <span class="text-slate-400">(URL thay đổi mỗi lần khởi động lại).</span>
+            </p>
+          </div>
+        </div>
+
+        <div id="cf-last-error" class="hidden text-[11px] text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1.5 break-words"></div>
+      </div>
+    </div>
+  </div>
+
+  {# Hàng dưới: Chi tiết sử dụng + Danh sách Server Discord #}
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+    <div class="card p-5 space-y-2.5">
+      <h3 class="font-semibold text-sm text-white">📈 Chi tiết thống kê sử dụng</h3>
+      <div id="st-usage-summary" class="text-xs text-slate-300">—</div>
+      <div id="st-usage-models" class="text-xs text-[#8b95a7]">—</div>
+      <div id="st-usage-features" class="text-xs text-[#8b95a7]">—</div>
+      <div id="st-usage-err" class="text-xs text-rose-400"></div>
+    </div>
+    <div class="card p-5 space-y-2.5">
+      <h3 class="font-semibold text-sm text-white">🏠 Danh sách Server Discord</h3>
+      <div id="st-guild-list" class="max-h-40 overflow-y-auto divide-y divide-[#1e232e] text-xs"></div>
+    </div>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="normal">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  {% if is_temp_draft %}
+  <meta name="robots" content="noindex, nofollow" />
+  {% endif %}
+  <meta name="description" content="{{ doc.title }} — {{ bot_display_name or 'KiwiKiwi' }} Bot" />
+  <title>{{ doc.title }} · {{ bot_display_name or 'KiwiKiwi' }}</title>
+  {# Nạp giao diện đồng bộ trước first paint (Zero-FOUC) #}
+  <script src="/static/js/core/themeInit.js?v={{ asset_version }}"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  {# Tự động nạp Google Fonts CDN khi nội dung trang có dùng Google Font (0 MB RAM máy chủ) #}
+  {% for gf_url in google_fonts_urls %}
+  <link rel="stylesheet" href="{{ gf_url }}" data-kiwikiwi-gfont="true" />
+  {% endfor %}
+  <link rel="stylesheet" href="/static/css/tailwind.css?v={{ asset_version }}" />
+  <link rel="stylesheet" href="/static/css/dashboard.css?v={{ asset_version }}" />
+</head>
+<body class="ox-body min-h-screen flex flex-col">
+  {# Thanh tiêu đề công khai gọn gàng kèm nút chuyển 3 giao diện Normal / Dark / Light #}
+  <header class="ox-topbar sticky top-0 z-30 px-4 sm:px-6">
+    <div class="max-w-4xl w-full mx-auto flex items-center justify-between gap-3">
+      <a href="/legal" class="flex items-center gap-2.5 min-w-0">
+        {% if bot_avatar_url %}
+        <img
+          src="{{ bot_avatar_url }}"
+          alt="{{ bot_display_name or 'KiwiKiwi' }}"
+          class="w-8 h-8 rounded-full object-cover border border-[var(--border-strong)] shrink-0"
+        />
+        {% else %}
+        <div class="ox-avatar-fallback" aria-hidden="true">{{ (bot_display_name or 'K')[0] | upper }}</div>
+        {% endif %}
+        <div class="min-w-0">
+          <div class="text-sm font-bold tracking-tight truncate">{{ bot_display_name or 'KiwiKiwi' }}</div>
+          <div class="text-[10px] text-[var(--text-secondary)] truncate">Trung tâm Pháp lý &amp; Điều khoản</div>
+        </div>
+      </a>
+
+      <div class="flex items-center gap-2.5 shrink-0">
+        <div class="ox-theme-switcher" role="group" aria-label="Chọn giao diện hiển thị">
+          <button type="button" class="ox-theme-btn" data-theme-option="normal" aria-pressed="true">Normal</button>
+          <button type="button" class="ox-theme-btn" data-theme-option="dark" aria-pressed="false">Dark</button>
+          <button type="button" class="ox-theme-btn" data-theme-option="light" aria-pressed="false">Light</button>
+        </div>
+        <a href="/login" class="btn-ghost text-xs hidden sm:inline-flex items-center">Dashboard</a>
+      </div>
+    </div>
+  </header>
+
+  {# Nội dung chính trang pháp lý công khai #}
+  <main class="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
+    {% if is_temp_draft %}
+    <div class="px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-300 text-xs flex flex-wrap items-center justify-between gap-2">
+      <span>📝 <strong>Bản nháp nội bộ (/temp)</strong> — Chỉ người dùng đã xác thực mới xem được, ẩn hoàn toàn khỏi công chúng &amp; công cụ tìm kiếm.</span>
+      <a href="/dashboard#legal" class="underline hover:opacity-80">← Quay lại Dashboard CMS</a>
+    </div>
+    {% else %}
+    {# Thanh điều hướng 1 hàng giữa 5 tài liệu pháp lý (cuộn ngang mượt trên màn hình hẹp) #}
+    <nav class="flex items-center gap-2 flex-nowrap overflow-x-auto pb-1" aria-label="Tài liệu pháp lý">
+      {% for item in nav_items %}
+      <a
+        href="{{ item.path }}"
+        class="whitespace-nowrap shrink-0 px-3.5 py-2 rounded-lg text-sm font-medium border transition-colors duration-150 {{ 'bg-rose-600 text-white border-rose-500 shadow-sm' if item.key == active_key else 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]' }}"
+      >
+        {{ item.label }}
+      </a>
+      {% endfor %}
+    </nav>
+    {% endif %}
+
+    {# Thẻ nội dung tài liệu hiện hành kèm phiên bản ToS và mốc cập nhật theo CF-Timezone #}
+    <article class="card p-6 sm:p-8 space-y-6">
+      <div class="border-b border-[var(--border-subtle)] pb-5 space-y-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/35">
+            Phiên bản {{ doc.active_tos_version }}
+          </span>
+          <span class="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
+            Cập nhật: {{ doc.tos_updated_at_formatted }}
+          </span>
+          <span class="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
+            Múi giờ: {{ timezone_label }}
+          </span>
+        </div>
+        <h1 class="text-xl sm:text-2xl font-bold tracking-tight">{{ doc.title }}</h1>
+        {% if doc.subtitle %}
+        <p class="text-sm text-[var(--text-secondary)] leading-relaxed">{{ doc.subtitle }}</p>
+        {% endif %}
+
+        {# Thanh thông tin tác giả cập nhật gần nhất kèm avatar Discord/mặc định & mốc giờ theo IP người xem #}
+        <div class="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)] pt-1">
+          <span class="font-medium">Author:</span>
+          <span class="inline-flex items-center gap-1.5">
+            {% if doc.updated_by_avatar_url %}
+            <img
+              src="{{ doc.updated_by_avatar_url }}"
+              alt="{{ doc.updated_by_name or 'Hệ thống KiwiKiwi' }}"
+              width="22"
+              height="22"
+              class="w-[22px] h-[22px] rounded-full object-cover border border-[var(--border-subtle)] shrink-0 js-author-avatar"
+            />
+            <span
+              class="hidden w-[22px] h-[22px] rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] items-center justify-center shrink-0 text-[var(--text-secondary)] js-author-avatar-fallback"
+              aria-hidden="true"
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              </svg>
+            </span>
+            {% else %}
+            <span
+              class="inline-flex w-[22px] h-[22px] rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] items-center justify-center shrink-0 text-[var(--text-secondary)]"
+              aria-hidden="true"
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              </svg>
+            </span>
+            {% endif %}
+            <strong class="font-semibold text-[var(--text-primary)]">{{ doc.updated_by_name or 'Hệ thống KiwiKiwi' }}</strong>
+          </span>
+          {% if doc.updated_at_utc %}
+          <span>
+            Lúc
+            <time
+              datetime="{{ doc.updated_at_utc }}"
+              data-utc-ts="{{ doc.updated_at_utc }}"
+              class="font-mono font-medium text-[var(--text-primary)] js-local-minute-ts"
+            >{{ doc.updated_at_minute_formatted }}</time>
+            <span class="text-[11px] opacity-80">(based on your IP)</span>
+          </span>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="ox-legal-prose text-sm leading-7">
+        {{ doc.body | safe }}
+      </div>
+    </article>
+
+    <footer class="text-center text-xs text-[var(--text-secondary)] pt-2 pb-6 space-y-2">
+      <div class="flex flex-wrap items-center justify-center gap-4">
+        <a href="/toslinks" class="hover:underline">Danh mục Điều khoản</a>
+        <a href="/legal" class="hover:underline">Pháp lý</a>
+        <a href="/terms" class="hover:underline">Điều khoản sử dụng</a>
+        <a href="/policies" class="hover:underline">Chính sách bảo mật</a>
+        <a href="/guidelines" class="hover:underline">Chính sách cộng đồng</a>
+      </div>
+      <p>&copy; {{ bot_display_name or 'KiwiKiwi' }} Bot · Phiên bản Điều khoản {{ doc.active_tos_version }}</p>
+    </footer>
+  </main>
+
+  <script type="module" src="/static/js/features/legal/publicLegal.js?v={{ asset_version }}"></script>
+</body>
+</html>

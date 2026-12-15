@@ -1,0 +1,117 @@
+{# Hộp thoại xác nhận lưu & thao tác toàn cục (Dark Glass Modal kèm bảng Before/After, xem trước Prompt và cảnh báo tác động cao) #}
+<div
+  id="confirm-save-modal"
+  class="ox-modal-backdrop fixed inset-0 z-[60] hidden items-center justify-center p-4 bg-slate-950/55 backdrop-blur-[2px] transition-opacity duration-200 ease-out opacity-0 pointer-events-none"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="confirm-save-title"
+>
+  <div
+    id="confirm-save-panel"
+    class="ox-modal-panel ox-modal-surface card w-full max-w-3xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden border"
+  >
+    {# Tiêu đề hộp thoại #}
+    <div class="ox-modal-header p-4 border-b flex items-start justify-between gap-3">
+      <div class="min-w-0">
+        <div class="flex items-center gap-2">
+          <span
+            id="confirm-save-icon"
+            class="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-sm shrink-0"
+          >
+            ✓
+          </span>
+          <h3 id="confirm-save-title" class="text-sm font-semibold text-white truncate">
+            Xác nhận lưu thay đổi cấu hình
+          </h3>
+        </div>
+        <p id="confirm-save-subtitle" class="text-[11px] text-[#8b95a7] mt-1">
+          Kiểm tra kỹ các trường thay đổi trước khi áp dụng tức thì và ghi Audit Log
+        </p>
+      </div>
+      <button
+        type="button"
+        id="btn-close-confirm-save"
+        class="ox-icon-btn shrink-0"
+        title="Đóng (Esc)"
+        aria-label="Đóng"
+      >
+        ✕
+      </button>
+    </div>
+
+    {# Nội dung chính: Biểu ngữ cảnh báo tác động cao + Ô nhập tùy chọn + Bảng so sánh Trước / Sau #}
+    <div class="p-4 overflow-y-auto space-y-3.5 flex-1">
+      {# Biểu ngữ cảnh báo màu vàng khi phát hiện cài đặt/thao tác có tác động lớn #}
+      <div
+        id="confirm-save-warning"
+        class="hidden ox-alert-warning rounded-xl px-3.5 py-3 text-xs space-y-1.5"
+        role="alert"
+      >
+        <div class="ox-alert-warning-title font-semibold flex items-center gap-1.5">
+          <span>⚠️</span>
+          <span>Cảnh báo thay đổi có tác động vận hành cao</span>
+        </div>
+        <ul id="confirm-save-warning-list" class="list-disc pl-5 space-y-1 text-[11px] leading-relaxed"></ul>
+      </div>
+
+      {# Ô nhập liệu trong ứng dụng (thay thế hoàn toàn window.prompt cho thao tác đổi mật khẩu, v.v.) #}
+      <div
+        id="confirm-save-input-wrap"
+        class="hidden ox-diff-before-box rounded-xl p-3.5 space-y-2"
+      >
+        <label id="confirm-save-input-label" for="confirm-save-input" class="block text-xs font-medium text-slate-200"></label>
+        <input
+          id="confirm-save-input"
+          type="password"
+          autocomplete="new-password"
+          class="inp text-xs"
+          placeholder=""
+        />
+        <p id="confirm-save-input-error" class="hidden text-[11px] text-rose-400"></p>
+      </div>
+
+      {# Bảng tóm tắt Giá trị cũ (Before) -> Giá trị mới (After) #}
+      <div id="confirm-save-table-wrap" class="ox-diff-table-wrap rounded-xl overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="ox-diff-thead">
+                <th class="py-2.5 px-3.5 font-medium w-[32%]">Tên cấu hình</th>
+                <th class="py-2.5 px-3.5 font-medium w-[34%]">Giá trị cũ (Before)</th>
+                <th class="py-2.5 px-3.5 font-medium w-[34%]">Giá trị mới (After)</th>
+              </tr>
+            </thead>
+            <tbody id="confirm-save-tbody" class="ox-diff-tbody divide-y"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    {# Thanh nút hành động: Hủy bỏ & Xác nhận lưu #}
+    <div class="ox-modal-footer px-4 py-3 border-t flex flex-wrap items-center justify-between gap-2">
+      <span id="confirm-save-count" class="text-[11px] text-[#8b95a7] font-mono">0 thay đổi</span>
+      <div class="flex items-center gap-2">
+        <button type="button" id="btn-cancel-confirm-save" class="btn-ghost text-xs">
+          Hủy bỏ
+        </button>
+        <button
+          type="button"
+          id="btn-submit-confirm-save"
+          class="btn-primary text-xs inline-flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
+        >
+          <svg
+            id="confirm-save-spinner"
+            class="hidden animate-spin w-3.5 h-3.5 text-white shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+            <path class="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+          </svg>
+          <span id="confirm-save-btn-text">Xác nhận lưu</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>

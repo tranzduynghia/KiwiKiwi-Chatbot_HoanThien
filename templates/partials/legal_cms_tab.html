@@ -1,0 +1,326 @@
+{# Tab Điều khoản & Pháp lý: Trình soạn thảo Rich-Text 5 trang không phụ thuộc + Danh sách chấp thuận ToS #}
+<section id="tab-legal" class="tab-panel hidden space-y-5">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h2 class="text-lg font-semibold">Điều khoản &amp; Pháp lý (5-Page Legal CMS)</h2>
+      <p class="text-xs text-[#8b95a7]">Soạn thảo Rich-Text cho 5 trang pháp lý công khai, nâng phiên bản ToS và quản lý danh sách chấp thuận</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <div id="legal-stepup-bar" class="flex items-center gap-2"></div>
+      <div id="legal-lockable-header-actions" class="flex flex-wrap items-center gap-1.5">
+        <a href="/toslinks" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /toslinks</a>
+        <a href="/legal" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /legal</a>
+        <a href="/terms" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /terms</a>
+        <a href="/policies" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /policies</a>
+        <a href="/guidelines" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /guidelines</a>
+        <a href="/temp" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /temp (Nháp)</a>
+      </div>
+    </div>
+  </div>
+
+  <div id="legal-lock-overlay" class="hidden"></div>
+
+  <div id="legal-lockable-body" class="space-y-5">
+
+  {% if not user.is_admin %}
+  <div class="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
+    ℹ️ Bạn đang đăng nhập với quyền <strong>Operator</strong> (chỉ xem). Chỉ tài khoản <strong>Admin</strong> mới có thể sửa nội dung pháp lý hoặc nâng phiên bản ToS.
+  </div>
+  {% endif %}
+
+  {# Phần 1: Trình chỉnh sửa Rich-Text 5 trang Pháp lý & Phiên bản ToS #}
+  <div class="card p-5 space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+      <div>
+        <h3 class="font-semibold text-sm text-rose-400">1. Trình soạn thảo Rich-Text 5 trang &amp; Phiên bản ToS</h3>
+        <p class="text-[11px] text-[#8b95a7] mt-0.5">
+          Đọc theo yêu cầu từ MongoDB (không đệm toàn bộ HTML trong RAM). Nâng <code>active_tos_version</code> sẽ yêu cầu đồng ý lại trên Discord <code>/ask</code> và Web.
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <div id="temp-stepup-bar" class="flex items-center gap-2"></div>
+        <span id="legal-active-version-badge" class="text-[11px] font-mono font-semibold px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/35">
+          Phiên bản: {{ active_tos_version or 'v1.0' }}
+        </span>
+        <span id="legal-updated-badge" class="text-[11px] font-mono px-2.5 py-1 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
+          Cập nhật: —
+        </span>
+      </div>
+    </div>
+
+    {# Bộ chuyển đổi nhanh 5 trang Pháp lý + Trang nháp /temp (chỉ tải theo yêu cầu, không prefetch) #}
+    <div id="legal-page-tabs" class="flex flex-wrap gap-2" role="tablist" aria-label="Chọn trang pháp lý">
+      <button type="button" class="ox-legal-page-tab" data-legal-page="toslinks" data-active="true">/toslinks · Danh mục</button>
+      <button type="button" class="ox-legal-page-tab" data-legal-page="legal" data-active="false">/legal · Pháp lý</button>
+      <button type="button" class="ox-legal-page-tab" data-legal-page="terms" data-active="false">/terms · Điều khoản</button>
+      <button type="button" class="ox-legal-page-tab" data-legal-page="policies" data-active="false">/policies · Bảo mật</button>
+      <button type="button" class="ox-legal-page-tab" data-legal-page="guidelines" data-active="false">/guidelines · Cộng đồng</button>
+      <button type="button" class="ox-legal-page-tab" data-legal-page="temp" data-active="false">/temp · Nháp</button>
+    </div>
+
+    {# Khung khóa Step-up cho /temp (chỉ hiện khi đang chọn /temp mà chưa xác thực hoặc đã hết 60s) #}
+    <div id="legal-temp-locked-card" class="hidden stepup-lock-card text-center max-w-lg mx-auto space-y-4 my-4">
+      <div class="stepup-shield-icon inline-flex items-center justify-center w-12 h-12 mx-auto" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+        </svg>
+      </div>
+      <h4 class="text-base font-semibold stepup-text-primary">Trang nháp (/temp) đang được khóa</h4>
+      <p class="text-xs stepup-text-muted leading-relaxed">
+        Nội dung nháp được bảo vệ bởi Step-up Auth (tự xóa DOM &amp; khóa sau 60 giây nhàn rỗi). Vui lòng xác thực lại để xem và chỉnh sửa.
+      </p>
+      <button type="button" id="btn-unlock-temp-draft" class="btn-primary stepup-btn-radius text-xs">
+        🔓 Xác thực để mở khóa /temp
+      </button>
+    </div>
+
+    <div id="legal-editor-workspace" class="space-y-4">
+    {# Siêu dữ liệu trang: Tiêu đề, Phụ đề và Phiên bản ToS dùng chung #}
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-3">
+      <div class="lg:col-span-5">
+        <label for="legal-doc-title" class="block text-xs text-[#8b95a7] mb-1">Tiêu đề trang</label>
+        <input
+          id="legal-doc-title"
+          type="text"
+          maxlength="160"
+          class="inp"
+          placeholder="Nhập tiêu đề tài liệu..."
+          {{ '' if user.is_admin else 'disabled' }}
+        />
+      </div>
+      <div class="lg:col-span-4">
+        <label for="legal-doc-subtitle" class="block text-xs text-[#8b95a7] mb-1">Mô tả ngắn (phụ đề)</label>
+        <input
+          id="legal-doc-subtitle"
+          type="text"
+          maxlength="240"
+          class="inp"
+          placeholder="Tóm tắt ngắn phạm vi áp dụng..."
+          {{ '' if user.is_admin else 'disabled' }}
+        />
+      </div>
+      <div class="lg:col-span-3">
+        <label for="legal-tos-version" class="block text-xs text-[#8b95a7] mb-1">Phiên bản ToS hiện hành</label>
+        <input
+          id="legal-tos-version"
+          type="text"
+          value="{{ active_tos_version or 'v1.0' }}"
+          placeholder="v1.0"
+          pattern="^v\d+\.\d+(\.\d+)?$"
+          class="inp font-mono"
+          {{ '' if user.is_admin else 'disabled' }}
+        />
+      </div>
+    </div>
+
+    {# Thanh chuyển đổi chế độ Soạn thảo vs Xem trước #}
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+      <div class="inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-input)] border border-[var(--border-subtle)]" role="group" aria-label="Chế độ soạn thảo">
+        <button type="button" id="btn-rte-mode-edit" class="ox-theme-btn" aria-pressed="true">✏️ Soạn thảo</button>
+        <button type="button" id="btn-rte-mode-preview" class="ox-theme-btn" aria-pressed="false">👁️ Xem trước</button>
+      </div>
+      <div class="flex items-center gap-2 text-[11px] font-mono text-[#8b95a7]">
+        <span id="legal-current-route-badge" class="text-rose-400">/toslinks</span>
+        <span>·</span>
+        <span id="legal-body-chars">0 ký tự HTML</span>
+      </div>
+    </div>
+
+    <div id="legal-rte-container" class="ox-legal-quill">
+      <div id="legal-rte-editor" data-editor-label="Nội dung tài liệu pháp lý"></div>
+    </div>
+
+    <div id="legal-rte-preview-wrap" class="hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] p-5 space-y-3">
+      <div class="border-b border-[var(--border-subtle)] pb-3 space-y-1">
+        <span id="legal-preview-version" class="inline-block text-[10px] font-mono px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/35">
+          {{ active_tos_version or 'v1.0' }}
+        </span>
+        <h4 id="legal-preview-title" class="text-base font-bold">—</h4>
+        <p id="legal-preview-subtitle" class="text-xs text-[var(--text-secondary)]"></p>
+      </div>
+      <div id="legal-preview-body" class="ox-legal-prose text-sm leading-7"></div>
+    </div>
+
+    {% if user.is_admin %}
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+      {# Khối đẩy nội dung từ /temp sang 1 trong 5 trang công khai (chỉ hiện khi đang mở /temp) #}
+      <div id="legal-temp-push-wrap" class="hidden flex flex-wrap items-center gap-2">
+        <select id="legal-temp-push-target" class="text-xs" aria-label="Chọn trang đích để ghi đè">
+          <option value="toslinks">/toslinks · Danh mục</option>
+          <option value="legal">/legal · Pháp lý</option>
+          <option value="terms">/terms · Điều khoản</option>
+          <option value="policies">/policies · Bảo mật</option>
+          <option value="guidelines">/guidelines · Cộng đồng</option>
+        </select>
+        <button type="button" id="btn-push-temp-legal" class="btn-primary text-xs">🚀 Đẩy sang trang</button>
+      </div>
+      <div class="flex flex-wrap items-center justify-end gap-2 ml-auto">
+        <button type="button" id="btn-reload-legal" class="btn-ghost text-xs">↻ Tải lại từ MongoDB</button>
+        <button type="button" id="btn-save-legal" class="btn-primary text-xs">💾 Lưu trang &amp; Phiên bản ToS</button>
+      </div>
+    </div>
+    {% endif %}
+    </div>
+  </div>
+
+  {# Phần 2: Tin nhắn yêu cầu đồng ý ToS trên Discord (Discord Consent Prompt) #}
+  <div class="card p-5 space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+      <div>
+        <h3 class="font-semibold text-sm text-rose-400">2. Tin nhắn yêu cầu đồng ý ToS trên Discord (Discord Consent Prompt)</h3>
+        <p class="text-[11px] text-[#8b95a7] mt-0.5">
+          Tùy chỉnh thông báo <code>ephemeral</code> gửi trên Discord khi người dùng dùng <code>/ask</code> lần đầu hoặc khi nâng phiên bản ToS. Hỗ trợ biến:
+          <code>{version}</code>, <code>{previous_version}</code>, <code>{base_url}</code>.
+        </p>
+      </div>
+      <div class="inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-input)] border border-[var(--border-subtle)]" role="group" aria-label="Chế độ xem trước tin nhắn Discord">
+        <button type="button" id="btn-discord-preview-welcome" class="ox-theme-btn" aria-pressed="true">Lần đầu</button>
+        <button type="button" id="btn-discord-preview-update" class="ox-theme-btn" aria-pressed="false">Cập nhật phiên bản</button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <div class="lg:col-span-7 space-y-3">
+        <div>
+          <label for="legal-discord-welcome-tpl" class="block text-xs text-[#8b95a7] mb-1">
+            Tin nhắn lần đầu (First-Time Consent Message)
+          </label>
+          <textarea
+            id="legal-discord-welcome-tpl"
+            rows="5"
+            maxlength="1500"
+            class="inp font-mono text-xs leading-relaxed"
+            placeholder="Nhập mẫu tin nhắn yêu cầu đồng ý lần đầu..."
+            {{ '' if user.is_admin else 'disabled' }}
+          ></textarea>
+        </div>
+
+        <div>
+          <label for="legal-discord-update-tpl" class="block text-xs text-[#8b95a7] mb-1">
+            Tin nhắn khi nâng phiên bản (Updated-Version Re-Consent Message)
+          </label>
+          <textarea
+            id="legal-discord-update-tpl"
+            rows="5"
+            maxlength="1500"
+            class="inp font-mono text-xs leading-relaxed"
+            placeholder="Nhập mẫu tin nhắn yêu cầu đồng ý lại khi đổi phiên bản ToS..."
+            {{ '' if user.is_admin else 'disabled' }}
+          ></textarea>
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <label for="legal-discord-btn-label" class="block text-xs text-[#8b95a7]">
+              Nhãn nút đồng ý (Accept Button Label)
+            </label>
+            <span class="text-[10px] text-[#5e6778]">Tối đa 60 ký tự</span>
+          </div>
+          <input
+            id="legal-discord-btn-label"
+            type="text"
+            maxlength="60"
+            class="inp text-xs"
+            placeholder="Tôi đồng ý (Accept Terms)"
+            {{ '' if user.is_admin else 'disabled' }}
+          />
+        </div>
+
+        {% if user.is_admin %}
+        <div class="flex items-center justify-end pt-1">
+          <button type="button" id="btn-save-discord-prompt" class="btn-primary text-xs">
+            💾 Lưu mẫu thông báo Discord
+          </button>
+        </div>
+        {% endif %}
+      </div>
+
+      {# Khung xem trước trực tiếp tin nhắn Discord ephemeral #}
+      <div class="lg:col-span-5 ox-diff-before-box rounded-xl p-4 space-y-3">
+        <div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
+          <span class="text-xs font-semibold ox-text-primary">👁️ Xem trước trên Discord</span>
+          <span id="legal-discord-preview-mode-badge" class="ox-badge-neutral text-[10px] font-mono px-2 py-0.5 rounded-full">
+            Lần đầu
+          </span>
+        </div>
+        <div
+          id="legal-discord-preview-text"
+          class="text-xs ox-text-primary whitespace-pre-wrap break-words leading-relaxed font-sans"
+        >—</div>
+        <div class="pt-1">
+          <span
+            id="legal-discord-preview-btn"
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 text-white shadow-sm select-none"
+          >
+            ✅ Tôi đồng ý (Accept Terms)
+          </span>
+        </div>
+        <p class="text-[10px] ox-text-secondary">
+          Chỉ hiển thị riêng cho người dùng (<code>ephemeral=True</code>) · Đồng bộ nóng không cần khởi động lại bot.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  {# Phần 3: Danh sách chấp thuận ToS (phân trang cursor + tìm kiếm + múi giờ IP + nút Thu hồi) #}
+  <div class="card p-5 space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h3 class="font-semibold text-sm text-rose-400">3. Danh sách chấp thuận ToS (Acceptance Directory)</h3>
+        <p class="text-[11px] text-[#8b95a7] mt-0.5">Toàn bộ người dùng đã bấm đồng ý Điều khoản qua Discord hoặc Web</p>
+      </div>
+      <span
+        id="legal-timezone-badge"
+        class="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1 rounded-full bg-sky-500/10 text-sky-300 border border-sky-500/30"
+      >
+        🕒 Múi giờ IP truy cập: Đang xác định...
+      </span>
+    </div>
+
+    <div class="flex flex-wrap items-center justify-between gap-2.5">
+      <div class="flex items-center gap-2 flex-1 min-w-[220px] max-w-md">
+        <input
+          id="tos-accept-search"
+          type="text"
+          placeholder="Tìm theo Discord User ID, Username hoặc phiên bản..."
+          class="inp text-xs"
+        />
+        <button type="button" id="btn-search-tos-accept" class="btn-ghost text-xs shrink-0">🔍 Tìm</button>
+      </div>
+      <div class="flex items-center gap-2">
+        <span id="tos-accept-count" class="text-xs text-[#8b95a7] font-mono">0 lượt chấp thuận</span>
+        <button type="button" id="btn-refresh-tos-accept" class="btn-ghost text-xs">↻ Làm mới</button>
+      </div>
+    </div>
+
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs border-collapse">
+        <thead>
+          <tr class="border-b border-[#1e232e] text-[#8b95a7]">
+            <th class="py-2.5 pr-3">Discord User ID</th>
+            <th class="py-2.5 pr-3">Tên hiển thị / Username</th>
+            <th class="py-2.5 pr-3">Phiên bản đã đồng ý</th>
+            <th class="py-2.5 pr-3">Nguồn</th>
+            <th class="py-2.5 pr-3 text-right">Thời gian đồng ý (HH:mm:ss DD/MM/YYYY)</th>
+            <th class="py-2.5 text-right whitespace-nowrap">Thao tác</th>
+          </tr>
+        </thead>
+        <tbody id="tos-accept-tbody" class="divide-y divide-[#1e232e]/80">
+          <tr>
+            <td colspan="6" class="py-6 text-center text-[#8b95a7]">Đang tải danh sách chấp thuận...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="flex items-center justify-between pt-2 border-t border-[#1e232e] text-xs">
+      <span id="tos-accept-page-info" class="text-[#8b95a7] font-mono">Trang 1</span>
+      <div class="flex items-center gap-2">
+        <button type="button" id="btn-tos-prev" class="btn-ghost text-xs disabled:opacity-40" disabled>← Trang trước</button>
+        <button type="button" id="btn-tos-next" class="btn-ghost text-xs disabled:opacity-40" disabled>Trang sau →</button>
+      </div>
+    </div>
+    </div>
+  </div>
+</section>
