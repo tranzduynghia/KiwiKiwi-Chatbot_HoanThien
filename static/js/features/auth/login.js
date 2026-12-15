@@ -11,15 +11,15 @@ const unauthorizedView = document.getElementById("unauthorized-view");
 const loginDescription = document.getElementById("login-description");
 
 if (document.body.dataset.accessDenied === "true") {
-  window.history.replaceState(null, "", "/login#unauthorized");
+  window.history.replaceState(null, "", "/login#forbidden");
 }
 
 function updateLoginView() {
-  const unauthorized = window.location.hash === "#unauthorized";
+  const unauthorized = window.location.hash === "#forbidden";
   normalView?.classList.toggle("hidden", unauthorized);
   unauthorizedView?.classList.toggle("hidden", !unauthorized);
   loginDescription?.classList.toggle("hidden", unauthorized);
-  document.title = unauthorized ? "403 Unauthorized · KiwiKiwi Admin" : "Đăng nhập · KiwiKiwi Admin";
+  document.title = unauthorized ? "403 Forbidden · KiwiKiwi Admin" : "Đăng nhập · KiwiKiwi Admin";
   if (!unauthorized && document.body.dataset.authenticated === "true") {
     window.location.replace("/dashboard");
   }
@@ -28,29 +28,17 @@ function updateLoginView() {
 updateLoginView();
 window.addEventListener("hashchange", updateLoginView);
 
-document.getElementById("unauthorized-login-form")?.addEventListener("submit", async (event) => {
+// Liên kết Đăng nhập điều hướng trực tiếp qua /logout, không chuyển cảnh hoặc
+// xóa storage: kiwi_theme phải được giữ nguyên khi thu hồi phiên xác thực.
+const logoutLink = document.getElementById("unauthorized-login-btn");
+logoutLink?.addEventListener("click", (event) => {
+  // Giữ thao tác mở tab mới và liên kết HTML hoạt động cả khi không có JavaScript.
+  if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  const button = document.getElementById("unauthorized-login-btn");
-  const error = document.getElementById("unauthorized-error");
-  button.disabled = true;
-  error.classList.add("hidden");
-  try {
-    // POST cùng origin: giữ nguyên kiểm tra CSRF và không cần quyền đăng nhập.
-    const response = await fetch("/auth/logout", {
-      method: "POST", credentials: "same-origin", redirect: "follow",
-    });
-    if (!response.ok || new URL(response.url).origin !== window.location.origin
-        || new URL(response.url).pathname !== "/login") {
-      throw new Error("Không thể hủy phiên đăng nhập. Vui lòng thử lại.");
-    }
-    // Token xác thực chỉ nằm trong cookie HttpOnly; dọn dữ liệu trình duyệt còn lại.
-    try { window.sessionStorage.clear(); window.localStorage.clear(); } catch { /* Storage có thể bị chặn. */ }
-    window.location.replace("/login");
-  } catch (err) {
-    error.textContent = err.message || "Không thể hủy phiên đăng nhập. Vui lòng thử lại.";
-    error.classList.remove("hidden");
-    button.disabled = false;
-  }
+  logoutLink.textContent = "Đang đăng xuất...";
+  logoutLink.setAttribute("aria-busy", "true");
+  // Điều hướng GET; không submit POST tới API rồi hiển thị JSON lỗi CSRF.
+  window.location.assign("/logout?redirect=/login");
 });
 
 const loginForm = document.getElementById("login-form");

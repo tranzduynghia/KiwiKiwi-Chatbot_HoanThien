@@ -131,7 +131,7 @@ def create_pages_router(
     async def login_page(request: Request, error: Optional[str] = None):
         user = await auth_deps.get_current_user(request)
         # Fragment không được gửi lên server: để client quyết định chuyển Dashboard,
-        # nhờ đó /login#unauthorized luôn hiển thị được kể cả phiên Operator còn hợp lệ.
+        # nhờ đó /login#forbidden luôn hiển thị được kể cả phiên Operator còn hợp lệ.
         bot_avatar_url, bot_display_name = await _resolve_bot_branding(
             get_bot() if callable(get_bot) else None,
             usage_stats,

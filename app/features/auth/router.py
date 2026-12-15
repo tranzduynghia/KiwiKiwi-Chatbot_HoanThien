@@ -483,9 +483,10 @@ def create_auth_router(
         auth_deps.clear_step_up_cookie(response, request)
         return response
 
-    @router.post("/auth/logout")
-    async def auth_logout(request: Request):
-        response = RedirectResponse(url="/login", status_code=303)
+    def _logout_response(request: Request, redirect: str = "/login") -> RedirectResponse:
+        # Chỉ nhận đường dẫn nội bộ đơn giản; chặn URL tuyệt đối, //, \, %, và ký tự điều khiển.
+        safe_redirect = redirect if re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*", redirect) else "/login"
+        response = RedirectResponse(url=safe_redirect, status_code=303)
         auth_deps.revoke_step_up(request)
         auth_deps.revoke_session(request)
         auth_deps.clear_session_cookie(response, request)
@@ -496,6 +497,18 @@ def create_auth_router(
         )
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    @router.post("/auth/logout")
+    async def auth_logout(request: Request):
+        return _logout_response(request)
+
+    @router.get("/logout")
+    async def logout(request: Request, redirect: str = "/login"):
+        # Không cho website khác chủ động đăng xuất người dùng qua điều hướng GET.
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            raise HTTPException(status_code=403, detail="Không cho phép đăng xuất từ website khác.")
+        # Chỉ xóa cookie xác thực, không xóa dữ liệu giao diện hoặc kiwi_theme.
+        return _logout_response(request, redirect)
 
     # ------------------------------------------------------------------
     # Step-up Authentication (server-side grant, sliding idle window)

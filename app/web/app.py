@@ -257,6 +257,14 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
                         return JSONResponse({"detail": detail}, status_code=403)
                     return PlainTextResponse(detail, status_code=403)
 
+        # Logout phải kiểm tra host proxy bằng peer gốc, không phải IP người dùng
+        # được chép vào scope bên dưới. Không miễn CSRF cho POST /auth/logout.
+        logout_csrf_valid = (
+            _is_csrf_valid(request)
+            if request.method == "POST" and request.url.path == "/auth/logout"
+            else None
+        )
+
         # 1b) Áp dụng động `proxy_headers` (chỉ tin CF-Connecting-IP từ loopback hoặc khớp tunnel secret header)
         proxy_headers_enabled = (
             bool(current_config.get("proxy_headers", False))
@@ -283,7 +291,8 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
 
         # 1c) Kiểm tra CSRF tập trung cho toàn bộ phương thức thay đổi trạng thái (kể cả /auth/logout)
         if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-            if not _is_csrf_valid(request):
+            csrf_valid = logout_csrf_valid if logout_csrf_valid is not None else _is_csrf_valid(request)
+            if not csrf_valid:
                 if request.url.path.startswith("/api/") or request.url.path.startswith("/auth/"):
                     return JSONResponse({"ok": False, "code": "FORBIDDEN"}, status_code=403)
                 return PlainTextResponse("Origin không hợp lệ (bảo vệ CSRF).", status_code=403)
@@ -316,7 +325,11 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
         # 3) Gắn các tiêu đề bảo mật HTTP chuẩn
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        # Form POST đăng xuất từ HTML cần giữ nguồn cùng origin để vượt CSRF.
+        # no-referrer có thể khiến trình duyệt gửi Origin: null khi submit form.
+        # same-origin vẫn không tiết lộ Referer cho website bên ngoài.
+        is_html = response.headers.get("content-type", "").split(";", 1)[0].strip().lower() == "text/html"
+        response.headers.setdefault("Referrer-Policy", "same-origin" if is_html else "no-referrer")
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         response.headers.setdefault("Content-Security-Policy", DASHBOARD_CSP)
         if container.auth_deps.is_secure_request(request):
