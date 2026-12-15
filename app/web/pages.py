@@ -123,24 +123,28 @@ def create_pages_router(
         if request.method == "HEAD":
             return JSONResponse({"status": "ok"})
         user = await auth_deps.get_current_user(request)
+        if getattr(request.state, "access_denied", False):
+            return auth_deps.access_denied_response(request)
         return RedirectResponse(url="/dashboard" if user else "/login", status_code=302)
 
     @router.get("/login", response_class=HTMLResponse)
     async def login_page(request: Request, error: Optional[str] = None):
         user = await auth_deps.get_current_user(request)
-        if user:
-            return RedirectResponse(url="/dashboard", status_code=302)
+        # Fragment không được gửi lên server: để client quyết định chuyển Dashboard,
+        # nhờ đó /login#unauthorized luôn hiển thị được kể cả phiên Operator còn hợp lệ.
         bot_avatar_url, bot_display_name = await _resolve_bot_branding(
             get_bot() if callable(get_bot) else None,
             usage_stats,
         )
         active_tos_version = legal_service.active_tos_version if legal_service is not None else "v1.0"
-        return _render_template(
+        response = _render_template(
             templates,
             request,
             "login.html",
             {
                 "error": _sanitize_login_error(error),
+                "authenticated": bool(user),
+                "access_denied": bool(getattr(request.state, "access_denied", False)),
                 "discord_oauth_enabled": oauth_service.is_enabled(request),
                 "db_connected": sync_coordinator.connected,
                 "bot_avatar_url": bot_avatar_url,
@@ -152,11 +156,14 @@ def create_pages_router(
                 "build_sha": BUILD_SHA,
             },
         )
+        return apply_no_store_noindex_headers(response)
 
     @router.get("/dashboard", response_class=HTMLResponse)
     async def dashboard_page(request: Request):
         user = await auth_deps.get_current_user(request)
         if not user:
+            if getattr(request.state, "access_denied", False):
+                return auth_deps.access_denied_response(request)
             return RedirectResponse(url="/login", status_code=302)
         bot_avatar_url, bot_display_name = await _resolve_bot_branding(
             get_bot() if callable(get_bot) else None,
@@ -262,6 +269,8 @@ def create_pages_router(
             )
         user = await auth_deps.get_current_user(request)
         if not user:
+            if getattr(request.state, "access_denied", False):
+                return apply_no_store_noindex_headers(auth_deps.access_denied_response(request))
             return apply_no_store_noindex_headers(RedirectResponse(url="/login", status_code=302))
         bot_avatar_url, bot_display_name = await _resolve_bot_branding(
             get_bot() if callable(get_bot) else None,
@@ -312,25 +321,9 @@ def create_pages_router(
     async def user_portal_page(request: Request):
         user = await auth_deps.get_current_user(request)
         if not user:
+            if getattr(request.state, "access_denied", False):
+                return auth_deps.access_denied_response(request)
             return RedirectResponse(url="/login", status_code=302)
-        discord_id = str(user.get("discord_id") or "").strip()
-        if blacklist_repo is not None and discord_id:
-            ban_reason = blacklist_repo.get_reason_fast(discord_id)
-            if ban_reason is not None:
-                from html import escape as _html_escape
-
-                safe_reason = _html_escape(ban_reason)
-                return HTMLResponse(
-                    content=(
-                        "<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'>"
-                        "<title>Tài khoản bị hạn chế</title></head>"
-                        "<body style='font-family:system-ui,sans-serif;padding:2rem;max-width:600px;margin:auto;'>"
-                        "<h1>🚫 Tài khoản của bạn đã bị hạn chế sử dụng KiwiKiwi Bot.</h1>"
-                        f"<p><strong>Lý do:</strong> {safe_reason}</p>"
-                        "</body></html>"
-                    ),
-                    status_code=403,
-                )
         return RedirectResponse(url="/", status_code=302)
 
     return router

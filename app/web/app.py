@@ -27,7 +27,7 @@ from app.core.security import (
     is_trusted_proxy_ip,
 )
 from app.features.audit.router import create_audit_router
-from app.features.auth.dependencies import STEP_UP_DETAIL, StepUpRequiredError
+from app.features.auth.dependencies import AccessDeniedError, STEP_UP_DETAIL, StepUpRequiredError
 from app.features.auth.router import create_auth_router
 from app.features.config.router import create_config_router
 from app.features.legal.router import create_legal_router
@@ -183,6 +183,12 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
             429: "RATE_LIMITED",
         }
         return mapping.get(int(status_code), "SERVER_ERROR" if int(status_code) >= 500 else "REQUEST_ERROR")
+
+    @app.exception_handler(AccessDeniedError)
+    async def access_denied_exception_handler(request: Request, _exc: AccessDeniedError):
+        return container.auth_deps.access_denied_response(
+            request, api=request.url.path.startswith(("/api/", "/auth/")),
+        )
 
     @app.exception_handler(StepUpRequiredError)
     async def step_up_required_exception_handler(request: Request, _exc: StepUpRequiredError):

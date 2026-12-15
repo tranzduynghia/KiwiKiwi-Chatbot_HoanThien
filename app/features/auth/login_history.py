@@ -7,6 +7,9 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
+from fastapi import Request
+
+from app.core.security import has_valid_tunnel_secret_header, is_loopback_ip, is_trusted_proxy_ip
 from app.core.timezone import format_exact_timestamp, parse_user_agent_summary, parse_utc_datetime
 
 log = logging.getLogger("gemini-bot.auth.history")
@@ -14,6 +17,20 @@ log = logging.getLogger("gemini-bot.auth.history")
 LOGIN_HISTORY_TTL_SECONDS = 90 * 24 * 3600  # 90 ngày tự động dọn bản ghi cũ trên MongoDB
 MAX_MEMORY_HISTORY_ITEMS = 500
 _SAFE_USERNAME_RE = re.compile(r"[^\w.@: -]", re.UNICODE)
+
+
+def extract_client_ip(request: Request) -> str:
+    """Chỉ tin IP Cloudflare từ loopback hoặc proxy đã xác thực bằng tunnel secret."""
+    peer_host = request.client.host if request.client else "unknown"
+    if is_trusted_proxy_ip(peer_host):
+        if is_loopback_ip(peer_host) or has_valid_tunnel_secret_header(request.headers):
+            cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+            if cf_ip:
+                return cf_ip[:64]
+        xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        if xff:
+            return xff[:64]
+    return str(peer_host)[:64]
 
 
 def _sanitize_username(raw: Optional[str]) -> str:
@@ -56,6 +73,7 @@ class AdminLoginHistoryRepository:
         client_timezone: str = "",
         user_agent: str = "",
         created_at: Optional[datetime] = None,
+        request_path: Optional[str] = None,
     ) -> dict[str, Any]:
         """Ghi nhận 1 lượt đăng nhập (tuyệt đối KHÔNG lưu mật khẩu, hash hay session token)."""
         now_utc = created_at or datetime.now(timezone.utc)
@@ -77,6 +95,8 @@ class AdminLoginHistoryRepository:
             "device_summary": parse_user_agent_summary(user_agent, max_len=80),
             "created_at": now_utc,
         }
+        if request_path is not None:
+            doc["request_path"] = str(request_path).split("?", 1)[0].split("#", 1)[0][:512]
 
         self._memory_logs.insert(0, dict(doc))
         if len(self._memory_logs) > MAX_MEMORY_HISTORY_ITEMS:
@@ -125,6 +145,7 @@ class AdminLoginHistoryRepository:
                 "client_timezone": 1,
                 "device_summary": 1,
                 "created_at": 1,
+                "request_path": 1,
             }
             try:
                 total = await self.collection.count_documents(flt)
@@ -161,6 +182,7 @@ class AdminLoginHistoryRepository:
                     "username": str(doc.get("username") or "unknown"),
                     "status": str(doc.get("status") or "failed"),
                     "failure_reason": doc.get("failure_reason"),
+                    "request_path": str(doc.get("request_path") or ""),
                     "auth_method": str(doc.get("auth_method") or "password"),
                     "ip_address": str(doc.get("ip_address") or "unknown"),
                     "country_code": str(doc.get("country_code") or ""),

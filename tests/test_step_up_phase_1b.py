@@ -136,10 +136,11 @@ async def test_lock_revokes_only_current_sid_and_a_late_renewal_cannot_restore_i
         second_grant = second.cookies[STEP_UP_COOKIE_NAME]
         assert (await second.post("/auth/logout")).status_code == 303
         async with phase_1b.client(signed_session=second_session) as existing_login:
-            assert (await existing_login.get("/api/me")).status_code == 200
+            assert (await existing_login.get("/api/me")).status_code == 401
             existing_login.cookies.set(STEP_UP_COOKIE_NAME, second_grant)
             rejected = await existing_login.post(PING)
-            assert rejected.status_code == 403 and rejected.json() == LOCKED
+            assert rejected.status_code == 401 and rejected.json() == {"ok": False, "code": "UNAUTHORIZED"}
+        assert (await first.get("/api/me")).status_code == 200
 
 
 @pytest.mark.asyncio
@@ -248,18 +249,19 @@ async def test_blacklist_rechecked_after_permission_io(phase_1b, monkeypatch, fa
     monkeypatch.setattr(container.permission_service, "can_access_dashboard", check_then_deny)
     async with phase_1b.client(None if entrypoint == "login" else "sid-discord", discord=True) as client:
         if entrypoint == "identity":
-            assert (await client.get("/api/me")).status_code == 401
+            result = await client.get("/api/me")
+            assert result.status_code == 403
+            assert result.headers["x-auth-redirect"] == "/login#unauthorized"
             return
         start = await client.get("/auth/discord" if entrypoint == "login" else "/api/auth/step-up/discord?tab=temp-page")
         assert start.status_code == 302
         state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
         result = await client.get("/auth/discord/callback", params={"code": "fixture", "state": state})
-        assert result.status_code == 302
+        assert result.status_code == 303
+        assert result.headers["location"] == "/login#unauthorized"
         if entrypoint == "login":
-            assert result.headers["location"].startswith("/login?")
             assert SESSION_COOKIE_NAME not in result.cookies
         else:
-            assert result.headers["location"] == "/temp?step_up_error=session_mismatch"
             assert STEP_UP_COOKIE_NAME not in result.cookies
 
 

@@ -257,7 +257,8 @@ async def test_discord_id_blacklist_blocks_bot_and_me_with_reason_and_forbids_ad
         with TestClient(web_app) as banned_client:
             banned_client.cookies.set(SESSION_COOKIE_NAME, banned_cookie)
             me_api = banned_client.get("/api/me")
-            assert me_api.status_code == 401
+            assert me_api.status_code == 403
+            assert me_api.headers["x-auth-redirect"] == "/login#unauthorized"
 
             me_page = banned_client.get("/me", follow_redirects=False)
             assert me_page.status_code in (302, 303)

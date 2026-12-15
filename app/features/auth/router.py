@@ -13,9 +13,6 @@ from starlette.background import BackgroundTask
 
 from app.core.security import (
     SlidingWindowRateLimiter,
-    has_valid_tunnel_secret_header,
-    is_loopback_ip,
-    is_trusted_proxy_ip,
 )
 from app.core.sync import WriteBehindSyncCoordinator
 from app.core.timezone import extract_cf_country, format_timezone_badge, resolve_request_timezone
@@ -26,7 +23,7 @@ from app.features.auth.dependencies import (
     STEP_UP_COOKIE_NAME,
     StepUpRequiredError,
 )
-from app.features.auth.login_history import AdminLoginHistoryRepository
+from app.features.auth.login_history import AdminLoginHistoryRepository, extract_client_ip as _extract_client_ip
 from app.features.auth.oauth import DiscordOAuthError, DiscordOAuthService
 from app.features.auth.repository import CredentialStorageUnavailable, PasswordChangeConflict
 from app.features.auth.schemas import (
@@ -71,20 +68,6 @@ def _matches_oauth_value(left: Any, right: Any) -> bool:
     )
 
 
-def _extract_client_ip(request: Request) -> str:
-    """Trích xuất IP client an toàn (chỉ tin `CF-Connecting-IP` từ loopback hoặc khớp tunnel secret header)."""
-    peer_host = request.client.host if request.client else "unknown"
-    if is_trusted_proxy_ip(peer_host):
-        if is_loopback_ip(peer_host) or has_valid_tunnel_secret_header(request.headers):
-            cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
-            if cf_ip:
-                return cf_ip[:64]
-        xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-        if xff:
-            return xff[:64]
-    return str(peer_host)[:64]
-
-
 def _login_error_redirect(
     message: str,
     *,
@@ -123,6 +106,17 @@ def create_auth_router(
 
     def _blacklist_denial(uid: str) -> str | None:
         return blacklist_repo.access_denial_fast(uid) if blacklist_repo is not None else None
+
+    async def _access_denied_redirect(request: Request, user: dict[str, Any], reason: str):
+        await auth_deps.record_access_denial(request, user, reason)
+        response = auth_deps.access_denied_response(request)
+        auth_deps.revoke_step_up(request)
+        auth_deps.clear_step_up_cookie(response, request)
+        response.delete_cookie(
+            OAUTH_STATE_COOKIE_NAME, path="/", httponly=True, samesite="lax",
+            secure=auth_deps.is_secure_request(request),
+        )
+        return response
 
     def _begin_step_up(method: str):
         async def _dep(request: Request) -> str | None:
@@ -300,6 +294,8 @@ def create_auth_router(
                 return _step_up_error_redirect(target_tab, "invalid_state", request=request)
 
             current_user = await auth_deps.get_current_user(request)
+            if getattr(request.state, "access_denied", False):
+                return await _access_denied_redirect(request, {}, "not_authorized")
             current_uid = str(getattr(request.state, "auth_user_id", "") or "")
             current_sid = str(getattr(request.state, "auth_session_id", "") or "")
             expected_discord_id = str(saved_payload.get("uid") or "").strip()
@@ -330,14 +326,14 @@ def create_auth_router(
             returned_uid = str(discord_user.get("id", "")).strip()
             if not returned_uid.isdigit() or not _matches_oauth_value(returned_uid, expected_discord_id):
                 return _step_up_error_redirect(target_tab, "discord_mismatch", request=request)
-            if _blacklist_denial(returned_uid) is not None:
-                return _step_up_error_redirect(target_tab, "session_mismatch", request=request)
+            denial = _blacklist_denial(returned_uid)
+            if denial is not None:
+                return await _access_denied_redirect(request, current_user, denial)
 
             allowed, _is_admin = await permission_service.can_access_dashboard(returned_uid)
-            if _blacklist_denial(returned_uid) is not None:
-                return _step_up_error_redirect(target_tab, "session_mismatch", request=request)
-            if not allowed:
-                return _step_up_error_redirect(target_tab, "not_authorized", request=request)
+            denial = _blacklist_denial(returned_uid)
+            if denial is not None or not allowed:
+                return await _access_denied_redirect(request, current_user, denial or "not_authorized")
 
             if target_tab == "temp-page":
                 ok_url = "/temp?step_up=ok"
@@ -446,28 +442,10 @@ def create_auth_router(
         if denial is None:
             allowed, is_admin = await permission_service.can_access_dashboard(uid)
             denial = _blacklist_denial(uid)
-        if denial is not None:
-            await _record_login_event(
-                request, username=f"{uname_label} ({uid})", status="failed",
-                auth_method="discord_oauth", failure_reason=denial,
-            )
-            return _login_error_redirect(
-                "Tài khoản Discord này không được phép truy cập Dashboard." if denial == "blacklisted"
-                else "Tạm thời không xác nhận được quyền truy cập Dashboard.",
-                clear_oauth_state=True, secure=is_secure,
-            )
-        if not allowed:
-            await _record_login_event(
-                request,
-                username=f"{uname_label} ({uid})",
-                status="failed",
-                auth_method="discord_oauth",
-                failure_reason="not_authorized",
-            )
-            return _login_error_redirect(
-                f"Discord ID {uid} không nằm trong danh sách được phép truy cập Dashboard.",
-                clear_oauth_state=True,
-                secure=is_secure,
+        if denial is not None or not allowed:
+            return await _access_denied_redirect(
+                request, {"auth_type": "discord", "discord_id": uid, "username": uname_label},
+                denial or "not_authorized",
             )
 
         raw_avatar = str(discord_user.get("avatar") or "").strip()
@@ -509,8 +487,14 @@ def create_auth_router(
     async def auth_logout(request: Request):
         response = RedirectResponse(url="/login", status_code=303)
         auth_deps.revoke_step_up(request)
+        auth_deps.revoke_session(request)
         auth_deps.clear_session_cookie(response, request)
         auth_deps.clear_step_up_cookie(response, request)
+        response.delete_cookie(
+            OAUTH_STATE_COOKIE_NAME, path="/", httponly=True, samesite="lax",
+            secure=auth_deps.is_secure_request(request),
+        )
+        response.headers["Cache-Control"] = "no-store"
         return response
 
     # ------------------------------------------------------------------
@@ -672,14 +656,7 @@ def create_auth_router(
     # ------------------------------------------------------------------
     @router.get("/api/me")
     async def api_me(user: dict[str, Any] = Depends(auth_deps.require_user)):
-        discord_id = str(user.get("discord_id") or "").strip()
-        if blacklist_repo is not None and discord_id:
-            ban_reason = blacklist_repo.get_reason_fast(discord_id)
-            if ban_reason is not None:
-                raise HTTPException(
-                    status_code=403,
-                    detail=f"Tài khoản của bạn đã bị hạn chế sử dụng KiwiKiwi Bot. Lý do: {ban_reason}",
-                )
+        # Blacklist đã được kiểm tra tập trung (kèm ghi lịch sử) trong require_user.
         return {"user": auth_deps.public_user_payload(user)}
 
     @router.get("/api/auth/login-history")
