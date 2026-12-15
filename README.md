@@ -2,7 +2,7 @@
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](./LICENSE)
 [![Custom Exception](https://img.shields.io/badge/License-Custom%20Exception-orange.svg)](./LICENSE-EXCEPTION.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](./CONTRIBUTING.md)
-[![CI](https://github.com/tranzduynghia/KiwiKiwi-Chatbot_HoanThien/actions/workflows/ci.yml/badge.svg)](https://github.com/tranzduynghia/KiwiKiwi-Chatbot_HoanThien/actions/workflows/ci.yml)
+[![CI](https://shields.io)](https://github.com/tranzduynghia/KiwiKiwi-Chatbot_HoanThien/actions/workflows/ci.yml)
 
 Phiên bản Rust hoá sắp ra mắt, bạn có thể tham khảo ở: https://github.com/tranzduynghia/KiwiKiwi_Canary
 
