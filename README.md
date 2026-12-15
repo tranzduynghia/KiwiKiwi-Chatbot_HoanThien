@@ -9,19 +9,17 @@ Bot Discord AI sử dụng Gemini API kết hợp **Web Dashboard quản trị t
 
 ## Tính năng nổi bật
 
-- **Cấu hình động trên MongoDB Atlas**: Cấu hình `/ask`, phiên chat, System Instruction, OCR Instruction, Bot Presence, Cloudflare Tunnel, model Gemini và phân quyền được giữ trong cấu hình ứng dụng và đồng bộ với MongoDB Atlas. Dashboard stage thay đổi trong RAM rồi đồng bộ nền; thay đổi từ Atlas được phát hiện bởi `AtlasConfigWatcher`. Thời điểm áp dụng phụ thuộc vào trạng thái kết nối và việc áp dụng thành công của từng tích hợp; không bảo đảm mọi thay đổi có hiệu lực ngay lập tức.
-- **Xác thực kép (Dual Auth) & quản lý phiên**:
+- **Cấu hình động trên MongoDB Atlas (Zero-Restart)**: Toàn bộ tham số của `/ask`, phiên chat, System Instruction, OCR Instruction, Bot Presence, Cloudflare Tunnel, danh sách/tên/tag/ẩn/chuỗi Auto của model Gemini và phân quyền đều lưu trong MongoDB Atlas. Lưu trên Web Dashboard hoặc đồng bộ qua `AtlasConfigWatcher` (5 giây) là có hiệu lực ngay lập tức.
+- **Xác thực kép (Dual Auth) & Thu hồi phiên tức thì**:
   1. Đăng nhập truyền thống bằng **Username & Mật khẩu** (băm bất đồng bộ bằng `scrypt` + random salt, giới hạn đồng thời tránh nghẽn event loop / tràn RAM, hỗ trợ `session_version` thu hồi cookie ngay khi đổi mật khẩu hoặc xóa tài khoản).
-  2. **Login with Discord (OAuth2)**: kiểm tra OAuth `state` qua cookie đã ký và chỉ cho phép truy cập nếu Discord User ID có quyền Dashboard hiện hành, không bị blacklist.
-  3. **Step-up Auth**: một grant ngắn hạn gắn với tài khoản và SID, có thể yêu cầu lại cho các mục quản trị được khóa. Lệnh khóa thu hồi grant Step-up của SID; đây không phải cơ chế thu hồi cookie phiên đăng nhập chính.
+  2. **Login with Discord (OAuth2)**: kiểm tra CSRF `state` qua cookie đã ký HMAC-SHA256, chống Host Header Poisoning, và chỉ cho phép truy cập nếu Discord User ID nằm trong danh sách có quyền Admin hoặc Dashboard trên MongoDB (`discord_permissions`).
 - **Cloudflare Tunnel (`cloudflared`) tích hợp sẵn**:
   - Hỗ trợ cả **Named Tunnel** (truyền token qua biến môi trường cô lập `TUNNEL_TOKEN`, không lộ trên CLI `argv`) và **Quick Tunnel** (`trycloudflare.com`).
   - Tùy chọn `tunnel_only_inbound`: khóa truy cập trực tiếp bằng kiểm tra biên tin cậy reverse proxy (`TRUSTED_PROXY_IPS`) kết hợp đồng thời cả hai header Cloudflare (`Cf-Ray` và `CF-Connecting-IP`) cùng tùy chọn header bí mật nội bộ (luôn giữ mở `/health`).
 - **Memory Watchdog (Container 488MB RAM)**: Duy trì vùng đệm dự phòng 20MB và tự động thực thi quy trình 4 bước *Sync-Before-Purge* khi RAM chạm ngưỡng 464MB.
-- **Bảo mật**:
-  - Các API được bảo vệ theo từng route bằng kiểm tra phiên, vai trò và/hoặc Step-up; các thao tác thay đổi trạng thái đi qua kiểm tra CSRF tập trung. Login có giới hạn thử sai; body HTTP bị giới hạn ở 256 KB. Tài liệu OpenAPI bị tắt; nội dung Legal CMS được làm sạch bằng `nh3`; middleware thêm các HTTP security headers. Các route công khai như đăng nhập, OAuth, health và trang Legal không yêu cầu cùng dependency với các API quản trị.
-  - `cf_tunnel_token` được mã hóa AEAD (`AES-256-GCM`, tiền tố `enc:v1:`) trước khi ghi xuống MongoDB Atlas. Cần cấu hình `CONFIG_ENCRYPTION_KEY` hoặc `SESSION_SECRET`; nếu không có khóa, thao tác ghi token bị từ chối. Giữ ổn định khóa mã hóa để đọc dữ liệu đã mã hóa. API có các bộ lọc bí mật và DTO theo quyền, nhưng không nên coi mọi API, HTML hoặc audit event là một cam kết tổng quát rằng mọi dữ liệu nhạy cảm đều bị loại khỏi mọi bề mặt.
-  - Step-up là thời hạn nhàn rỗi ngắn, dùng chung trong cùng phiên; các GET polling không gia hạn grant. Các route ghi chịu kiểm tra CSRF, gồm đăng xuất.
+- **Bảo mật & Zero-Secret / Zero-Hash Policy**:
+  - Mọi API `/api/*` và `/auth/*` đều được bảo vệ bởi RBAC (`require_user` / `require_admin` / Step-up Auth), kiểm tra CSRF tập trung (`Sec-Fetch-Site`, `Origin`, `Referer`, chặn `Origin: null`, phủ cả `/auth/logout`), giới hạn tốc độ đăng nhập (5 lần/phút -> `429`), giới hạn kích thước payload stream (`256 KB`), tắt `/docs`, `/redoc`, `/openapi.json`, làm sạch HTML Legal CMS chuẩn HTML5 bằng `nh3`, và gắn đầy đủ HTTP Security Headers (`CSP` với `script-src 'self'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `HSTS`).
+  - `cf_tunnel_token` được mã hóa AEAD (`AES-256-GCM`, tiền tố `enc:v1:`) trước khi ghi xuống MongoDB Atlas. Không bao giờ trả về bí mật (`cf_tunnel_token`, `GEMINI_API_KEY`, `DISCORD_TOKEN`, `MONGODB_URI`), tiền tố token hay chuỗi băm (`password_hash`, `token_hash`, `salt`) qua API/HTML/Audit Log — chỉ trả cờ boolean (VD: `has_cf_tunnel_token: true`) và hiển thị giữ chỗ tĩnh `••••••••••••`.
 - **Giám sát trạng thái trực tiếp & Audit Log**: Online/Offline, Ping Discord, Uptime, RAM container/RSS, CPU, số server, tình trạng Gemini API + chuỗi Auto + cooldown, MongoDB Atlas ping/storage/sessions, tra cứu phiên chat và nhật ký chỉnh sửa `audit_logs`.
 
 ## 1. Biến môi trường cần bổ sung (`.env`)
@@ -36,7 +34,7 @@ Sao chép `_.env.example` thành `.env` (hoặc cấu hình trong Environment Va
 | `MONGODB_DB` | Không | Tên database (mặc định `gemini_bot`) |
 | `PORT` | Không | Cổng chạy Web Dashboard & `/health` (mặc định `10000`) |
 | `SESSION_SECRET` | Nên đặt | Chuỗi bí mật >= 32 ký tự để ký HMAC-SHA256 cookie phiên. Tạo bằng: `python -c "import secrets; print(secrets.token_hex(32))"` |
-| `CONFIG_ENCRYPTION_KEY` | Khuyến nghị | Khóa bí mật mã hóa AEAD (`AES-256-GCM`) cho `cf_tunnel_token` trong MongoDB. Nếu không đặt, ứng dụng dùng `SESSION_SECRET`; phải có ít nhất một trong hai khóa để ghi token. Không đổi khóa khi chưa có kế hoạch chuyển đổi dữ liệu đã mã hóa. |
+| `CONFIG_ENCRYPTION_KEY` | Nên đặt | Khóa bí mật mã hóa AEAD (`AES-256-GCM`) cho `cf_tunnel_token` trong MongoDB (nếu bỏ trống sẽ fallback dùng `SESSION_SECRET`) |
 | `PASSWORD_PEPPER` | Nên đặt | Khóa bí mật tiền băm mật khẩu bằng HMAC-SHA256 trước khi đưa vào `scrypt` (tự động nâng cấp mượt hash cũ khi đăng nhập, không lưu vào MongoDB). Tạo bằng: `python -c "import secrets; print(secrets.token_hex(32))"` |
 | `SESSION_MAX_AGE_SECONDS` | Không | Thời hạn cookie phiên tính bằng giây (mặc định `86400` = 24 giờ, kẹp trong `300..604800`) |
 | `DASHBOARD_PUBLIC_URL` | Khi dùng OAuth2 | URL công khai của Dashboard (VD: `https://bot.northflank.app`, không có `/` ở cuối) |
@@ -53,9 +51,9 @@ Sao chép `_.env.example` thành `.env` (hoặc cấu hình trong Environment Va
 | `WARP_ENABLED` / `WARP_OUTBOUND_ENABLED` | Không | Bật/tắt Cloudflare WARP User-Space Proxy (`127.0.0.1:40000`) khi khởi động container và mặc định trên Dashboard (mặc định `true`, tự động fallback Direct nếu không kết nối được; MongoDB Atlas luôn giữ TLS trực tiếp) |
 | `WARP_PROXY_PORT` | Không | Cổng cục bộ của WARP user-space proxy (mặc định `40000`) |
 | `WARP_LICENSE_KEY` / `WARP_CONNECTOR_TOKEN` | Tuỳ chọn | License key WARP+ hoặc Zero Trust WARP Connector token (chỉ đọc lúc container khởi động, không bao giờ lưu DB hay lộ qua API) |
-| `INITIAL_ADMIN_USERNAME` | Khởi tạo/cứu hộ | Tên tài khoản bootstrap; chỉ cấu hình trong môi trường tin cậy và gỡ sau khi đã xác nhận tài khoản khởi tạo được lưu bền vững. Không dùng thay cho quy trình xác nhận trạng thái Atlas. |
-| `INITIAL_ADMIN_PASSWORD` | Khởi tạo/cứu hộ | Mật khẩu bootstrap (tối thiểu 6 ký tự); là bí mật đặc quyền, không giữ lâu dài sau khi khởi tạo đã được xác minh. |
-| `INITIAL_ADMIN_DISCORD_IDS` | Khởi tạo lần đầu | Các Discord User ID được seed quyền ban đầu (cách nhau bằng dấu phẩy). Xác nhận danh sách Admin riêng; không giả định danh sách chỉ có quyền Status là Admin Dashboard. |
+| `INITIAL_ADMIN_USERNAME` | Khởi tạo lần đầu | Tên đăng nhập Admin tự động tạo nếu `dashboard_users` đang trống |
+| `INITIAL_ADMIN_PASSWORD` | Khởi tạo lần đầu | Mật khẩu Admin tự động tạo (tối thiểu 6 ký tự) |
+| `INITIAL_ADMIN_DISCORD_IDS` | Khởi tạo lần đầu | Các Discord User ID làm Admin ban đầu (cách nhau bằng dấu phẩy) |
 
 ## 2. Cấu hình Login with Discord (OAuth2)
 
@@ -77,7 +75,7 @@ INITIAL_ADMIN_USERNAME=admin
 INITIAL_ADMIN_PASSWORD=MatKhauManhCuaBan123!
 INITIAL_ADMIN_DISCORD_IDS=1240503090185109536
 ```
-Các biến bootstrap là nguồn cấp quyền đặc biệt. Chỉ dùng trong môi trường tin cậy; xác minh tài khoản/quyền đã được ghi và có thể đăng nhập trước khi gỡ các biến khỏi môi trường. Không đưa ví dụ mật khẩu thật vào tệp cấu hình hoặc lịch sử shell.
+Khi bot kết nối MongoDB Atlas lần đầu và thấy chưa có tài khoản nào, bot sẽ tự tạo tài khoản `admin` và cấp quyền Admin + Dashboard + `/status` cho Discord ID trên. Sau khi đăng nhập được, bạn có thể xóa 2 biến `INITIAL_ADMIN_USERNAME/PASSWORD` khỏi `.env` hoặc đổi mật khẩu ngay trên Dashboard.
 
 ### Cách 2: Dùng script CLI `init_admin.py` (khi chạy local hoặc muốn reset mật khẩu)
 ```bash
@@ -113,8 +111,6 @@ Chạy bộ kiểm thử tự động (bao gồm kiểm thử bảo mật):
 pip install -r requirements.txt -r requirements-dev.txt
 pytest -v
 ```
-
-Chạy test trong môi trường cô lập, không dùng credential hoặc dịch vụ production. Các test có thể mock Atlas, Discord, Gemini, Tunnel hoặc WARP; kết quả test không xác nhận cấu hình proxy, firewall, OAuth callback hay chính sách Cloudflare của môi trường triển khai.
 
 Nếu bạn chỉnh sửa class Tailwind trong `templates/` hoặc `static/js/`, biên dịch lại tệp CSS tĩnh trước khi commit:
 ```bash
