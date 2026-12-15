@@ -7,6 +7,8 @@ import { confirmSaveChanges } from "../../core/confirmSave.js";
 
 export function createAskConfigTabController({ onConfigSaved }) {
   let initialState = null;
+  let thinkingBudgets = {};
+  let selectedBudgetModel = "default";
 
   function readFormState() {
     const ramVal = document.getElementById("sess-ram-limit").value.trim();

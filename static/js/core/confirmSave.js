@@ -54,6 +54,7 @@ const DEFAULT_FIELD_LABELS = {
   "ask.thinking_budgets.low": "Thinking Budget (Low)",
   "ask.thinking_budgets.medium": "Thinking Budget (Medium)",
   "ask.thinking_budgets.high": "Thinking Budget (High)",
+  "ask.thinking_budgets.xhigh": "Thinking Budget · Chung (XHigh)",
   "ask.allow_file": "Cho phép đính kèm tệp",
   "ask.allow_ocr": "Cho phép OCR trích xuất văn bản",
   "ask.allow_web_search": "Cho phép tìm kiếm Web",
@@ -163,6 +164,11 @@ function deepEqual(a, b) {
 
 function resolveFieldLabel(key, customLabels = {}) {
   if (customLabels[key]) return customLabels[key];
+  const budgetMatch = String(key).match(/^ask\.thinking_budgets\.models\.(.+?)(?:\.(low|medium|high|xhigh))?$/);
+  if (budgetMatch) {
+    const [, modelId, tier] = budgetMatch;
+    return `Thinking Budget · ${modelId}${tier ? ` · ${tier === "xhigh" ? "XHigh" : tier[0].toUpperCase() + tier.slice(1)} (tokens)` : " · Ghi đè / Kế thừa Chung"}`;
+  }
   if (DEFAULT_FIELD_LABELS[key]) return DEFAULT_FIELD_LABELS[key];
   const overrideMatch = String(key || "").match(/^models\.overrides\.(.+)\.([^.]+)$/);
   if (overrideMatch) {
@@ -188,7 +194,8 @@ function flattenEntries(beforeObj, afterObj, prefix = "", out = []) {
 
     if (deepEqual(oldVal, newVal)) continue;
 
-    if (isPlainObject(oldVal) && isPlainObject(newVal)) {
+    if ((isPlainObject(oldVal) && isPlainObject(newVal)) ||
+        (path.startsWith("ask.thinking_budgets.models") && (isPlainObject(oldVal) || isPlainObject(newVal)))) {
       flattenEntries(oldVal, newVal, path, out);
     } else {
       out.push({ key: path, before: oldVal, after: newVal });

@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
-BOT_VERSION = "2026.11.24-dashboard-atlas"
+BOT_VERSION = os.getenv("BOT_VERSION", "2026.12.15-dashboard-atlas")
 PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -207,7 +207,12 @@ def build_default_config() -> dict[str, Any]:
             "allow_thinking": True,
             "default_web_search": False,
             "default_thinking_level": "",
-            "thinking_budgets": {"low": 1024, "medium": 8192, "high": 24576},
+            "thinking_budgets": {
+                "low": 1024,
+                "medium": 8192,
+                "high": 24576,
+                "models": {},
+            },
             "gemini_timeout_seconds": parse_float_env("GEMINI_TIMEOUT_SECONDS", 170.0),
             "max_retries": max(1, parse_int_env("MAX_RETRIES", 3)),
             "chunk_char_limit": 1900,
@@ -243,6 +248,7 @@ def build_default_config() -> dict[str, Any]:
             "activity_text": "m!help",
             "auto_rotate": False,
         },
+        "dashboard": {"bot_version": ""},
         "tunnel": build_env_tunnel_defaults(),
         "legal": _default_legal_config(),
         "security": {
