@@ -5,10 +5,86 @@
 import { apiRequest, showToast } from "../../core/api.js";
 import { confirmSaveChanges } from "../../core/confirmSave.js";
 
+const DEFAULT_BUDGET_MODEL = "__default__";
+const ELEMENT_MODEL_NAME = /(?:^|[^a-z])(hydrogen|helium|lithium)(?:$|[^a-z])/i;
+
+function getModelList(runtime) {
+  if (Array.isArray(runtime)) return runtime;
+  return runtime?.all_models ?? runtime?.models_runtime?.all_models ?? runtime?.models?.all_models ??
+    (Array.isArray(runtime?.models) ? runtime.models : undefined);
+}
+
 export function createAskConfigTabController({ onConfigSaved }) {
   let initialState = null;
   let thinkingBudgets = {};
-  let selectedBudgetModel = "default";
+  let modelsConfig = null;
+  let modelCatalog = [];
+  let activeModels = [];
+  let modelsRequestId = 0;
+
+  function updateBudgetFields() {
+    const modelId = document.getElementById("ask-tb-model-select").value;
+    const model = activeModels.find((entry) => entry.id === modelId);
+    for (const tier of ["low", "medium", "high"]) {
+      document.getElementById(`ask-tb-${tier}`).disabled = Boolean(model);
+    }
+    document.getElementById("ask-tb-status").textContent = model ? "Đang kế thừa ngân sách từ Chung (Mặc định)." : "";
+    document.getElementById("ask-tb-xhigh-wrap").classList.toggle(
+      "hidden",
+      !model || !ELEMENT_MODEL_NAME.test(model.id)
+    );
+  }
+
+  function renderModelOptions() {
+    const select = document.getElementById("ask-tb-model-select");
+    const selected = select.value;
+    const query = document.getElementById("ask-tb-model-search").value.trim().toLowerCase();
+    const options = [new Option("Chung (Mặc định)", DEFAULT_BUDGET_MODEL)];
+    for (const model of activeModels) {
+      if (model.id.toLowerCase().includes(query) || model.label.toLowerCase().includes(query)) {
+        options.push(new Option(model.label, model.id));
+      }
+    }
+    select.replaceChildren(...options);
+    select.value = options.some((option) => option.value === selected) ? selected : DEFAULT_BUDGET_MODEL;
+    updateBudgetFields();
+  }
+
+  function applyModels(models) {
+    modelCatalog = models;
+    const overrides = modelsConfig?.overrides || {};
+    const hiddenNames = new Set(
+      (modelsConfig?.hidden_models || []).map((id) => id.toLowerCase().replace(/^models\//, ""))
+    );
+    activeModels = [];
+    for (const entry of models) {
+      const model = typeof entry === "string" ? { id: entry } : entry;
+      if (!model?.id || model.id === DEFAULT_BUDGET_MODEL) continue;
+      const override = Object.hasOwn(overrides, model.id) ? overrides[model.id] : null;
+      const id = model.id.toLowerCase().replace(/^models\//, "");
+      const hidden = override?.hidden ?? (model.hidden || hiddenNames.has(id));
+      if (!hidden) {
+        const label = override?.display_name || model.display_name || model.id;
+        activeModels.push({ id: model.id, label });
+      }
+    }
+    renderModelOptions();
+  }
+
+  async function refreshModels() {
+    if (!modelsConfig) return;
+    const requestId = ++modelsRequestId;
+    let runtime;
+    try {
+      runtime = await apiRequest("/api/models");
+    } catch {
+      return;
+    }
+    const models = getModelList(runtime);
+    if (requestId === modelsRequestId && Array.isArray(models)) {
+      applyModels(models);
+    }
+  }
 
   function readFormState() {
     const ramVal = document.getElementById("sess-ram-limit").value.trim();
@@ -23,6 +99,7 @@ export function createAskConfigTabController({ onConfigSaved }) {
         chunk_char_limit: Number(document.getElementById("ask-chunk-limit").value),
         max_reply_chunks: Number(document.getElementById("ask-max-chunks").value),
         thinking_budgets: {
+          ...thinkingBudgets,
           low: Number(document.getElementById("ask-tb-low").value),
           medium: Number(document.getElementById("ask-tb-medium").value),
           high: Number(document.getElementById("ask-tb-high").value),
@@ -48,9 +125,19 @@ export function createAskConfigTabController({ onConfigSaved }) {
     };
   }
 
-  function fill(config) {
+  function fill(config, modelsRuntime) {
     const ask = config.ask || {};
     const session = config.session || {};
+    thinkingBudgets = ask.thinking_budgets || {};
+    modelsConfig = config.models || {};
+    const models = getModelList(modelsRuntime ?? modelsConfig);
+    if (Array.isArray(models)) {
+      modelsRequestId += 1;
+      applyModels(models);
+    } else {
+      applyModels(modelCatalog);
+      void refreshModels();
+    }
 
     document.getElementById("ask-cooldown").value = ask.user_cooldown ?? 5;
     document.getElementById("ask-concurrent").value = ask.max_concurrent ?? 2;
@@ -63,6 +150,7 @@ export function createAskConfigTabController({ onConfigSaved }) {
     document.getElementById("ask-tb-low").value = ask.thinking_budgets?.low ?? 1024;
     document.getElementById("ask-tb-medium").value = ask.thinking_budgets?.medium ?? 8192;
     document.getElementById("ask-tb-high").value = ask.thinking_budgets?.high ?? 24576;
+    document.getElementById("ask-tb-xhigh").value = ask.thinking_budgets?.xhigh ?? "";
     document.getElementById("ask-allow-file").checked = ask.allow_file !== false;
     document.getElementById("ask-allow-ocr").checked = ask.allow_ocr !== false;
     document.getElementById("ask-allow-web").checked = ask.allow_web_search !== false;
@@ -84,6 +172,19 @@ export function createAskConfigTabController({ onConfigSaved }) {
   }
 
   function bindEvents() {
+    const tab = document.getElementById("tab-ask");
+    const isTabVisible = () => !tab.hidden && !tab.classList.contains("hidden");
+    let wasVisible = isTabVisible();
+    const tabObserver = new MutationObserver(() => {
+      const visible = isTabVisible();
+      if (visible && !wasVisible) void refreshModels();
+      wasVisible = visible;
+    });
+    tabObserver.observe(tab, { attributes: true, attributeFilter: ["class", "hidden"] });
+
+    document.getElementById("ask-tb-model-select").addEventListener("change", updateBudgetFields);
+    document.getElementById("ask-tb-model-search").addEventListener("input", renderModelOptions);
+
     document.getElementById("btn-save-ask").addEventListener("click", async () => {
       const nextState = readFormState();
       await confirmSaveChanges({
@@ -105,6 +206,13 @@ export function createAskConfigTabController({ onConfigSaved }) {
 
   function clearSensitiveData() {
     initialState = null;
+    thinkingBudgets = {};
+    modelsRequestId += 1;
+    modelsConfig = null;
+    modelCatalog = [];
+    activeModels = [];
+    document.getElementById("ask-tb-model-search").value = "";
+    renderModelOptions();
     const form = document.getElementById("form-ask");
     if (form && typeof form.reset === "function") {
       form.reset();
