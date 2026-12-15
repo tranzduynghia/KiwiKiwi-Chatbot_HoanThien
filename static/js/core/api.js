@@ -107,6 +107,12 @@ const ERROR_CODE_MESSAGES = {
     err.status = 403;
     throw err;
   }
+  if (response.status === 403 && response.headers.get("x-auth-redirect") === "/login#unauthorized") {
+    window.location.replace("/login#unauthorized");
+    const err = new Error("403 Unauthorized - Không có quyền truy cập.");
+    err.status = 403;
+    throw err;
+  }
   if (!response.ok) {
     const codeMsg = data && data.code ? ERROR_CODE_MESSAGES[data.code] : "";
     const fallback = isJson

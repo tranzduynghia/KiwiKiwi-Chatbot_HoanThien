@@ -1,15 +1,21 @@
 """Dependency xác thực phiên đăng nhập FastAPI và tiện ích cookie cho Dashboard."""
 from __future__ import annotations
 
+import hashlib
 import hmac
 import math
 import os
+import secrets
 import time
+from time import monotonic
 from typing import Any, Optional
 
 from fastapi import Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.core.security import SessionTokenSigner, is_trusted_proxy_ip, sanitize_https_url
+from app.core.timezone import extract_cf_country, resolve_request_timezone
+from app.features.auth.login_history import extract_client_ip
 from app.features.auth.step_up import StepUpStore
 from app.features.permissions.service import PermissionService
 
@@ -20,6 +26,15 @@ STEP_UP_IDLE_SECONDS = 60
 STEP_UP_DETAIL = "STEP_UP_REQUIRED"
 DEFAULT_SESSION_MAX_AGE = 60 * 60 * 24  # 24 giờ (mặc định an toàn)
 OAUTH_STATE_MAX_AGE = 300  # 5 phút
+UNAUTHORIZED_LOGIN_URL = "/login#unauthorized"
+MAX_REVOKED_SESSIONS = 2048
+
+
+class AccessDeniedError(HTTPException):
+    """Từ chối quyền thực sự, không bao gồm hết phiên hoặc Step-up Auth."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=403, detail="Không có quyền truy cập.")
 
 
 class StepUpRequiredError(Exception):
@@ -52,6 +67,7 @@ class AuthDependencies:
         config_repo: Any = None,
         blacklist_repo: Any = None,
         step_up_store: StepUpStore | None = None,
+        login_history_repo: Any = None,
     ):
         self.signer = signer
         self.stepup_signer = signer.derive_signer("kiwikiwi-stepup-v1")
@@ -60,6 +76,56 @@ class AuthDependencies:
         self._config_repo = config_repo
         self._blacklist_repo = blacklist_repo
         self._step_up_store = step_up_store if step_up_store is not None else StepUpStore()
+        self._login_history_repo = login_history_repo
+        self._revoked_sessions: dict[str, float] = {}
+        self._session_epoch = ""
+
+    def _prune_revoked_sessions(self) -> None:
+        now = monotonic()
+        self._revoked_sessions = {key: expiry for key, expiry in self._revoked_sessions.items() if expiry > now}
+
+    def revoke_session(self, request: Request) -> None:
+        """Thu hồi token đã ký; khi đầy bộ nhớ, vô hiệu hóa thế hệ cũ thay vì quên token."""
+        raw = request.cookies.get(SESSION_COOKIE_NAME)
+        if not raw or self.signer.decode(raw, max_age=SESSION_MAX_AGE) is None:
+            return
+        self._prune_revoked_sessions()
+        if len(self._revoked_sessions) >= MAX_REVOKED_SESSIONS:
+            self._session_epoch = secrets.token_urlsafe(16)
+            self._revoked_sessions.clear()
+        self._revoked_sessions[hashlib.sha256(raw.encode()).hexdigest()] = monotonic() + SESSION_MAX_AGE
+
+    async def record_access_denial(self, request: Request, user: dict[str, Any], reason: str) -> None:
+        """Ghi tối đa một lượt từ chối cho mỗi request; không ghi query/token OAuth."""
+        if getattr(request.state, "access_denied", False):
+            return
+        request.state.access_denied = True
+        if self._login_history_repo is None:
+            return
+        uid = str(user.get("discord_id") or "")
+        username = str(user.get("username") or user.get("display_name") or "unknown")
+        label = f"{uid} ({username})" if uid else username
+        reasons = {
+            "blacklisted": "403 Unauthorized - Tài khoản trong Blacklist",
+            "blacklist_unavailable": "403 Unauthorized - Không xác nhận được Blacklist",
+        }
+        tz_name, _ = resolve_request_timezone(request.headers)
+        await self._login_history_repo.record_attempt(
+            username=label, status="failed",
+            failure_reason=reasons.get(reason, "403 Unauthorized - Không có quyền truy cập"),
+            auth_method=str(user.get("auth_type") or "password"),
+            ip_address=extract_client_ip(request),
+            country_code=extract_cf_country(request.headers), client_timezone=tz_name,
+            user_agent=request.headers.get("user-agent") or "", request_path=request.url.path,
+        )
+
+    def access_denied_response(self, request: Request, *, api: bool = False) -> Response:
+        if api:
+            return JSONResponse(
+                {"ok": False, "code": "FORBIDDEN"}, status_code=403,
+                headers={"X-Auth-Redirect": UNAUTHORIZED_LOGIN_URL},
+            )
+        return RedirectResponse(UNAUTHORIZED_LOGIN_URL, status_code=303, headers={"Cache-Control": "no-store"})
 
     def set_blacklist_repo(self, blacklist_repo: Any) -> None:
         self._blacklist_repo = blacklist_repo
@@ -198,7 +264,7 @@ class AuthDependencies:
         """Gắn cookie phiên đã ký bảo mật (HttpOnly, SameSite=Lax, Secure khi HTTPS) vào HTTP response."""
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
-            value=self.signer.encode(session_data),
+            value=self.signer.encode({**session_data, "_session_epoch": self._session_epoch}),
             max_age=SESSION_MAX_AGE,
             path="/",
             httponly=True,
@@ -315,18 +381,25 @@ class AuthDependencies:
         session_data = self.signer.decode(request.cookies.get(SESSION_COOKIE_NAME), max_age=SESSION_MAX_AGE)
         if not session_data:
             return None
+        self._prune_revoked_sessions()
+        raw = request.cookies.get(SESSION_COOKIE_NAME) or ""
+        if (session_data.get("_session_epoch", "") != self._session_epoch
+                or hashlib.sha256(raw.encode()).hexdigest() in self._revoked_sessions):
+            return None
 
         auth_type = session_data.get("auth_type")
         if auth_type == "discord":
             uid = str(session_data.get("discord_id") or "").strip()
             if not uid.isascii() or not uid.isdigit():
                 return None
-            if self._blacklist_repo is not None and self._blacklist_repo.access_denial_fast(uid) is not None:
+            denial = self._blacklist_repo.access_denial_fast(uid) if self._blacklist_repo is not None else None
+            if denial is not None:
+                await self.record_access_denial(request, session_data, denial)
                 return None
             allowed, is_admin = await self._permissions.can_access_dashboard(uid)
-            if not allowed or (
-                self._blacklist_repo is not None and self._blacklist_repo.access_denial_fast(uid) is not None
-            ):
+            denial = self._blacklist_repo.access_denial_fast(uid) if self._blacklist_repo is not None else None
+            if not allowed or denial is not None:
+                await self.record_access_denial(request, session_data, denial or "not_authorized")
                 return None
             session_data["is_admin"] = is_admin
             session_data["role"] = "admin" if is_admin else "operator"
@@ -359,6 +432,8 @@ class AuthDependencies:
         """Dependency bắt buộc người dùng đã đăng nhập hợp lệ (401 nếu chưa đăng nhập)."""
         user = await self.get_current_user(request)
         if not user:
+            if getattr(request.state, "access_denied", False):
+                raise AccessDeniedError()
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Chưa đăng nhập hoặc phiên đã hết hạn.",
@@ -367,12 +442,10 @@ class AuthDependencies:
 
     def make_require_admin(self):
         """Tạo dependency bắt buộc quyền Admin (403 nếu tài khoản chỉ có quyền Operator)."""
-        async def _require_admin(user: dict[str, Any] = Depends(self.require_user)) -> dict[str, Any]:
+        async def _require_admin(request: Request, user: dict[str, Any] = Depends(self.require_user)) -> dict[str, Any]:
             if not user.get("is_admin"):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Chỉ tài khoản Admin mới có quyền thực hiện thao tác này.",
-                )
+                await self.record_access_denial(request, user, "not_authorized")
+                raise AccessDeniedError()
             return user
 
         return _require_admin

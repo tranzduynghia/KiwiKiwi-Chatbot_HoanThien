@@ -13,7 +13,9 @@
   <link rel="stylesheet" href="/static/css/tailwind.css?v={{ asset_version }}" />
   <link rel="stylesheet" href="/static/css/dashboard.css?v={{ asset_version }}" />
 </head>
-<body class="ox-body min-h-screen flex flex-col items-center justify-center p-4 gap-4">
+<body class="ox-body min-h-screen flex flex-col items-center justify-center p-4 gap-4"
+      data-authenticated="{{ 'true' if authenticated else 'false' }}"
+      data-access-denied="{{ 'true' if access_denied else 'false' }}">
   {# Nút chuyển nhanh 3 giao diện trên trang đăng nhập #}
   <div class="w-full max-w-md flex justify-end">
     <div class="ox-theme-switcher" role="group" aria-label="Chọn giao diện hiển thị">
@@ -49,9 +51,19 @@
         </div>
       </div>
       <h1 class="text-xl font-bold tracking-tight text-white">{{ bot_display_name or 'KiwiKiwi' }} Admin</h1>
-      <p class="text-xs text-[#8b95a7] mt-1">Quản trị &amp; cấu hình bot theo thời gian thực</p>
+      <p id="login-description" class="text-xs text-[#8b95a7] mt-1">Quản trị &amp; cấu hình bot theo thời gian thực</p>
     </div>
 
+    <section id="unauthorized-view" class="hidden text-center" aria-labelledby="unauthorized-title">
+      <h2 id="unauthorized-title" class="text-xl font-bold text-rose-400 mb-3">403 Unauthorized</h2>
+      <p class="text-sm text-[#8b95a7] mb-6">Không có quyền truy cập - Vui lòng liên hệ Nhà phát triển.</p>
+      <form id="unauthorized-login-form" method="post" action="/auth/logout">
+        <button id="unauthorized-login-btn" type="submit" class="btn-primary w-full py-2.5 text-sm">Đăng nhập</button>
+      </form>
+      <p id="unauthorized-error" class="hidden text-sm text-rose-400 mt-3" role="alert"></p>
+    </section>
+
+    <div id="normal-login-view" class="hidden">
     {# Cảnh báo khi chưa kết nối MongoDB Atlas #}
     {% if not db_connected %}
     <div class="mb-4 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
@@ -146,8 +158,8 @@
         <a href="/guidelines" class="text-rose-400 hover:underline">Nguyên tắc</a>
       </div>
     </div>
+    </div>
   </div>
-
   {# Module xử lý đăng nhập tách riêng #}
   <script type="module" src="/static/js/features/auth/login.js?v={{ asset_version }}"></script>
 </body>

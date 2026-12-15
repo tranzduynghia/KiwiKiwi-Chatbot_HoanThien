@@ -6,6 +6,53 @@ import { initThemeSwitcher } from "../../core/themeSwitcher.js";
 
 initThemeSwitcher();
 
+const normalView = document.getElementById("normal-login-view");
+const unauthorizedView = document.getElementById("unauthorized-view");
+const loginDescription = document.getElementById("login-description");
+
+if (document.body.dataset.accessDenied === "true") {
+  window.history.replaceState(null, "", "/login#unauthorized");
+}
+
+function updateLoginView() {
+  const unauthorized = window.location.hash === "#unauthorized";
+  normalView?.classList.toggle("hidden", unauthorized);
+  unauthorizedView?.classList.toggle("hidden", !unauthorized);
+  loginDescription?.classList.toggle("hidden", unauthorized);
+  document.title = unauthorized ? "403 Unauthorized · KiwiKiwi Admin" : "Đăng nhập · KiwiKiwi Admin";
+  if (!unauthorized && document.body.dataset.authenticated === "true") {
+    window.location.replace("/dashboard");
+  }
+}
+
+updateLoginView();
+window.addEventListener("hashchange", updateLoginView);
+
+document.getElementById("unauthorized-login-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = document.getElementById("unauthorized-login-btn");
+  const error = document.getElementById("unauthorized-error");
+  button.disabled = true;
+  error.classList.add("hidden");
+  try {
+    // POST cùng origin: giữ nguyên kiểm tra CSRF và không cần quyền đăng nhập.
+    const response = await fetch("/auth/logout", {
+      method: "POST", credentials: "same-origin", redirect: "follow",
+    });
+    if (!response.ok || new URL(response.url).origin !== window.location.origin
+        || new URL(response.url).pathname !== "/login") {
+      throw new Error("Không thể hủy phiên đăng nhập. Vui lòng thử lại.");
+    }
+    // Token xác thực chỉ nằm trong cookie HttpOnly; dọn dữ liệu trình duyệt còn lại.
+    try { window.sessionStorage.clear(); window.localStorage.clear(); } catch { /* Storage có thể bị chặn. */ }
+    window.location.replace("/login");
+  } catch (err) {
+    error.textContent = err.message || "Không thể hủy phiên đăng nhập. Vui lòng thử lại.";
+    error.classList.remove("hidden");
+    button.disabled = false;
+  }
+});
+
 const loginForm = document.getElementById("login-form");
 const errorBox = document.getElementById("client-error");
 const submitBtn = document.getElementById("submit-btn");

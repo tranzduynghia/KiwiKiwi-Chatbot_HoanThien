@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from app.core.sync import WriteBehindSyncCoordinator
-from app.features.auth.dependencies import StepUpRequiredError
+from app.features.auth.dependencies import AccessDeniedError, StepUpRequiredError
 from app.features.config.repository import TUNNEL_LEGACY_TOP_LEVEL_KEYS, resolve_effective_tunnel_cfg
 from app.features.config.response import has_current_step_up, project_config_response, project_config_with_models
 from app.features.config.schemas import (
@@ -118,7 +118,8 @@ def create_config_router(
 
         target_status = str(payload.status or "").strip().lower()
         if (target_status == "dnd" or previous_status == "dnd") and not user.get("is_admin"):
-            raise HTTPException(status_code=403, detail="Chỉ Admin được bật hoặc tắt chế độ DND.")
+            await auth_deps.record_access_denial(request, user, "not_authorized")
+            raise AccessDeniedError()
         try:
             clean_presence = sanitize_presence_config(
                 payload.status,

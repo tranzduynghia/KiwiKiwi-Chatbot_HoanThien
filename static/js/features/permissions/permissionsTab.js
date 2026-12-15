@@ -418,6 +418,9 @@ export function createPermissionsTabController({ isAdmin, isStepUpUnlocked, onRe
           const reasonHint = !isSuccess && item.failure_reason
             ? `<div class="text-[10px] text-rose-400/80 mt-0.5">${escapeHtml(FAILURE_REASON_LABELS[item.failure_reason] || item.failure_reason)}</div>`
             : "";
+          const pathHint = item.request_path
+            ? `<div class="text-[10px] font-mono ox-text-secondary mt-0.5">${escapeHtml(item.request_path)}</div>`
+            : "";
           const methodTag = item.auth_method === "discord_oauth"
             ? '<span class="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400">OAuth2</span>'
             : "";
@@ -428,7 +431,7 @@ export function createPermissionsTabController({ isAdmin, isStepUpUnlocked, onRe
             <tr class="ox-table-row">
               <td class="py-2.5 px-3 font-mono ox-text-secondary whitespace-nowrap">${escapeHtml(item.created_at_formatted || "—")}</td>
               <td class="py-2.5 px-3 font-medium ox-text-primary">${escapeHtml(item.username || "unknown")}${methodTag}</td>
-              <td class="py-2.5 px-3">${statusBadge}${reasonHint}</td>
+              <td class="py-2.5 px-3">${statusBadge}${reasonHint}${pathHint}</td>
               <td class="py-2.5 px-3 font-mono ox-text-secondary">${escapeHtml(item.ip_address || "unknown")}${countryPart}</td>
               <td class="py-2.5 px-3 text-right ox-text-secondary">${escapeHtml(item.device_summary || "Không xác định")}</td>
             </tr>
