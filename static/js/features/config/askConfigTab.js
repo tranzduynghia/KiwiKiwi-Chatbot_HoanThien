@@ -7,6 +7,7 @@ import { confirmSaveChanges } from "../../core/confirmSave.js";
 
 const DEFAULT_BUDGET_MODEL = "__default__";
 const ELEMENT_MODEL_NAME = /(?:^|[^a-z])(hydrogen|helium|lithium)(?:$|[^a-z])/i;
+const BUDGET_TIERS = ["low", "medium", "high", "xhigh"];
 
 export function createAskConfigTabController({ onConfigSaved }) {
   let initialState = null;
@@ -14,17 +15,57 @@ export function createAskConfigTabController({ onConfigSaved }) {
   let modelsReady = false;
   let modelCatalog = new Map();
 
-  function updateBudgetFields() {
+  function selectedBudgetModel() {
     const modelId = document.getElementById("ask-tb-model-select").value;
     const model = modelCatalog.get(modelId);
-    for (const tier of ["low", "medium", "high"]) {
-      document.getElementById(`ask-tb-${tier}`).disabled = Boolean(model);
+    return modelId !== DEFAULT_BUDGET_MODEL && model && !model.hidden ? model : null;
+  }
+
+  function modelBudgetProfile(model) {
+    const profiles = thinkingBudgets.models;
+    return model && profiles && Object.hasOwn(profiles, model.id) ? profiles[model.id] : null;
+  }
+
+  function updateBudgetStatus(model) {
+    const hasCustom = Boolean(modelBudgetProfile(model));
+    const reset = document.getElementById("ask-tb-reset");
+    reset.classList.toggle("hidden", !hasCustom);
+    reset.disabled = !hasCustom;
+    document.getElementById("ask-tb-status").textContent = !model ? "" : hasCustom
+      ? "Đang dùng cấu hình riêng cho model này"
+      : "Đang dùng mặc định từ Chung — nhập số để tạo cấu hình riêng";
+  }
+
+  function updateBudgetFields() {
+    const model = selectedBudgetModel();
+    const profile = modelBudgetProfile(model);
+    for (const tier of BUDGET_TIERS) {
+      document.getElementById(`ask-tb-${tier}`).value = profile?.[tier] ?? thinkingBudgets[tier] ?? "";
     }
-    document.getElementById("ask-tb-status").textContent = model ? "Đang kế thừa ngân sách từ Chung (Mặc định)." : "";
     document.getElementById("ask-tb-xhigh-wrap").classList.toggle(
       "hidden",
       !model || !ELEMENT_MODEL_NAME.test(model.id)
     );
+    updateBudgetStatus(model);
+  }
+
+  function recordBudget(tier, input) {
+    const value = input.valueAsNumber;
+    if (!Number.isSafeInteger(value) || value < 1) return;
+
+    const model = selectedBudgetModel();
+    if (!model) {
+      if (tier !== "xhigh") thinkingBudgets[tier] = value;
+      return;
+    }
+    if (tier === "xhigh" && !ELEMENT_MODEL_NAME.test(model.id)) return;
+    const profile = modelBudgetProfile(model);
+    if (profile?.[tier] === value) return;
+    thinkingBudgets.models = {
+      ...thinkingBudgets.models,
+      [model.id]: { ...profile, [tier]: value },
+    };
+    updateBudgetStatus(model);
   }
 
   function renderModelOptions() {
@@ -100,12 +141,7 @@ export function createAskConfigTabController({ onConfigSaved }) {
         default_thinking_level: document.getElementById("ask-default-thinking").value,
         chunk_char_limit: Number(document.getElementById("ask-chunk-limit").value),
         max_reply_chunks: Number(document.getElementById("ask-max-chunks").value),
-        thinking_budgets: {
-          ...thinkingBudgets,
-          low: Number(document.getElementById("ask-tb-low").value),
-          medium: Number(document.getElementById("ask-tb-medium").value),
-          high: Number(document.getElementById("ask-tb-high").value),
-        },
+        thinking_budgets: structuredClone(thinkingBudgets),
         allow_file: document.getElementById("ask-allow-file").checked,
         allow_ocr: document.getElementById("ask-allow-ocr").checked,
         allow_web_search: document.getElementById("ask-allow-web").checked,
@@ -130,7 +166,10 @@ export function createAskConfigTabController({ onConfigSaved }) {
   function fill(config, modelsRuntime) {
     const ask = config.ask || {};
     const session = config.session || {};
-    thinkingBudgets = ask.thinking_budgets || {};
+    thinkingBudgets = structuredClone(ask.thinking_budgets || {});
+    thinkingBudgets.low ??= 1024;
+    thinkingBudgets.medium ??= 8192;
+    thinkingBudgets.high ??= 24576;
     modelsReady = true;
     if (Array.isArray(modelsRuntime?.all_models)) {
       const overrides = config.models?.overrides || {};
@@ -144,6 +183,7 @@ export function createAskConfigTabController({ onConfigSaved }) {
       }));
     } else {
       // The dashboard can fill the Models tab later in this same refresh.
+      updateBudgetFields();
       queueMicrotask(syncModelsFromDashboard);
     }
 
@@ -155,10 +195,6 @@ export function createAskConfigTabController({ onConfigSaved }) {
     document.getElementById("ask-default-thinking").value = ask.default_thinking_level || "";
     document.getElementById("ask-chunk-limit").value = ask.chunk_char_limit ?? 1900;
     document.getElementById("ask-max-chunks").value = ask.max_reply_chunks ?? 6;
-    document.getElementById("ask-tb-low").value = ask.thinking_budgets?.low ?? 1024;
-    document.getElementById("ask-tb-medium").value = ask.thinking_budgets?.medium ?? 8192;
-    document.getElementById("ask-tb-high").value = ask.thinking_budgets?.high ?? 24576;
-    document.getElementById("ask-tb-xhigh").value = ask.thinking_budgets?.xhigh ?? "";
     document.getElementById("ask-allow-file").checked = ask.allow_file !== false;
     document.getElementById("ask-allow-ocr").checked = ask.allow_ocr !== false;
     document.getElementById("ask-allow-web").checked = ask.allow_web_search !== false;
@@ -191,6 +227,20 @@ export function createAskConfigTabController({ onConfigSaved }) {
     tabObserver.observe(tab, { attributes: true, attributeFilter: ["class", "hidden"] });
 
     document.getElementById("ask-tb-model-select").addEventListener("change", updateBudgetFields);
+    for (const tier of BUDGET_TIERS) {
+      const input = document.getElementById(`ask-tb-${tier}`);
+      input.addEventListener("input", () => recordBudget(tier, input));
+      input.addEventListener("change", () => {
+        recordBudget(tier, input);
+        updateBudgetFields();
+      });
+    }
+    document.getElementById("ask-tb-reset").addEventListener("click", () => {
+      const model = selectedBudgetModel();
+      if (!modelBudgetProfile(model)) return;
+      delete thinkingBudgets.models[model.id];
+      updateBudgetFields();
+    });
 
     const roster = document.getElementById("auto-chain-select");
     const table = document.getElementById("models-tbody");
@@ -208,6 +258,7 @@ export function createAskConfigTabController({ onConfigSaved }) {
     }
 
     document.getElementById("btn-save-ask").addEventListener("click", async () => {
+      updateBudgetFields();
       const nextState = readFormState();
       await confirmSaveChanges({
         title: "Xác nhận lưu cấu hình /ask & Phiên chat",

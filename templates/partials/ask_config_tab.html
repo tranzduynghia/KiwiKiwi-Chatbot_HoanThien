@@ -67,10 +67,10 @@
             <label for="ask-tb-model-select" class="block text-xs text-slate-400 mb-1">Ngân sách token Thinking theo Model</label>
             <select id="ask-tb-model-select" class="inp" data-search-placeholder="Tìm kiếm model..."><option value="__default__">Chung (Mặc định)</option></select>
           </div>
-          <button id="ask-tb-reset" type="button" class="btn-primary text-xs" disabled>Kế thừa từ Chung</button>
+          <button id="ask-tb-reset" type="button" class="hidden rounded-lg bg-red-600 px-3 py-2 text-xs font-medium text-white hover:bg-red-700" disabled>Đặt lại về Chung</button>
         </div>
         <p id="ask-tb-status" class="text-xs text-slate-400 mb-2" aria-live="polite"></p>
-        <div id="ask-tb-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <div id="ask-tb-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div>
             <label class="block text-[11px] text-slate-500 mb-1">Low (tokens)</label>
             <input id="ask-tb-low" aria-label="Low (tokens)" type="number" min="1" step="1" class="inp" />
@@ -85,7 +85,7 @@
           </div>
           <div id="ask-tb-xhigh-wrap" class="hidden">
             <label for="ask-tb-xhigh" class="block text-[11px] text-slate-500 mb-1">XHigh (tokens)</label>
-            <input id="ask-tb-xhigh" type="number" min="1" step="1" class="inp" disabled />
+            <input id="ask-tb-xhigh" type="number" min="1" step="1" class="inp" />
           </div>
         </div>
       </div>
