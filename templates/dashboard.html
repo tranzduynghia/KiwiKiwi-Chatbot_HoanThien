@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="normal">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="KiwiKiwi Bot Admin Dashboard — Quản trị cấu hình, model Gemini, phân quyền và giám sát thời gian thực." />
+  <title>KiwiKiwi · Admin Dashboard</title>
+  {# Nạp giao diện đồng bộ từ localStorage trước first paint (Zero-FOUC) #}
+  <script src="/static/js/core/themeInit.js?v={{ asset_version }}"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/tailwind.css?v={{ asset_version }}" />
+  <link rel="stylesheet" href="/static/vendor/quill/quill.snow.css?v=2.0.3" />
+  <link rel="stylesheet" href="/static/css/dashboard.css?v={{ asset_version }}" />
+</head>
+<body class="ox-body">
+  {# Lớp phủ nền tối khi mở sidebar trên thiết bị di động #}
+  <div id="sidebar-backdrop" class="ox-sidebar-backdrop"></div>
+
+  <div class="ox-shell">
+    {# Thanh điều hướng bên trái theo bố cục Oxfin Dark Admin #}
+    {% include "partials/sidebar.html" %}
+
+    <div class="ox-main-wrapper">
+      {# Thanh công cụ trên cùng #}
+      {% include "partials/header.html" %}
+
+      {# Thông báo nhanh dạng Toast #}
+      <div id="toast" class="fixed bottom-5 right-5 z-50 hidden max-w-sm px-4 py-3 rounded-xl text-sm shadow-2xl border"></div>
+
+      {# Nội dung chính chia theo từng tab tính năng #}
+      <main class="p-5 lg:p-6 max-w-[1440px] w-full mx-auto space-y-5">
+        {% include "partials/status_tab.html" %}
+        {% include "partials/ask_config_tab.html" %}
+        {% include "partials/prompt_config_tab.html" %}
+        {% include "partials/models_tab.html" %}
+        {% include "partials/permissions_tab.html" %}
+        {% include "partials/sessions_tab.html" %}
+        {% include "partials/legal_cms_tab.html" %}
+        {% include "partials/audit_tab.html" %}
+        {% include "partials/dashboard_settings_tab.html" %}
+      </main>
+    </div>
+  </div>
+
+  {# Hộp thoại xác nhận lưu cấu hình toàn cục (Before/After Diff) #}
+  {% include "partials/confirm_save_modal.html" %}
+
+  {# Hộp thoại đồng thuận Điều khoản toàn màn hình (Web Consent Gate) #}
+  {% include "partials/tos_consent_modal.html" %}
+
+  {# Hộp thoại xác thực tăng cường Step-up Authentication (60s idle lock) #}
+  {% include "partials/step_up_modal.html" %}
+
+  {# Dữ liệu khởi tạo từ server cho các module JavaScript #}
+  <script id="dashboard-bootstrap" type="application/json">
+    {{ {
+      "defaultSystemPrompt": default_system_prompt,
+      "defaultOcrInstruction": default_ocr_instruction,
+      "isAdmin": (true if user.is_admin else false),
+      "authType": (user.auth_type or "password"),
+      "discordOauthEnabled": (true if discord_oauth_enabled else false),
+      "stepUpTimeoutSeconds": (step_up_cooldown_sec or 60),
+      "lockedSections": (locked_sections or ["perms", "sessions", "temp"]),
+      "activeTosVersion": active_tos_version or "v1.0"
+    } | tojson }}
+  </script>
+
+  {# Điểm vào chính của giao diện Dashboard #}
+  <script src="/static/vendor/quill/quill.js?v=2.0.3"></script>
+  <script type="module" src="/static/js/dashboard.js?v={{ asset_version }}"></script>
+</body>
+</html>

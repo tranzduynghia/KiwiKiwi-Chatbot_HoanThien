@@ -1,0 +1,113 @@
+{# Tab Nhật ký chỉnh sửa (Audit Log) kèm Avatar Discord và Modal so sánh thay đổi chi tiết #}
+<section id="tab-audit" class="tab-panel hidden space-y-5">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h2 class="text-lg font-semibold text-white">Nhật ký chỉnh sửa (Audit Log)</h2>
+      <p class="text-xs text-[#8b95a7]">Theo dõi mọi thay đổi cấu hình, model và phân quyền (tự ẩn trường nhạy cảm)</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <div id="audit-stepup-bar" class="flex items-center gap-2"></div>
+      <div id="audit-lockable-header-actions" class="flex items-center gap-2">
+        <select id="audit-section-filter" class="inp min-w-[205px] w-auto py-1.5 text-xs">
+          <option value="">Tất cả chuyên mục</option>
+          <option value="ask">Cấu hình /ask</option>
+          <option value="prompt">System Instruction</option>
+          <option value="models">Model Gemini</option>
+          <option value="presence">Trạng thái Bot (Presence)</option>
+          <option value="tunnel">Cloudflare Tunnel</option>
+          <option value="discord_permissions">Phân quyền Discord</option>
+          <option value="dashboard_users">Tài khoản Dashboard</option>
+          <option value="system">Hệ thống &amp; Bộ nhớ</option>
+        </select>
+        <button id="btn-refresh-audit" type="button" class="btn-primary">↻ Tải lại</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="audit-lock-overlay" class="hidden"></div>
+
+  <div id="audit-lockable-body" class="space-y-5">
+    {# Bảng danh sách nhật ký chỉnh sửa (cố định tối đa 5 dòng/trang, giữ min-height tránh nhảy layout khi chuyển trang) #}
+  <div class="card p-5 space-y-4">
+    <div id="audit-table-wrap" class="overflow-x-auto min-h-[305px]">
+      <table class="w-full text-left text-xs border-collapse">
+        <thead>
+          <tr class="border-b border-[#1e232e] text-[#8b95a7]">
+            <th class="py-2.5 pr-3 whitespace-nowrap">Thời gian</th>
+            <th class="py-2.5 pr-3">Người thực hiện</th>
+            <th class="py-2.5 pr-3">Chuyên mục</th>
+            <th class="py-2.5 pr-3">Tóm tắt</th>
+            <th class="py-2.5 pr-3 text-center">Trạng thái</th>
+            <th class="py-2.5 text-right whitespace-nowrap">Thao tác</th>
+          </tr>
+        </thead>
+        <tbody id="audit-tbody" class="divide-y divide-[#1e232e]/80"></tbody>
+      </table>
+    </div>
+
+    {# Thanh điều hướng phân trang phía dưới bảng Audit Log #}
+    <div class="pt-3 border-t border-[#1e232e] flex flex-wrap items-center justify-between gap-3 text-xs">
+      <div class="flex items-center gap-2 flex-wrap">
+        <span
+          id="audit-page-badge"
+          class="px-2.5 py-1 rounded-full bg-[#181d27] border border-[#2a3140] text-slate-200 font-medium font-mono text-[11px]"
+        >
+          Trang 1 / 1
+        </span>
+        <span id="audit-total-count" class="text-[11px] text-[#8b95a7]">
+          Tổng: 0 bản ghi
+        </span>
+      </div>
+      <div class="flex items-center gap-2">
+        <button
+          id="btn-audit-prev"
+          type="button"
+          disabled
+          class="btn-ghost text-xs px-3 py-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          ← Trang trước
+        </button>
+        <button
+          id="btn-audit-next"
+          type="button"
+          disabled
+          class="btn-ghost text-xs px-3 py-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          Trang sau →
+        </button>
+      </div>
+    </div>
+    </div>
+  </div>
+
+  {# Modal xem chi tiết diff từng trường thay đổi (phủ toàn màn hình khi mở) #}
+  <div
+    id="audit-detail-modal"
+    class="ox-modal-backdrop fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-950/55 backdrop-blur-[2px] transition-opacity duration-200 ease-out opacity-0 pointer-events-none"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="audit-detail-title"
+  >
+    <div class="ox-modal-panel ox-modal-surface card w-full max-w-4xl max-h-[86vh] flex flex-col shadow-2xl overflow-hidden border transition-all duration-200 ease-out opacity-0 scale-95 translate-y-2">
+      {# Đầu Modal: thông tin người thực hiện kèm avatar #}
+      <div class="ox-modal-header p-4 border-b flex items-start justify-between gap-3">
+        <div id="audit-detail-header" class="flex items-center gap-3 min-w-0">
+          <h3 id="audit-detail-title" class="text-sm font-semibold ox-text-primary">Chi tiết thay đổi</h3>
+        </div>
+        <button
+          type="button"
+          id="btn-close-audit-detail"
+          class="ox-icon-btn shrink-0"
+          title="Đóng cửa sổ"
+          aria-label="Đóng"
+        >✕</button>
+      </div>
+
+      {# Thanh thông tin thời gian chính xác, chuyên mục và tóm tắt #}
+      <div id="audit-detail-meta" class="ox-modal-meta px-4 py-3 border-b space-y-1.5 text-xs"></div>
+
+      {# Bảng so sánh từng trường: Trường cấu hình | Giá trị gốc -> Giá trị mới #}
+      <div id="audit-detail-diff" class="ox-modal-body p-4 overflow-y-auto flex-1"></div>
+    </div>
+  </div>
+</section>

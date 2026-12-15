@@ -1,0 +1,4 @@
+/* Tệp nguồn Tailwind CSS v3 dùng để biên dịch tĩnh static/css/tailwind.css */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
