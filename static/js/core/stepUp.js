@@ -129,7 +129,8 @@ export function createStepUpController({
   let modalCloseCleanup = null;
 
   function isSectionLocked(tab) {
-    if (tab === "dashboard-settings" || tab === "temp-page") return true;
+    if (tab === "dashboard-settings") return true;
+    if (tab === "temp-page") tab = "temp";
     return lockedSet.has(String(tab || "").toLowerCase());
   }
 
@@ -140,6 +141,7 @@ export function createStepUpController({
   function setTimeoutSeconds(sec) {
     currentTimeoutSec = Math.max(15, Math.min(300, Number(sec) || 60));
     idleTimeoutMs = currentTimeoutSec * 1000;
+    renderTimeoutLabels();
     if (unlocked) {
       lastActivityAt = Date.now();
       updateCountdownBadges();
@@ -148,9 +150,13 @@ export function createStepUpController({
 
   function setLockedSections(list) {
     lockedSet = new Set(Array.isArray(list) ? list.map((s) => String(s).toLowerCase()) : ["perms", "sessions", "temp"]);
-    if (unlocked) {
-      renderStepUpBars();
-    }
+    renderStepUpBars();
+  }
+
+  function renderTimeoutLabels() {
+    document.querySelectorAll("[data-stepup-timeout]").forEach((el) => {
+      el.textContent = String(currentTimeoutSec);
+    });
   }
 
   function getRemainingSeconds() {
@@ -253,8 +259,7 @@ export function createStepUpController({
     if (!unlocked) return;
     const sec = Number(expiresInSeconds);
     if (!Number.isFinite(sec) || sec <= 0) return;
-    currentTimeoutSec = Math.max(15, Math.min(300, sec));
-    idleTimeoutMs = currentTimeoutSec * 1000;
+    setTimeoutSeconds(sec);
     lastActivityAt = Date.now();
     updateCountdownBadges();
   }
@@ -395,6 +400,11 @@ export function createStepUpController({
   }
 
   function openModal(targetTab, { errorMessage = "", afterUnlock = null } = {}) {
+    if (!isSectionLocked(targetTab)) {
+      if (typeof afterUnlock === "function") afterUnlock();
+      return;
+    }
+    renderTimeoutLabels();
     const safeTab = TAB_LABELS[targetTab] ? targetTab : "perms";
     pendingTargetTab = safeTab;
     pendingAfterUnlock = typeof afterUnlock === "function" ? afterUnlock : null;
@@ -448,6 +458,8 @@ export function createStepUpController({
 
     if (authType !== "discord" && pwdInput) {
       pwdInput.value = "";
+      pwdInput.removeAttribute("aria-invalid");
+      pwdInput.style.removeProperty("border-color");
       requestAnimationFrame(() => pwdInput.focus());
     }
   }
@@ -581,10 +593,16 @@ export function createStepUpController({
   }
 
   function bindEvents() {
+    renderTimeoutLabels();
     const form = document.getElementById("stepup-password-form");
     const submitBtn = document.getElementById("btn-submit-stepup-password");
     const submitText = document.getElementById("stepup-password-btn-text");
     const pwdInput = document.getElementById("stepup-password-input");
+    pwdInput?.addEventListener("input", () => {
+      pwdInput.removeAttribute("aria-invalid");
+      pwdInput.style.removeProperty("border-color");
+      showModalError("");
+    });
 
     if (form) {
       form.addEventListener("submit", async (event) => {
@@ -592,6 +610,9 @@ export function createStepUpController({
         const password = pwdInput ? pwdInput.value : "";
         if (!password) {
           showModalError("Vui lòng nhập mật khẩu để tiếp tục.");
+          pwdInput?.setAttribute("aria-invalid", "true");
+          if (pwdInput) pwdInput.style.borderColor = "#f43f5e";
+          pwdInput?.focus();
           return;
         }
         showModalError("");

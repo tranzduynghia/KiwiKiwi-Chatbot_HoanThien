@@ -10,6 +10,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from app.core.security import redact_secrets
+from app.features.config.validators import sanitize_thinking_budgets
 from app.core.warp_proxy import is_proxy_transport_error, is_transient_disconnect_error
 from app.features.config.repository import ConfigRepository
 from app.features.models.cooldown import ModelCooldownTracker
@@ -45,7 +46,12 @@ class GeminiChatService:
 
     def build_thinking_configs(self, model_id: str, level: str) -> list[tuple[str, types.ThinkingConfig]]:
         """Tạo danh sách ứng viên `ThinkingConfig` tương thích theo từng thế hệ model (2.5 so với 3+)."""
-        budgets = self._config.ask_cfg().get("thinking_budgets") or {"low": 1024, "medium": 8192, "high": 24576}
+        budgets = sanitize_thinking_budgets(self._config.ask_cfg().get("thinking_budgets") or {})
+        overrides = budgets["models"].get(model_id, {})
+        effective = {tier: overrides.get(tier, budgets[tier]) for tier in ("low", "medium", "high")}
+        budget_val = overrides.get(level, budgets.get(level))
+        if budget_val is None:
+            budget_val = max(effective.values()) if level == "xhigh" else effective.get(level, 8192)
         version = version_of(model_id)
         configs: list[tuple[str, types.ThinkingConfig]] = []
         try:
@@ -54,7 +60,11 @@ class GeminiChatService:
                     configs.append(("auto", types.ThinkingConfig(include_thoughts=True)))
                 elif version >= 2.5:
                     configs.append(("auto", types.ThinkingConfig(thinking_budget=-1, include_thoughts=True)))
-            elif version >= 3:
+            elif level in ("low", "medium", "high", "xhigh") and (
+                level in overrides or version < 3 or level == "xhigh"
+            ):
+                configs.append((level, types.ThinkingConfig(thinking_budget=budget_val, include_thoughts=True)))
+            if level != "auto" and version >= 3:
                 for candidate_level in {"medium": ["medium", "high"], "xhigh": ["xhigh", "high"]}.get(level, [level]):
                     try:
                         configs.append(
@@ -62,12 +72,6 @@ class GeminiChatService:
                         )
                     except Exception as exc:
                         log.warning("SDK không nhận thinking_level=%s: %s", candidate_level, exc)
-            elif version >= 2.5:
-                mapped_level = "high" if level == "xhigh" else level
-                budget_val = int(budgets.get(mapped_level, 8192))
-                configs.append(
-                    (mapped_level, types.ThinkingConfig(thinking_budget=budget_val, include_thoughts=True))
-                )
         except Exception as exc:
             log.warning("Không tạo được ThinkingConfig: %s", exc)
         return configs

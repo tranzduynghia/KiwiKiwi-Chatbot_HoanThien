@@ -24,13 +24,21 @@ const ACTIVITY_PREFIX = {
   none: "",
 };
 
-const PREVIEW_ROTATE_MS = 3500;
-
 export function createPresenceCardController({ onConfigSaved }) {
   let selectedStatus = "online";
   let previewRotateStep = 0;
   let previewRotateTimer = null;
   let initialState = null;
+  let rotationIntervalSec = 20;
+
+  function setRotationInterval(value) {
+    const next = Math.max(15, Math.min(3600, Number(value) || 20));
+    if (next !== rotationIntervalSec) stopPreviewRotation();
+    rotationIntervalSec = next;
+    const label = document.getElementById("presence-rotate-label");
+    if (label) label.textContent = `🔄 Luân phiên tự động (mỗi ${rotationIntervalSec}s)`;
+    renderPreview();
+  }
 
   function readFormState() {
     const customEl = document.getElementById("presence-custom-status");
@@ -67,7 +75,7 @@ export function createPresenceCardController({ onConfigSaved }) {
         if (document.hidden) return;
         previewRotateStep = (previewRotateStep + 1) % 2;
         renderPreview();
-      }, PREVIEW_ROTATE_MS);
+      }, rotationIntervalSec * 1000);
     }
   }
 
@@ -136,7 +144,7 @@ export function createPresenceCardController({ onConfigSaved }) {
 
     if (modeHintEl) {
       modeHintEl.textContent = autoRotate
-        ? "Đang bật: Bot sẽ tự đổi qua lại giữa Bong bóng Custom Status và Hoạt động chính mỗi 20 giây."
+        ? `Đang bật: Bot sẽ tự đổi qua lại giữa Bong bóng Custom Status và Hoạt động chính mỗi ${rotationIntervalSec} giây.`
         : "Tắt (mặc định): Gộp thông minh thành 1 bong bóng chữ (Custom Status · Hoạt động) để Discord không ẩn hoạt động chính.";
     }
 
@@ -148,12 +156,12 @@ export function createPresenceCardController({ onConfigSaved }) {
           setCustomBubble(customWrapEl, customTextEl, customVal);
           activityEl.classList.add("hidden");
           activityEl.innerHTML = "";
-          if (modeBadgeEl) modeBadgeEl.textContent = "🔄 Luân phiên 20s · 1/2 Bong bóng";
+          if (modeBadgeEl) modeBadgeEl.textContent = `🔄 Luân phiên ${rotationIntervalSec}s · 1/2 Bong bóng`;
         } else {
           setCustomBubble(customWrapEl, customTextEl, "");
           activityEl.classList.remove("hidden");
           activityEl.innerHTML = `${escapeHtml(prefix)} <strong class="text-slate-200 font-medium">${escapeHtml(textVal)}</strong>`;
-          if (modeBadgeEl) modeBadgeEl.textContent = "🔄 Luân phiên 20s · 2/2 Hoạt động";
+          if (modeBadgeEl) modeBadgeEl.textContent = `🔄 Luân phiên ${rotationIntervalSec}s · 2/2 Hoạt động`;
         }
         return;
       }
@@ -193,6 +201,9 @@ export function createPresenceCardController({ onConfigSaved }) {
   }
 
   function fill(config) {
+    if (config?.security?.presence_interval_sec != null) {
+      setRotationInterval(config.security.presence_interval_sec);
+    }
     const presence = config?.presence || {};
     selectedStatus = STATUS_META[presence.status] ? presence.status : "online";
 
@@ -285,6 +296,7 @@ export function createPresenceCardController({ onConfigSaved }) {
               : "Trạng thái và hoạt động mới sẽ áp dụng trực tiếp lên hồ sơ Discord của bot",
           before: initialState || {},
           after: nextState,
+          labels: { "presence.auto_rotate": `Luân phiên tự động (mỗi ${rotationIntervalSec}s)` },
           confirmLabel: isEnteringDnd
             ? "Xác nhận bật DND bảo trì"
             : isLeavingDnd
@@ -355,5 +367,5 @@ export function createPresenceCardController({ onConfigSaved }) {
     }
   }
 
-  return { fill, syncBotName, bindEvents };
+  return { fill, syncBotName, bindEvents, setRotationInterval };
 }

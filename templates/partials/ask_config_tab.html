@@ -62,19 +62,30 @@
       </div>
 
       <div class="pt-2 border-t border-slate-800">
-        <div class="text-xs text-slate-400 mb-2">Ngân sách token Thinking cho Gemini 2.5 (low / medium / high)</div>
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div class="flex flex-wrap items-end gap-3 mb-3">
+          <div class="flex-1">
+            <label for="ask-tb-model-select" class="block text-xs text-slate-400 mb-1">Ngân sách token Thinking theo Model</label>
+            <select id="ask-tb-model-select" class="inp"><option value="__default__">Chung (Mặc định)</option></select>
+          </div>
+          <button id="ask-tb-reset" type="button" class="btn-primary text-xs" disabled>Kế thừa từ Chung</button>
+        </div>
+        <p id="ask-tb-status" class="text-xs text-slate-400 mb-2" aria-live="polite"></p>
+        <div id="ask-tb-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-4">
           <div>
             <label class="block text-[11px] text-slate-500 mb-1">Low (tokens)</label>
-            <input id="ask-tb-low" type="number" min="128" class="inp" />
+            <input id="ask-tb-low" aria-label="Low (tokens)" type="number" min="1" step="1" class="inp" />
           </div>
           <div>
             <label class="block text-[11px] text-slate-500 mb-1">Medium (tokens)</label>
-            <input id="ask-tb-medium" type="number" min="256" class="inp" />
+            <input id="ask-tb-medium" aria-label="Medium (tokens)" type="number" min="1" step="1" class="inp" />
           </div>
           <div>
             <label class="block text-[11px] text-slate-500 mb-1">High (tokens)</label>
-            <input id="ask-tb-high" type="number" min="512" class="inp" />
+            <input id="ask-tb-high" aria-label="High (tokens)" type="number" min="1" step="1" class="inp" />
+          </div>
+          <div id="ask-tb-xhigh-wrap" class="hidden">
+            <label for="ask-tb-xhigh" class="block text-[11px] text-slate-500 mb-1">XHigh (tokens)</label>
+            <input id="ask-tb-xhigh" type="number" min="1" step="1" class="inp" disabled />
           </div>
         </div>
       </div>

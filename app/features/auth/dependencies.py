@@ -26,7 +26,7 @@ STEP_UP_IDLE_SECONDS = 60
 STEP_UP_DETAIL = "STEP_UP_REQUIRED"
 DEFAULT_SESSION_MAX_AGE = 60 * 60 * 24  # 24 giờ (mặc định an toàn)
 OAUTH_STATE_MAX_AGE = 300  # 5 phút
-UNAUTHORIZED_LOGIN_URL = "/login#unauthorized"
+UNAUTHORIZED_LOGIN_URL = "/login#forbidden"
 MAX_REVOKED_SESSIONS = 2048
 
 
@@ -106,13 +106,13 @@ class AuthDependencies:
         username = str(user.get("username") or user.get("display_name") or "unknown")
         label = f"{uid} ({username})" if uid else username
         reasons = {
-            "blacklisted": "403 Unauthorized - Tài khoản trong Blacklist",
-            "blacklist_unavailable": "403 Unauthorized - Không xác nhận được Blacklist",
+            "blacklisted": "403 Forbidden - Tài khoản trong Blacklist",
+            "blacklist_unavailable": "403 Forbidden - Không xác nhận được Blacklist",
         }
         tz_name, _ = resolve_request_timezone(request.headers)
         await self._login_history_repo.record_attempt(
             username=label, status="failed",
-            failure_reason=reasons.get(reason, "403 Unauthorized - Không có quyền truy cập"),
+            failure_reason=reasons.get(reason, "403 Forbidden - Không có quyền truy cập"),
             auth_method=str(user.get("auth_type") or "password"),
             ip_address=extract_client_ip(request),
             country_code=extract_cf_country(request.headers), client_timezone=tz_name,
@@ -160,8 +160,10 @@ class AuthDependencies:
     def is_section_locked(self, section: str) -> bool:
         """Kiểm tra mục có đang bật khóa Step-up hay không (`dashboard_settings` luôn khóa cứng)."""
         key = str(section or "").strip().lower()
-        if key in ("dashboard_settings", "security"):
+        if key in ("dashboard_settings", "dashboard-settings", "security"):
             return True
+        if key == "temp-page":
+            key = "temp"
         return key in self.get_locked_sections()
 
     @staticmethod

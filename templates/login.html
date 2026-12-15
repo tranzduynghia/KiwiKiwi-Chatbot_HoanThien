@@ -55,12 +55,12 @@
     </div>
 
     <section id="unauthorized-view" class="hidden text-center" aria-labelledby="unauthorized-title">
-      <h2 id="unauthorized-title" class="text-xl font-bold text-rose-400 mb-3">403 Unauthorized</h2>
+      <h2 id="unauthorized-title" class="text-xl font-bold text-rose-400 mb-3">403 Forbidden</h2>
       <p class="text-sm text-[#8b95a7] mb-6">Không có quyền truy cập - Vui lòng liên hệ Nhà phát triển.</p>
-      <form id="unauthorized-login-form" method="post" action="/auth/logout">
-        <button id="unauthorized-login-btn" type="submit" class="btn-primary w-full py-2.5 text-sm">Đăng nhập</button>
-      </form>
-      <p id="unauthorized-error" class="hidden text-sm text-rose-400 mt-3" role="alert"></p>
+      <a id="unauthorized-login-btn" href="/logout?redirect=/login"
+         referrerpolicy="same-origin"
+         class="btn-primary w-full py-2.5 text-sm inline-flex items-center justify-center"
+         style="transition: none; animation: none;">Đăng xuất và về trang đăng nhập</a>
     </section>
 
     <div id="normal-login-view" class="hidden">
@@ -81,7 +81,7 @@
     <div id="client-error" class="hidden mb-4 p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm"></div>
 
     {# Biểu mẫu đăng nhập bằng tên đăng nhập và mật khẩu #}
-    <form id="login-form" class="space-y-4">
+    <form id="login-form" novalidate class="space-y-4">
       <div>
         <label class="block text-xs font-medium text-[#8b95a7] mb-1.5" for="username">Tên đăng nhập</label>
         <input

@@ -6,7 +6,7 @@
 import { apiRequest, escapeHtml, showToast } from "../../core/api.js";
 import { confirmSaveChanges, showConfirmModal } from "../../core/confirmSave.js";
 import { closeModalAnimated, openModalAnimated } from "../../core/modalTransition.js";
-import { createLegalQuill, sanitizeLegalHref } from "./legalQuill.js";
+import { createLegalQuill, loadLegalContentFonts, sanitizeLegalHref } from "./legalQuill.js";
 
 const TOS_VERSION_RE = /^v\d+\.\d+(?:\.\d+)?$/;
 const ALLOWED_PREVIEW_TAGS = new Set([
@@ -184,7 +184,9 @@ export function createLegalCmsTabController({
       tooltip.preview.removeAttribute("href");
       tooltip.preview.textContent = "";
     }
-    editor.clipboard.dangerouslyPasteHTML(sanitizePreviewHtml(html), "silent");
+    const safeHtml = sanitizePreviewHtml(html);
+    loadLegalContentFonts(safeHtml);
+    editor.clipboard.dangerouslyPasteHTML(safeHtml, "silent");
     editor.history.clear();
     updateCharCount();
   }

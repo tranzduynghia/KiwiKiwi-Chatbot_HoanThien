@@ -107,9 +107,9 @@ const ERROR_CODE_MESSAGES = {
     err.status = 403;
     throw err;
   }
-  if (response.status === 403 && response.headers.get("x-auth-redirect") === "/login#unauthorized") {
-    window.location.replace("/login#unauthorized");
-    const err = new Error("403 Unauthorized - Không có quyền truy cập.");
+  if (response.status === 403 && response.headers.get("x-auth-redirect") === "/login#forbidden") {
+    window.location.replace("/login#forbidden");
+    const err = new Error("403 Forbidden - Không có quyền truy cập.");
     err.status = 403;
     throw err;
   }

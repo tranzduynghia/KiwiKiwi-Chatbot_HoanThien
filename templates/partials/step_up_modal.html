@@ -21,7 +21,7 @@
             Xác thực lại để mở khóa
           </h3>
           <p id="stepup-modal-subtitle" class="text-xs stepup-text-muted mt-0.5 leading-relaxed">
-            Mục này yêu cầu xác nhận danh tính và sẽ tự khóa sau 60 giây không thao tác.
+            Mục này yêu cầu xác nhận danh tính và sẽ tự khóa sau <span data-stepup-timeout>{{ step_up_cooldown_sec or 60 }}</span> giây không thao tác.
           </p>
         </div>
       </div>
@@ -38,13 +38,13 @@
     <div class="px-5 py-4 space-y-4">
       <div class="stepup-callout px-3.5 py-2.5 text-xs leading-relaxed">
         Đang mở khóa mục: <strong id="stepup-target-label" class="stepup-text-primary">Phân quyền &amp; Admin</strong>
-        · Phiên mở khóa tự hủy hoàn toàn khỏi bộ nhớ và DOM sau <strong>60 giây</strong> nhàn rỗi.
+        · Phiên mở khóa tự hủy hoàn toàn khỏi bộ nhớ và DOM sau <strong><span data-stepup-timeout>{{ step_up_cooldown_sec or 60 }}</span> giây</strong> nhàn rỗi.
       </div>
 
       <div id="stepup-error" class="hidden stepup-callout-danger px-3.5 py-2.5 text-xs" role="alert"></div>
 
       {# Nhánh xác thực bằng mật khẩu cho tài khoản Dashboard truyền thống #}
-      <form id="stepup-password-form" class="space-y-3 {{ '' if user.auth_type == 'password' else 'hidden' }}">
+      <form id="stepup-password-form" novalidate class="space-y-3 {{ '' if user.auth_type == 'password' else 'hidden' }}">
         <div>
           <label for="stepup-password-input" class="block text-xs font-medium stepup-text-muted mb-1.5">
             Mật khẩu tài khoản <span class="font-mono stepup-text-primary">{{ user.username }}</span>

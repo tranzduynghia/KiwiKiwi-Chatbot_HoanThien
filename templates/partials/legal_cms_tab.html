@@ -68,7 +68,7 @@
       </div>
       <h4 class="text-base font-semibold stepup-text-primary">Trang nháp (/temp) đang được khóa</h4>
       <p class="text-xs stepup-text-muted leading-relaxed">
-        Nội dung nháp được bảo vệ bởi Step-up Auth (tự xóa DOM &amp; khóa sau 60 giây nhàn rỗi). Vui lòng xác thực lại để xem và chỉnh sửa.
+        Nội dung nháp được bảo vệ bởi Step-up Auth (tự xóa DOM &amp; khóa sau <span data-stepup-timeout>{{ step_up_cooldown_sec or 60 }}</span> giây nhàn rỗi). Vui lòng xác thực lại để xem và chỉnh sửa.
       </p>
       <button type="button" id="btn-unlock-temp-draft" class="btn-primary stepup-btn-radius text-xs">
         🔓 Xác thực để mở khóa /temp

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import re
+from html.parser import HTMLParser
 from typing import Optional
 from urllib.parse import quote_plus
 
@@ -66,7 +67,7 @@ _COLOR_RE = re.compile(
     r"^(?:#[0-9a-fA-F]{3,8}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d+)\s*\)|[a-zA-Z]{3,20})$"
 )
 _EMPTY_INLINE_RE = re.compile(r"<(strong|b|em|i|u|s|span)(?:\s+[^>]*)?>\s*</\1>", re.IGNORECASE)
-_STYLE_FONT_FAMILY_RE = re.compile(r"font-family\s*:\s*([^;\"]+)", re.IGNORECASE)
+_STYLE_FONT_FAMILY_RE = re.compile(r"(?:^|;)\s*font-family\s*:\s*([^;]+)", re.IGNORECASE)
 
 BUILTIN_NON_GOOGLE_FAMILIES = frozenset({
     "inter",
@@ -241,16 +242,27 @@ def extract_google_font_families(sanitized_html: Optional[str]) -> list[str]:
         return []
     found: list[str] = []
     seen: set[str] = set()
-    for match in _STYLE_FONT_FAMILY_RE.finditer(html.unescape(str(sanitized_html))):
-        for part in match.group(1).split(","):
-            name = part.strip().strip('"').strip("'").strip()
-            if not name or not _SAFE_FONT_TOKEN_RE.fullmatch(name):
-                continue
-            low = name.lower()
-            if low in BUILTIN_NON_GOOGLE_FAMILIES or low in seen:
-                continue
-            seen.add(low)
-            found.append(name)
+    class FontParser(HTMLParser):
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            for attr, value in attrs:
+                if attr != "style" or not value:
+                    continue
+                for match in _STYLE_FONT_FAMILY_RE.finditer(value):
+                    safe_family = _sanitize_font_family(match.group(1))
+                    for part in safe_family.split(","):
+                        name = part.strip().strip('"').strip("'").strip()
+                        low = name.lower()
+                        if not name or low in BUILTIN_NON_GOOGLE_FAMILIES or low in seen:
+                            continue
+                        if len(found) >= 8:
+                            return
+                        seen.add(low)
+                        found.append(name)
+
+    # Parse đúng ranh giới thuộc tính, kể cả tên font được bao bằng &quot;.
+    parser = FontParser(convert_charrefs=True)
+    parser.feed(str(sanitized_html)[:48000])
+    parser.close()
     return found
 
 
