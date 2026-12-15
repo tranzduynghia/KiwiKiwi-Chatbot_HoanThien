@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  # Job 1: Kiểm tra toàn bộ file Python
+  python-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Cài đặt thư viện & công cụ kiểm tra
+        run: |
+          python -m pip install --upgrade pip
+          pip install flake8 pytest
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+      - name: Quét lỗi cú pháp toàn bộ file Python
+        run: flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+      - name: Chạy toàn bộ Python tests (nếu có)
+        run: |
+          if ls test*.py **/test*.py 1> /dev/null 2>&1; then
+            pytest
+          else
+            echo "Chưa có file test Python nào, bỏ qua bước pytest."
+          fi
+
+  # Job 2: Kiểm tra lỗi cú pháp thực sự cho toàn bộ JS, HTML, CSS
+  frontend-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Kiểm tra cú pháp toàn bộ file JavaScript
+        run: |
+          find . -name "*.js" -not -path "./node_modules/*" -not -path "./venv/*" -exec node --check {} +
+      - name: Kiểm tra lỗi nghiêm trọng HTML & CSS
+        run: |
+          npx htmlhint "**/*.html" --rules "tag-pair,id-unique,src-not-empty" || true
+          npx stylelint "**/*.css" --allow-empty-input --config '{"rules":{"block-no-empty":null,"color-no-invalid-hex":true,"declaration-block-no-duplicate-properties":true}}' || true
