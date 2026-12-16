@@ -135,6 +135,8 @@ function installFontPickerStyles() {
       cursor:not-allowed!important;opacity:.45;filter:none;
     }
     .legal-google-font-picker .legal-font-quick button { max-width:100%;overflow-wrap:anywhere; }
+    .legal-google-font-picker input[aria-invalid="true"] { border-color:#f43f5e!important; }
+    .legal-google-font-picker [role="status"][data-error] { color:#f43f5e; }
     .legal-google-font-picker [hidden] { display:none!important; }
   `;
   document.head.appendChild(style);
@@ -200,17 +202,6 @@ function parseFontInput(raw) {
 
 export { parseFontInput as parseGoogleFontInput };
 
-async function diagnoseGoogleFontStylesheet(url, families) {
-  if (navigator.onLine === false) return new Error(GOOGLE_FONT_ERROR.network);
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    if (response.status === 400 || response.status === 404) return missingGoogleFont(families.join(", "));
-  } catch {
-    return new Error(GOOGLE_FONT_ERROR.network);
-  }
-  return new Error(GOOGLE_FONT_ERROR.generic);
-}
-
 function loadGoogleFontStylesheet(families) {
   const url = fontStylesheet(families);
   if (fontLoads.has(url)) return fontLoads.get(url);
@@ -218,7 +209,6 @@ function loadGoogleFontStylesheet(families) {
   const promise = new Promise((resolve, reject) => {
     const existing = Array.from(document.head.querySelectorAll('link[rel="stylesheet"]')).find((link) => link.href === url);
     if (existing?.sheet) { resolve(); return; }
-    if (navigator.onLine === false) { reject(new Error(GOOGLE_FONT_ERROR.network)); return; }
     const link = existing || document.createElement("link");
     const timer = setTimeout(onError, 12000);
     function cleanup() {
@@ -227,10 +217,10 @@ function loadGoogleFontStylesheet(families) {
       link.removeEventListener("error", onError);
     }
     function onLoad() { cleanup(); resolve(); }
-    async function onError() {
+    function onError() {
       cleanup();
       link.remove();
-      reject(await diagnoseGoogleFontStylesheet(url, families));
+      reject(new Error(navigator.onLine === false ? GOOGLE_FONT_ERROR.network : GOOGLE_FONT_ERROR.generic));
     }
     link.addEventListener("load", onLoad);
     link.addEventListener("error", onError);
@@ -258,7 +248,7 @@ async function loadGoogleFontPreview(families) {
           faces = await document.fonts.load(`400 18px "${name}"`, "Tiếng Việt");
         } catch {
           if (navigator.onLine === false) throw new Error(GOOGLE_FONT_ERROR.network);
-          throw missingGoogleFont(name);
+          throw new Error(GOOGLE_FONT_ERROR.generic);
         }
         if (!faces.length) throw missingGoogleFont(name);
       })),
@@ -320,8 +310,11 @@ function updatePreviewBox(preview, name) {
   preview.style.fontFamily = name ? `'${name}', sans-serif` : "";
 }
 
-function setPickerStatus(status, message = "") {
+function setPickerStatus(status, input, message = "", isError = false) {
   status.textContent = message;
+  status.toggleAttribute("data-error", isError);
+  if (isError) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
 }
 
 function mountGoogleFontPicker(editor, toolbar) {
@@ -386,44 +379,27 @@ function mountGoogleFontPicker(editor, toolbar) {
     updatePreviewBox(preview, hovered?.name || selected);
   }
   async function resolvePreview(rawInput, isCurrent) {
-    let parsed;
     try {
-      parsed = parseFontInput(rawInput);
+      const parsed = parseFontInput(rawInput);
       await loadGoogleFontPreview(parsed.families);
       return parsed;
     } catch (error) {
-      if (error.message === GOOGLE_FONT_ERROR.network || !isCurrent()) throw error;
       const normalized = normalizeGoogleFontName(rawInput);
-      const [canonical] = parsed && /^[A-Za-z0-9 _-]+$/.test(rawInput.trim())
-        ? suggestFonts(rawInput, savedFonts) : [];
-      const key = searchKey(rawInput);
-      const alias = canonical && (searchKey(canonical) === key
-        || ["tiktok", "viet", "vietnam", "jakarta", "jetbrains"].includes(key)) ? canonical : "";
-      let failure = error;
-      for (const candidate of new Set([normalized, alias])) {
-        if (!candidate || candidate === parsed?.families[0]) continue;
-        try {
-          const fallback = parseFontInput(candidate);
-          await loadGoogleFontPreview(fallback.families);
-          return fallback;
-        } catch (fallbackError) {
-          failure = fallbackError;
-          if (failure.message === GOOGLE_FONT_ERROR.network || !isCurrent()) break;
-        }
-      }
-      throw failure;
+      if (!normalized || error.message === GOOGLE_FONT_ERROR.network || !isCurrent()) throw error;
+      const fallback = parseFontInput(normalized);
+      await loadGoogleFontPreview(fallback.families);
+      return fallback;
     }
   }
-  async function updatePreview() {
+  async function updatePreview(rawInput, hasSuggestions) {
     const token = ++revision;
     const isCurrent = () => token === revision && picker.isConnected;
-    const rawInput = input.value;
     selected = "";
     apply.disabled = true;
     renderPreview();
-    setPickerStatus(status);
-    if (!rawInput.trim()) return;
-    setPickerStatus(status, "Đang tải phông chữ…");
+    setPickerStatus(status, input);
+    if (!rawInput) return;
+    setPickerStatus(status, input, "Đang tải phông chữ…");
     try {
       const parsed = await resolvePreview(rawInput, isCurrent);
       if (!isCurrent()) return;
@@ -438,21 +414,21 @@ function mountGoogleFontPicker(editor, toolbar) {
         }
       });
       writeSavedFonts(savedFonts);
-      setPickerStatus(status, `Xem trước: ${selected}${families.length > 1 ? ` · Đã tải ${families.length} phông` : ""}`);
+      setPickerStatus(status, input, `Xem trước: ${selected}${families.length > 1 ? ` · Đã tải ${families.length} phông` : ""}`);
       apply.disabled = false;
     } catch (error) {
       if (!isCurrent()) return;
       selected = "";
       apply.disabled = true;
-      setPickerStatus(status, error.message || GOOGLE_FONT_ERROR.generic);
+      if (hasSuggestions) setPickerStatus(status, input);
+      else setPickerStatus(status, input, error.message || GOOGLE_FONT_ERROR.generic, true);
     }
   }
   function chooseFont(name) {
     clearTimeout(debounce);
-    quick.hidden = true;
     hovered = null;
     input.value = name;
-    updatePreview();
+    updatePreview(name, true);
   }
   function startHoverPreview(name) {
     const hover = { name };
@@ -473,8 +449,10 @@ function mountGoogleFontPicker(editor, toolbar) {
   }
   function searchAndPreview() {
     const query = input.value.trim();
-    showSuggestions(query ? suggestFonts(query, savedFonts) : randomFontSuggestions(savedFonts));
-    updatePreview();
+    const suggestions = query ? suggestFonts(query, savedFonts) : randomFontSuggestions(savedFonts);
+    showSuggestions(suggestions);
+    const exactMatch = suggestions.find((name) => name.toLowerCase() === query.toLowerCase());
+    updatePreview(suggestions.length ? exactMatch : query, suggestions.length > 0);
   }
   input.addEventListener("input", () => {
     revision++;
@@ -483,7 +461,7 @@ function mountGoogleFontPicker(editor, toolbar) {
     quick.hidden = true;
     renderPreview();
     apply.disabled = true;
-    setPickerStatus(status, input.value.trim() ? "Đang tìm kiếm..." : "");
+    setPickerStatus(status, input, input.value.trim() ? "Đang tìm kiếm..." : "");
     clearTimeout(debounce);
     debounce = setTimeout(searchAndPreview, 450);
   });
@@ -525,7 +503,7 @@ function mountGoogleFontPicker(editor, toolbar) {
     if (picker.open) {
       savedRange = editor.getSelection() || savedRange;
       savedFonts = readSavedFonts();
-      showSuggestions(randomFontSuggestions(savedFonts));
+      if (!input.value.trim()) showSuggestions(randomFontSuggestions(savedFonts));
       repositionPanel();
       viewportListeners = new AbortController();
       const options = { passive: true, signal: viewportListeners.signal };
