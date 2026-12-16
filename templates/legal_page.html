@@ -20,11 +20,11 @@
   <link rel="stylesheet" href="/static/css/tailwind.css?v={{ asset_version }}" />
   <link rel="stylesheet" href="/static/css/dashboard.css?v={{ asset_version }}" />
 </head>
-<body class="ox-body min-h-screen flex flex-col">
+<body class="ox-body min-h-screen supports-[height:100dvh]:min-h-dvh flex flex-col">
   {# Thanh tiêu đề công khai gọn gàng kèm nút chuyển 3 giao diện Normal / Dark / Light #}
-  <header class="ox-topbar sticky top-0 z-30 px-4 sm:px-6">
-    <div class="max-w-4xl w-full mx-auto flex items-center justify-between gap-3">
-      <a href="/legal" class="flex items-center gap-2.5 min-w-0">
+  <header class="ox-topbar !h-auto !min-h-16 !px-0">
+    <div class="max-w-4xl w-full min-w-0 mx-auto flex flex-wrap items-center justify-between gap-x-2 gap-y-2 px-3 xs:px-4 fold:px-6 py-2">
+      <a href="/legal" class="flex flex-[1_1_8rem] items-center gap-2 min-w-0">
         {% if bot_avatar_url %}
         <img
           src="{{ bot_avatar_url }}"
@@ -36,11 +36,11 @@
         {% endif %}
         <div class="min-w-0">
           <div class="text-sm font-bold tracking-tight truncate">{{ bot_display_name or 'KiwiKiwi' }}</div>
-          <div class="text-[10px] text-[var(--text-secondary)] truncate">Trung tâm Pháp lý &amp; Điều khoản</div>
+          <div class="text-[10px] text-[var(--text-secondary)]">Trung tâm Pháp lý &amp; Điều khoản</div>
         </div>
       </a>
 
-      <div class="flex items-center gap-2.5 shrink-0">
+      <div class="flex flex-wrap items-center gap-2.5 max-w-full">
         <div class="ox-theme-switcher" role="group" aria-label="Chọn giao diện hiển thị">
           <button type="button" class="ox-theme-btn" data-theme-option="normal" aria-pressed="true">Normal</button>
           <button type="button" class="ox-theme-btn" data-theme-option="dark" aria-pressed="false">Dark</button>
@@ -52,19 +52,19 @@
   </header>
 
   {# Nội dung chính trang pháp lý công khai #}
-  <main class="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
+  <main class="flex-1 min-w-0 max-w-4xl w-full mx-auto px-3 xs:px-4 fold:px-6 py-5 fold:py-8 space-y-4 fold:space-y-6 [overflow-wrap:anywhere]">
     {% if is_temp_draft %}
     <div class="px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-300 text-xs flex flex-wrap items-center justify-between gap-2">
       <span>📝 <strong>Bản nháp nội bộ (/temp)</strong> — Chỉ người dùng đã xác thực mới xem được, ẩn hoàn toàn khỏi công chúng &amp; công cụ tìm kiếm.</span>
       <a href="/dashboard#legal" class="underline hover:opacity-80">← Quay lại Dashboard CMS</a>
     </div>
     {% else %}
-    {# Thanh điều hướng 1 hàng giữa 5 tài liệu pháp lý (cuộn ngang mượt trên màn hình hẹp) #}
-    <nav class="flex items-center gap-2 flex-nowrap overflow-x-auto pb-1" aria-label="Tài liệu pháp lý">
+    {# Thanh điều hướng giữa 5 tài liệu pháp lý #}
+    <nav class="flex flex-wrap items-center gap-2 pb-1" aria-label="Tài liệu pháp lý">
       {% for item in nav_items %}
       <a
         href="{{ item.path }}"
-        class="whitespace-nowrap shrink-0 px-3.5 py-2 rounded-lg text-sm font-medium border transition-colors duration-150 {{ 'bg-rose-600 text-white border-rose-500 shadow-sm' if item.key == active_key else 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]' }}"
+        class="max-w-full px-2.5 xs:px-3.5 py-2 rounded-lg text-sm font-medium border transition-colors duration-150 {{ 'bg-rose-600 text-white border-rose-500 shadow-sm' if item.key == active_key else 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]' }}"
       >
         {{ item.label }}
       </a>
@@ -73,7 +73,7 @@
     {% endif %}
 
     {# Thẻ nội dung tài liệu hiện hành kèm phiên bản ToS và mốc cập nhật theo CF-Timezone #}
-    <article class="card p-6 sm:p-8 space-y-6">
+    <article class="card min-w-0 p-4 xs:p-5 fold:p-8 space-y-6">
       <div class="border-b border-[var(--border-subtle)] pb-5 space-y-3">
         <div class="flex flex-wrap items-center gap-2">
           <span class="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/35">
@@ -94,7 +94,7 @@
         {# Thanh thông tin tác giả cập nhật gần nhất kèm avatar Discord/mặc định & mốc giờ theo IP người xem #}
         <div class="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)] pt-1">
           <span class="font-medium">Author:</span>
-          <span class="inline-flex items-center gap-1.5">
+          <span class="inline-flex min-w-0 items-center gap-1.5">
             {% if doc.updated_by_avatar_url %}
             <img
               src="{{ doc.updated_by_avatar_url }}"
@@ -121,7 +121,7 @@
               </svg>
             </span>
             {% endif %}
-            <strong class="font-semibold text-[var(--text-primary)]">{{ doc.updated_by_name or 'Hệ thống KiwiKiwi' }}</strong>
+            <strong class="min-w-0 font-semibold text-[var(--text-primary)]">{{ doc.updated_by_name or 'Hệ thống KiwiKiwi' }}</strong>
           </span>
           {% if doc.updated_at_utc %}
           <span>

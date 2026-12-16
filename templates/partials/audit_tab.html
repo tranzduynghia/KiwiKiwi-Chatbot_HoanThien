@@ -1,14 +1,14 @@
 {# Tab Nhật ký chỉnh sửa (Audit Log) kèm Avatar Discord và Modal so sánh thay đổi chi tiết #}
-<section id="tab-audit" class="tab-panel hidden space-y-5">
+<section id="tab-audit" class="tab-panel hidden min-w-0 max-w-full space-y-5">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div>
       <h2 class="text-lg font-semibold text-white">Nhật ký chỉnh sửa (Audit Log)</h2>
       <p class="text-xs text-[#8b95a7]">Theo dõi mọi thay đổi cấu hình, model và phân quyền (tự ẩn trường nhạy cảm)</p>
     </div>
-    <div class="flex flex-wrap items-center gap-2">
-      <div id="audit-stepup-bar" class="flex items-center gap-2"></div>
-      <div id="audit-lockable-header-actions" class="flex items-center gap-2">
-        <select id="audit-section-filter" class="inp min-w-[205px] w-auto py-1.5 text-xs">
+    <div class="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
+      <div id="audit-stepup-bar" class="flex min-w-0 flex-wrap items-center gap-2"></div>
+      <div id="audit-lockable-header-actions" class="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
+        <select id="audit-section-filter" class="inp min-w-0 max-w-full w-full sm:w-auto py-1.5 text-xs">
           <option value="">Tất cả chuyên mục</option>
           <option value="ask">Cấu hình /ask</option>
           <option value="prompt">System Instruction</option>
@@ -28,8 +28,8 @@
 
   <div id="audit-lockable-body" class="space-y-5">
     {# Bảng danh sách nhật ký chỉnh sửa (cố định tối đa 5 dòng/trang, giữ min-height tránh nhảy layout khi chuyển trang) #}
-  <div class="card p-5 space-y-4">
-    <div id="audit-table-wrap" class="overflow-x-auto min-h-[305px]">
+  <div class="card min-w-0 p-3 sm:p-5 space-y-4">
+    <div id="audit-table-wrap" class="overflow-x-auto max-w-full min-h-[305px]">
       <table class="w-full text-left text-xs border-collapse">
         <thead>
           <tr class="border-b border-[#1e232e] text-[#8b95a7]">
@@ -58,7 +58,7 @@
           Tổng: 0 bản ghi
         </span>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
         <button
           id="btn-audit-prev"
           type="button"
@@ -107,7 +107,7 @@
       <div id="audit-detail-meta" class="ox-modal-meta px-4 py-3 border-b space-y-1.5 text-xs"></div>
 
       {# Bảng so sánh từng trường: Trường cấu hình | Giá trị gốc -> Giá trị mới #}
-      <div id="audit-detail-diff" class="ox-modal-body p-4 overflow-y-auto flex-1"></div>
+      <div id="audit-detail-diff" class="ox-modal-body min-w-0 max-w-full flex-1 p-4 overflow-auto"></div>
     </div>
   </div>
 </section>

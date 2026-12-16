@@ -1,5 +1,5 @@
 {# Tab Tra cứu & duyệt toàn bộ nội dung phiên chat từ MongoDB Atlas (Zero DOM khi khóa) #}
-<section id="tab-sessions" class="tab-panel hidden space-y-5">
+<section id="tab-sessions" class="tab-panel hidden min-w-0 max-w-full space-y-5">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div>
       <h2 class="text-lg font-semibold stepup-text-primary">Tra cứu &amp; duyệt phiên chat</h2>
@@ -12,7 +12,7 @@
   </div>
 
   {# Vùng chứa nội dung động — bị xóa sạch hoàn toàn bằng replaceChildren() khi khóa #}
-  <div id="sessions-content-root" class="space-y-5"></div>
+  <div id="sessions-content-root" class="min-w-0 max-w-full space-y-5 has-[>table]:overflow-x-auto [&_:has(>table)]:max-w-full [&_:has(>table)]:overflow-x-auto [&_.flex:has(>input,>select,>button)]:flex-wrap"></div>
 
   {# Vùng chứa Modal xem chi tiết phiên chat — bị hủy hoàn toàn khi khóa #}
   <div id="sessions-modal-root"></div>

@@ -170,12 +170,16 @@ body.ox-body {
 
 .ox-shell {
   display: flex;
+  max-width: 100%;
   min-height: 100vh;
+  min-height: 100dvh;
   background-color: var(--ox-bg);
 }
 
 .ox-sidebar {
   width: var(--ox-sidebar-width);
+  height: 100vh;
+  height: 100dvh;
   flex-shrink: 0;
   background-color: var(--ox-sidebar);
   border-right: 1px solid var(--ox-border);
@@ -183,7 +187,6 @@ body.ox-body {
   flex-direction: column;
   position: fixed;
   top: 0;
-  bottom: 0;
   left: 0;
   z-index: 40;
   transition: transform 0.22s ease, width 0.22s ease;
@@ -192,6 +195,7 @@ body.ox-body {
 .ox-main-wrapper {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
   margin-left: var(--ox-sidebar-width);
   display: flex;
   flex-direction: column;
@@ -217,8 +221,9 @@ body.sidebar-collapsed .ox-main-wrapper {
   transition: opacity 0.2s ease;
 }
 
-@media (max-width: 1023px) {
+@media (width < 1024px) {
   .ox-sidebar {
+    max-width: calc(100% - 2rem);
     transform: translateX(-100%);
   }
   .ox-main-wrapper {
@@ -236,6 +241,7 @@ body.sidebar-collapsed .ox-main-wrapper {
 /* Khối thương hiệu góc trên bên trái */
 .ox-brand {
   height: 64px;
+  flex-shrink: 0;
   padding: 0 20px;
   display: flex;
   align-items: center;
@@ -253,11 +259,13 @@ body.sidebar-collapsed .ox-main-wrapper {
 /* Mục điều hướng Sidebar */
 .ox-nav {
   flex: 1;
+  min-height: 0;
   padding: 16px 12px;
   display: flex;
   flex-direction: column;
   gap: 4px;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .tab-btn {
@@ -307,23 +315,42 @@ body.sidebar-collapsed .ox-main-wrapper {
 
 /* Thanh Topbar cố định */
 .ox-topbar {
-  height: 64px;
+  min-height: 64px;
+  min-width: 0;
   position: sticky;
   top: 0;
   z-index: 30;
   background-color: rgba(14, 17, 23, 0.92);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--ox-border);
-  padding: 0 22px;
+  padding-inline: clamp(0.75rem, 2.5vw, 1.375rem);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: clamp(0.5rem, 2vw, 1rem);
+}
+
+.ox-main-wrapper .ox-topbar {
+  flex-wrap: wrap;
+  padding-block: 0.375rem;
+}
+
+.ox-main-wrapper .ox-topbar > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 360px) {
+  .ox-main-wrapper .ox-topbar > .flex {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
 }
 
 .ox-icon-btn {
   width: 34px;
   height: 34px;
+  flex-shrink: 0;
   border-radius: 8px;
   background-color: #161b24;
   border: 1px solid var(--ox-border);
@@ -496,7 +523,7 @@ body.sidebar-collapsed .ox-main-wrapper {
 /* Lưới 6 thẻ KPI tự động co giãn số cột (không cắt chữ khi phóng to hoặc thu hẹp) */
 .ox-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
   gap: 12px;
 }
 
@@ -589,7 +616,7 @@ body.sidebar-collapsed .ox-main-wrapper {
   height: 196px;
   display: flex;
   align-items: flex-end;
-  gap: 14px;
+  gap: clamp(0.25rem, 1.5vw, 0.875rem);
   padding: 16px 8px 0 34px;
 }
 
@@ -742,6 +769,21 @@ body.sidebar-collapsed .ox-main-wrapper {
   transition: opacity 200ms ease-out, transform 200ms ease-out;
 }
 
+.ox-modal-backdrop,
+.stepup-modal-backdrop {
+  height: 100vh;
+  height: 100dvh;
+}
+
+.ox-modal-panel,
+.stepup-modal-panel {
+  min-width: 0;
+  max-height: 85vh;
+  max-height: 85dvh;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
 .ox-modal-backdrop.is-open .ox-modal-panel {
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
@@ -820,7 +862,7 @@ body.sidebar-collapsed .ox-main-wrapper {
 }
 
 .ox-theme-btn {
-  padding: 4px 8px;
+  padding: 4px clamp(0.25rem, 2vw, 0.5rem);
   border-radius: 7px;
   font-size: 11px;
   font-weight: 500;
@@ -1138,6 +1180,7 @@ html[data-theme="light"] .text-violet-300 {
 }
 
 .ox-modal-body {
+  min-height: 0;
   background-color: var(--bg-base);
   color: var(--text-primary);
 }
@@ -1411,7 +1454,15 @@ html[data-theme="light"] .presence-status-btn[data-selected="true"] {
 }
 
 .ox-legal-prose {
+  min-width: 0;
+  max-width: 100%;
   overflow-wrap: anywhere;
+}
+
+.ox-legal-prose :is(pre, table) {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .ox-legal-prose h1 {
@@ -1490,14 +1541,14 @@ html[data-theme="light"] .presence-status-btn[data-selected="true"] {
 .ox-legal-prose .ql-align-right { text-align: right; }
 .ox-legal-prose .ql-align-justify { text-align: justify; }
 /* Semantic HTML uses native lists, so we only restore Quill's indent classes. */
-.ox-legal-prose .ql-indent-1 { margin-inline-start: 3em; }
-.ox-legal-prose .ql-indent-2 { margin-inline-start: 6em; }
-.ox-legal-prose .ql-indent-3 { margin-inline-start: 9em; }
-.ox-legal-prose .ql-indent-4 { margin-inline-start: 12em; }
-.ox-legal-prose .ql-indent-5 { margin-inline-start: 15em; }
-.ox-legal-prose .ql-indent-6 { margin-inline-start: 18em; }
-.ox-legal-prose .ql-indent-7 { margin-inline-start: 21em; }
-.ox-legal-prose .ql-indent-8 { margin-inline-start: 24em; }
+.ox-legal-prose .ql-indent-1 { margin-inline-start: min(3em, 6%); }
+.ox-legal-prose .ql-indent-2 { margin-inline-start: min(6em, 12%); }
+.ox-legal-prose .ql-indent-3 { margin-inline-start: min(9em, 18%); }
+.ox-legal-prose .ql-indent-4 { margin-inline-start: min(12em, 24%); }
+.ox-legal-prose .ql-indent-5 { margin-inline-start: min(15em, 30%); }
+.ox-legal-prose .ql-indent-6 { margin-inline-start: min(18em, 36%); }
+.ox-legal-prose .ql-indent-7 { margin-inline-start: min(21em, 42%); }
+.ox-legal-prose .ql-indent-8 { margin-inline-start: min(24em, 48%); }
 
 
 

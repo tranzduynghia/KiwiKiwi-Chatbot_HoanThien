@@ -2,3 +2,14 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  html {
+    overflow-x: clip;
+  }
+
+  body,
+  :where(input, select, textarea, iframe) {
+    max-width: 100%;
+  }
+}

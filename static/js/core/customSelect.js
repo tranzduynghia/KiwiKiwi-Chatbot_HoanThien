@@ -1,7 +1,4 @@
 /* Dropdown dùng chung cho biểu mẫu và bộ lọc. */
-const NATIVE_VALUE_DESC = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
-const NATIVE_INDEX_DESC = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex");
-
 let activeInstance = null;
 let globalObserverInitialized = false;
 let globalListenersInitialized = false;
@@ -27,10 +24,9 @@ function getSelectedLabel(selectEl) {
 }
 
 function copyLayoutClasses(selectEl, wrapEl) {
-  const layoutPrefixes = ["w-", "min-w-", "max-w-", "flex-", "shrink", "grow", "sm:", "md:", "lg:"];
+  const layoutPrefixes = ["w-", "min-w-", "max-w-", "flex-", "basis-", "shrink", "grow", "xs:", "sm:", "fold:", "md:", "lg:", "xl:", "2xl:"];
   const preserved = [];
   selectEl.classList.forEach((cls) => {
-    if (cls === "w-full") return;
     if (layoutPrefixes.some((p) => cls.startsWith(p))) {
       preserved.push(cls);
     }
@@ -52,45 +48,39 @@ function closeActiveInstance(restoreFocus = false) {
   inst.close(restoreFocus);
 }
 
-function positionPopover(triggerEl, popoverEl) {
+export function positionViewportPopover(triggerEl, popoverEl, { minWidth = 0, maxHeight = 300 } = {}) {
   const rect = triggerEl.getBoundingClientRect();
-  const margin = 8;
+  const viewport = window.visualViewport;
+  const viewportWidth = Math.min(document.documentElement.clientWidth, viewport?.width ?? window.innerWidth);
+  const viewportHeight = viewport?.height ?? window.innerHeight;
+  const margin = 12;
   const gap = 6;
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
+  const leftEdge = (viewport?.offsetLeft ?? 0) + margin;
+  const topEdge = (viewport?.offsetTop ?? 0) + margin;
+  const visibleWidth = Math.max(0, viewportWidth - margin * 2);
+  const bottomEdge = topEdge + Math.max(0, viewportHeight - margin * 2);
 
-  const spaceBelow = Math.max(0, vh - rect.bottom - gap - margin);
-  const spaceAbove = Math.max(0, rect.top - gap - margin);
-  const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
-  const availableHeight = openUpward ? spaceAbove : spaceBelow;
-  const maxHeight = Math.max(120, Math.min(300, availableHeight));
+  popoverEl.style.maxWidth = `min(calc(100vw - 24px), ${visibleWidth}px)`;
+  popoverEl.style.minWidth = `${Math.min(minWidth, visibleWidth)}px`;
 
-  const minW = Math.max(rect.width, 160);
-  const maxW = Math.max(160, vw - margin * 2);
+  const below = Math.max(topEdge, rect.bottom + gap);
+  const above = Math.min(bottomEdge, rect.top - gap);
+  const spaceBelow = Math.max(0, bottomEdge - below);
+  const spaceAbove = Math.max(0, above - topEdge);
+  const openUpward = spaceBelow < Math.min(180, maxHeight) && spaceAbove > spaceBelow;
+  popoverEl.style.maxHeight = `${Math.min(maxHeight, openUpward ? spaceAbove : spaceBelow)}px`;
 
-  popoverEl.style.minWidth = `${Math.min(minW, maxW)}px`;
-  popoverEl.style.maxWidth = `${maxW}px`;
-  popoverEl.style.maxHeight = `${maxHeight}px`;
+  const left = Math.max(leftEdge, Math.min(rect.left, leftEdge + visibleWidth - popoverEl.offsetWidth));
+  const preferredTop = openUpward ? above - popoverEl.offsetHeight : below;
+  const top = Math.max(topEdge, Math.min(preferredTop, bottomEdge - popoverEl.offsetHeight));
+  popoverEl.style.left = `${left}px`;
+  popoverEl.style.top = `${top}px`;
+  popoverEl.style.bottom = "auto";
+  popoverEl.dataset.placement = openUpward ? "top" : "bottom";
+}
 
-  // Đo chiều rộng thực tế sau khi hiển thị để căn mép trái không tràn màn hình
-  const popRect = popoverEl.getBoundingClientRect();
-  const popW = Math.min(Math.max(popRect.width, minW), maxW);
-  let left = rect.left;
-  if (left + popW > vw - margin) {
-    left = Math.max(margin, vw - margin - popW);
-  }
-  if (left < margin) left = margin;
-
-  popoverEl.style.left = `${Math.round(left)}px`;
-  if (openUpward) {
-    popoverEl.style.top = "auto";
-    popoverEl.style.bottom = `${Math.round(vh - rect.top + gap)}px`;
-    popoverEl.dataset.placement = "top";
-  } else {
-    popoverEl.style.bottom = "auto";
-    popoverEl.style.top = `${Math.round(rect.bottom + gap)}px`;
-    popoverEl.dataset.placement = "bottom";
-  }
+function positionPopover(triggerEl, popoverEl) {
+  positionViewportPopover(triggerEl, popoverEl, { minWidth: Math.max(triggerEl.offsetWidth, 160) });
 }
 
 function initGlobalListeners() {
@@ -113,22 +103,25 @@ function initGlobalListeners() {
     }
   });
 
-  window.addEventListener(
-    "resize",
-    () => {
-      if (activeInstance) {
-        positionPopover(activeInstance.trigger, activeInstance.popover);
-      }
-    },
-    { passive: true },
-  );
+  function repositionActivePopover() {
+    if (!activeInstance) return;
+    if (!activeInstance.trigger.isConnected) {
+      closeActiveInstance();
+      return;
+    }
+    positionPopover(activeInstance.trigger, activeInstance.popover);
+  }
+  window.addEventListener("resize", repositionActivePopover, { passive: true });
+  window.addEventListener("orientationchange", repositionActivePopover, { passive: true });
+  window.visualViewport?.addEventListener("resize", repositionActivePopover, { passive: true });
+  window.visualViewport?.addEventListener("scroll", repositionActivePopover, { passive: true });
 
   window.addEventListener(
     "scroll",
     (e) => {
       if (!activeInstance) return;
       if (activeInstance.popover.contains(e.target)) return;
-      positionPopover(activeInstance.trigger, activeInstance.popover);
+      repositionActivePopover();
     },
     { passive: true, capture: true },
   );
@@ -137,6 +130,8 @@ function initGlobalListeners() {
 export function enhanceSelect(selectEl) {
   if (!selectEl || selectEl.tagName !== "SELECT" || selectEl.closest(".ql-toolbar")) return null;
   if (selectEl.dataset.oxSelectEnhanced === "1") return null;
+  const NATIVE_VALUE_DESC = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+  const NATIVE_INDEX_DESC = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex");
 
   initGlobalListeners();
   selectEl.dataset.oxSelectEnhanced = "1";
@@ -186,6 +181,7 @@ export function enhanceSelect(selectEl) {
 
   const popover = document.createElement("div");
   popover.className = "ox-select-popover hidden";
+  popover.style.width = "max-content";
   const optionList = searchPlaceholder ? document.createElement("div") : popover;
   optionList.setAttribute("role", "listbox");
 

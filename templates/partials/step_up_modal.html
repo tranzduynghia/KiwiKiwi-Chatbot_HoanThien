@@ -47,7 +47,7 @@
       <form id="stepup-password-form" novalidate class="space-y-3 {{ '' if user.auth_type == 'password' else 'hidden' }}">
         <div>
           <label for="stepup-password-input" class="block text-xs font-medium stepup-text-muted mb-1.5">
-            Mật khẩu tài khoản <span class="font-mono stepup-text-primary">{{ user.username }}</span>
+            Mật khẩu tài khoản <span class="font-mono [overflow-wrap:anywhere] stepup-text-primary">{{ user.username }}</span>
           </label>
           <input
             id="stepup-password-input"
@@ -58,7 +58,7 @@
             class="stepup-input"
           />
         </div>
-        <div class="flex items-center justify-end gap-2 pt-1">
+        <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
           <button type="button" id="btn-cancel-stepup" class="btn-ghost stepup-btn-radius text-xs">
             Hủy bỏ
           </button>

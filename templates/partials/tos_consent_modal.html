@@ -12,8 +12,8 @@
   >
     <div class="p-5 border-b border-[var(--border-subtle)] space-y-1.5">
       <div class="flex items-center justify-between gap-2">
-        <span class="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/35">
-          📜 Điều khoản Dịch vụ <span id="tos-consent-version">{{ active_tos_version or 'v1.0' }}</span>
+        <span class="inline-flex max-w-full flex-wrap items-center gap-1.5 text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/35">
+          📜 Điều khoản Dịch vụ <span id="tos-consent-version" class="[overflow-wrap:anywhere]">{{ active_tos_version or 'v1.0' }}</span>
         </span>
       </div>
       <h3 id="tos-consent-title" class="text-base font-semibold">Xác nhận đồng ý Điều khoản &amp; Chính sách</h3>
@@ -34,7 +34,7 @@
       </p>
     </div>
 
-    <div class="px-5 py-3.5 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2">
+    <div class="px-5 py-3.5 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-end gap-2">
       <button type="button" id="btn-accept-tos-web" class="btn-primary text-xs">
         ✅ Tôi đồng ý (Accept Terms)
       </button>

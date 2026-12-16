@@ -7,7 +7,7 @@
       <p class="text-xs text-[#8b95a7]">Giám sát thời gian thực tiến trình Discord Bot, Gemini API và MongoDB Atlas</p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
-      <div id="status-stepup-bar" class="flex items-center gap-2"></div>
+      <div id="status-stepup-bar" class="flex min-w-0 flex-wrap items-center gap-2"></div>
       <div id="status-lockable-header-actions" class="flex flex-wrap items-center gap-2">
         <label class="inline-flex items-center gap-2 text-xs text-[#8b95a7] mr-1 cursor-pointer select-none">
           <input id="auto-refresh-toggle" type="checkbox" checked class="accent-rose-600" />
@@ -57,7 +57,7 @@
   {# Lưới chính 2 cột bất đối xứng giống mẫu Oxfin #}
   <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
     {# CỘT TRÁI (7/12): Biểu đồ cột thống kê + 2 thẻ tiến độ RAM & MongoDB #}
-    <div class="xl:col-span-7 space-y-5">
+    <div class="min-w-0 xl:col-span-7 space-y-5">
       {# Thẻ biểu đồ cột (kiểu "Tickets" trong Oxfin) #}
       <div class="card p-5">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -65,7 +65,7 @@
             <h2 class="text-sm font-semibold text-white">Thống kê Yêu cầu &amp; Tính năng</h2>
             <p id="st-requests-brief" class="text-[11px] text-[#8b95a7] mt-0.5">Request hôm nay: —</p>
           </div>
-          <span id="st-botname" class="text-xs font-mono text-[#8b95a7] bg-[#0a0d12] border border-[#1e232e] px-2.5 py-1 rounded-md">—</span>
+          <span id="st-botname" class="min-w-0 max-w-full truncate text-xs font-mono text-[#8b95a7] bg-[#0a0d12] border border-[#1e232e] px-2.5 py-1 rounded-md">—</span>
         </div>
 
         {# Vùng biểu đồ cột #}
@@ -117,7 +117,7 @@
           </div>
           <div class="flex items-center justify-between text-[11px] text-[#5e6778] border-t border-[#1e232e] pt-2">
             <span id="st-threads">— luồng</span>
-            <span id="st-version" class="truncate max-w-[170px]">—</span>
+            <span id="st-version" class="min-w-0 truncate">—</span>
           </div>
         </div>
 
@@ -205,7 +205,7 @@
     </div>
 
     {# CỘT PHẢI (5/12): Lưới 3x2 thẻ KPI hình thoi + Biểu đồ đường độ trễ & Chuỗi Auto #}
-    <div class="xl:col-span-5 space-y-5">
+    <div class="min-w-0 xl:col-span-5 space-y-5">
       {# 6 thẻ KPI biểu tượng hình thoi tự co giãn, không cắt chữ khi zoom #}
       <div class="ox-kpi-grid">
         {# 1. Trạng thái & Ping #}
@@ -311,7 +311,7 @@
             <h3 class="text-sm font-semibold text-white">Độ trễ &amp; Gemini Auto Chain</h3>
             <div id="st-gemini-check" class="text-[11px] text-[#8b95a7] mt-0.5">Bấm "Kiểm tra Gemini API" để đo độ trễ trực tiếp.</div>
           </div>
-          <div class="flex gap-1.5">
+          <div class="flex flex-wrap gap-1.5">
             <button id="btn-refresh-models-st" type="button" class="btn-ghost text-[11px] px-2.5 py-1">Tải lại Model</button>
             <button id="btn-clear-cd" type="button" class="btn-ghost text-[11px] px-2.5 py-1">Xóa Cooldown</button>
           </div>
@@ -759,7 +759,7 @@
           <h4 class="text-sm font-semibold text-slate-100 select-none">Thông tin kết nối trực tiếp</h4>
           <div class="inline-flex items-center gap-1.5 rounded-full bg-slate-800/80 border border-slate-700/70 pl-2.5 pr-1 py-0.5 max-w-full min-w-0">
             <span class="text-[10px] text-slate-400 font-medium shrink-0 select-none">Origin:</span>
-            <code id="cf-origin-url" class="font-mono text-[11px] text-slate-200 whitespace-nowrap overflow-x-auto max-w-full select-all cursor-pointer">{{ tunnel_origin_url }}</code>
+            <code id="cf-origin-url" class="min-w-0 font-mono text-[11px] text-slate-200 whitespace-nowrap overflow-x-auto max-w-full select-all cursor-pointer">{{ tunnel_origin_url }}</code>
             <button
               type="button"
               id="btn-copy-cf-origin"

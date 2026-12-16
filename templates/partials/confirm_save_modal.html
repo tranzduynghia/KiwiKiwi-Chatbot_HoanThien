@@ -13,14 +13,14 @@
     {# Tiêu đề hộp thoại #}
     <div class="ox-modal-header p-4 border-b flex items-start justify-between gap-3">
       <div class="min-w-0">
-        <div class="flex items-center gap-2">
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
           <span
             id="confirm-save-icon"
             class="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-sm shrink-0"
           >
             ✓
           </span>
-          <h3 id="confirm-save-title" class="text-sm font-semibold text-white truncate">
+          <h3 id="confirm-save-title" class="min-w-0 break-words text-sm font-semibold text-white">
             Xác nhận lưu thay đổi cấu hình
           </h3>
         </div>
@@ -71,8 +71,8 @@
       </div>
 
       {# Bảng tóm tắt Giá trị cũ (Before) -> Giá trị mới (After) #}
-      <div id="confirm-save-table-wrap" class="ox-diff-table-wrap rounded-xl overflow-hidden">
-        <div class="overflow-x-auto">
+      <div id="confirm-save-table-wrap" class="ox-diff-table-wrap max-w-full rounded-xl overflow-hidden">
+        <div class="overflow-x-auto max-w-full">
           <table class="w-full text-left text-xs border-collapse">
             <thead>
               <tr class="ox-diff-thead">
@@ -90,7 +90,7 @@
     {# Thanh nút hành động: Hủy bỏ & Xác nhận lưu #}
     <div class="ox-modal-footer px-4 py-3 border-t flex flex-wrap items-center justify-between gap-2">
       <span id="confirm-save-count" class="text-[11px] text-[#8b95a7] font-mono">0 thay đổi</span>
-      <div class="flex items-center gap-2">
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
         <button type="button" id="btn-cancel-confirm-save" class="btn-ghost text-xs">
           Hủy bỏ
         </button>

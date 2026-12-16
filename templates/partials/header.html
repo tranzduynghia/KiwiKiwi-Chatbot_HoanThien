@@ -1,6 +1,6 @@
 {# Thanh Topbar cố định gồm nút thu gọn sidebar, ô tìm kiếm nhanh và thông tin tài khoản #}
-<header class="ox-topbar">
-  <div class="flex items-center gap-3 flex-1 min-w-0">
+<header class="ox-topbar flex-wrap">
+  <div class="flex flex-1 basis-full items-center gap-2 min-w-0 max-w-full sm:basis-56 sm:gap-3">
     {# Nút bật/tắt sidebar #}
     <button type="button" id="btn-toggle-sidebar" class="ox-icon-btn" title="Thu gọn / mở rộng menu" aria-label="Thu gọn menu">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -11,7 +11,7 @@
     </button>
 
     {# Ô tìm kiếm nhanh toàn cục #}
-    <div class="ox-search-box hidden sm:block flex-1 min-w-[180px] lg:min-w-[260px] max-w-md">
+    <div class="ox-search-box flex-1 min-w-0 max-w-md">
       <svg class="w-4 h-4 text-[#5e6778] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <circle cx="11" cy="11" r="8" />
         <line x1="21" y1="21" x2="16.65" y2="16.65" />
@@ -20,13 +20,13 @@
         id="global-search"
         type="text"
         placeholder="Tìm kiếm nhanh model, tab hoặc cấu hình..."
-        class="ox-search-input truncate pr-3"
+        class="ox-search-input w-full min-w-0 truncate pr-3"
       />
     </div>
   </div>
 
   {# Cụm trạng thái, nút thao tác nhanh và hồ sơ quản trị viên #}
-  <div class="flex items-center gap-2.5 shrink-0">
+  <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
     <span
       id="hdr-dnd-badge"
       class="{{ 'inline-flex' if dnd_maintenance else 'hidden' }} items-center gap-1 whitespace-nowrap text-[11px] font-semibold px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/40 select-none"
@@ -63,17 +63,17 @@
     <div class="h-6 w-px bg-[#1e232e] mx-0.5 hidden sm:block"></div>
 
     {# Thông tin người dùng giống mẫu Oxfin #}
-    <div class="flex items-center gap-2.5">
-      <div class="text-right hidden md:block leading-tight">
-        <div class="text-xs font-semibold text-slate-100">{{ user.display_name }}</div>
+    <div class="flex min-w-0 max-w-full items-center gap-2">
+      <div class="text-right hidden min-w-0 max-w-40 md:block leading-tight">
+        <div class="truncate text-xs font-semibold text-slate-100">{{ user.display_name }}</div>
         <div class="text-[10px] {{ 'text-rose-400' if user.is_admin else 'text-[#8b95a7]' }}">
           {{ 'Admin' if user.is_admin else 'Operator' }}
         </div>
       </div>
       {% if user.avatar_url %}
-      <img src="{{ user.avatar_url }}" alt="{{ user.display_name }}" class="w-8 h-8 rounded-lg object-cover border border-[#2a3140]" />
+      <img src="{{ user.avatar_url }}" alt="{{ user.display_name }}" class="w-8 h-8 shrink-0 rounded-lg object-cover border border-[#2a3140]" />
       {% else %}
-      <div class="ox-avatar-fallback" aria-hidden="true">{{ (user.display_name or 'A')[0] | upper }}</div>
+      <div class="ox-avatar-fallback shrink-0" aria-hidden="true">{{ (user.display_name or 'A')[0] | upper }}</div>
       {% endif %}
       <form method="post" action="/auth/logout" class="inline">
         <button type="submit" class="ox-icon-btn" title="Đăng xuất" aria-label="Đăng xuất">
