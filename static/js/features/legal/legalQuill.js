@@ -315,7 +315,7 @@ function mountGoogleFontPicker(editor, toolbar) {
   status.setAttribute("role", "status");
   status.style.cssText = "margin:8px 0;white-space:normal;";
   const preview = document.createElement("div");
-  preview.textContent = "Tiếng Việt có dấu & Abc 123 — Mẫu xem trước font chữ";
+  preview.textContent = "Xem trước: Mãi yêu KiwiKiwi~ — since 2026";
   preview.style.cssText = "padding:12px;margin:8px 0;border:1px solid var(--border-subtle);border-radius:8px;background:var(--bg-input);font-size:18px;line-height:1.6;white-space:normal;";
   const actions = document.createElement("div");
   actions.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;";
