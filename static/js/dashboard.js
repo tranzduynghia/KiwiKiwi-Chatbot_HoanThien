@@ -435,6 +435,36 @@ function bindShellControls() {
     backdrop.addEventListener("click", () => document.body.classList.remove("sidebar-mobile-open"));
   }
 
+  const searchToggle = document.getElementById("btn-global-search");
+  const topbar = document.querySelector(".ox-dashboard-topbar");
+  if (searchToggle && topbar) {
+    searchToggle.addEventListener("click", () => {
+      const isOpen = topbar.classList.toggle("search-open");
+      searchToggle.setAttribute("aria-expanded", String(isOpen));
+      if (isOpen) document.getElementById("global-search")?.focus();
+    });
+    document.addEventListener("click", (event) => {
+      if (!topbar.contains(event.target)) {
+        topbar.classList.remove("search-open");
+        searchToggle.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+
+  const profileMenu = document.getElementById("profile-menu");
+  if (profileMenu) {
+    document.addEventListener("click", (event) => {
+      if (!profileMenu.contains(event.target)) profileMenu.removeAttribute("open");
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        profileMenu.removeAttribute("open");
+        topbar?.classList.remove("search-open");
+        searchToggle?.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+
   const topRefreshBtn = document.getElementById("btn-topbar-refresh");
   if (topRefreshBtn) {
     topRefreshBtn.addEventListener("click", () => refreshAll());
@@ -474,8 +504,41 @@ function bindShellControls() {
           afterUnlock: () => sessionsTab.setQueryAndSearch(raw),
         });
       }
+      topbar?.classList.remove("search-open");
+      searchToggle?.setAttribute("aria-expanded", "false");
     });
   }
+}
+
+function labelResponsiveTableCells(root = document) {
+  root.querySelectorAll("table").forEach((table) => {
+    const labels = Array.from(table.querySelectorAll("thead th"), (th) => th.textContent.trim());
+    if (!labels.length) return;
+    table.querySelectorAll("tbody tr").forEach((row) => {
+      Array.from(row.cells).forEach((cell, index) => {
+        if (cell.colSpan > 1) return;
+        const label = labels[index] || "Details";
+        if (cell.dataset.label !== label) cell.dataset.label = label;
+      });
+    });
+  });
+}
+
+function observeResponsiveTables() {
+  const root = document.querySelector(".ox-main-wrapper");
+  if (!root) return;
+  labelResponsiveTableCells(root);
+  const observer = new MutationObserver((records) => {
+    records.forEach((record) => {
+      record.addedNodes.forEach((node) => {
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        if (node.matches("table") || node.querySelector("table")) labelResponsiveTableCells(node);
+        const table = node.closest("table");
+        if (table) labelResponsiveTableCells(table);
+      });
+    });
+  });
+  observer.observe(root, { childList: true, subtree: true });
 }
 
 async function initDashboard() {
@@ -490,6 +553,7 @@ async function initDashboard() {
   initThemeSwitcher();
   initCustomSelects();
   bindShellControls();
+  observeResponsiveTables();
   stepUp.bindEvents();
   statusTab.bindEvents();
   askConfigTab.bindEvents();

@@ -1,89 +1,41 @@
-{# Thanh Topbar cố định gồm nút thu gọn sidebar, ô tìm kiếm nhanh và thông tin tài khoản #}
-<header class="ox-topbar flex-wrap">
-  <div class="flex flex-1 basis-full items-center gap-2 min-w-0 max-w-full sm:basis-56 sm:gap-3">
-    {# Nút bật/tắt sidebar #}
+{# Single-row dashboard header. Existing IDs remain the JS contract. #}
+<header class="ox-topbar ox-dashboard-topbar">
+  <div class="ox-topbar-leading">
     <button type="button" id="btn-toggle-sidebar" class="ox-icon-btn" title="Thu gọn / mở rộng menu" aria-label="Thu gọn menu">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-        <line x1="4" y1="7" x2="20" y2="7" />
-        <line x1="4" y1="12" x2="20" y2="12" />
-        <line x1="4" y1="17" x2="20" y2="17" />
-      </svg>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
     </button>
-
-    {# Ô tìm kiếm nhanh toàn cục #}
-    <div class="ox-search-box flex-1 min-w-0 max-w-md">
-      <svg class="w-4 h-4 text-[#5e6778] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <circle cx="11" cy="11" r="8" />
-        <line x1="21" y1="21" x2="16.65" y2="16.65" />
-      </svg>
-      <input
-        id="global-search"
-        type="text"
-        placeholder="Tìm kiếm nhanh model, tab hoặc cấu hình..."
-        class="ox-search-input w-full min-w-0 truncate pr-3"
-      />
+    <div class="ox-search-box ox-dashboard-search">
+      <svg class="w-4 h-4 text-[#5e6778] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input id="global-search" type="text" placeholder="Tìm model, tab hoặc cấu hình..." aria-label="Tìm kiếm nhanh" class="ox-search-input w-full min-w-0 truncate pr-3" />
     </div>
+    <button type="button" id="btn-global-search" class="ox-icon-btn ox-search-toggle" title="Tìm kiếm" aria-label="Mở tìm kiếm" aria-expanded="false">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    </button>
   </div>
 
-  {# Cụm trạng thái, nút thao tác nhanh và hồ sơ quản trị viên #}
-  <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-    <span
-      id="hdr-dnd-badge"
-      class="{{ 'inline-flex' if dnd_maintenance else 'hidden' }} items-center gap-1 whitespace-nowrap text-[11px] font-semibold px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/40 select-none"
-      title="Chế độ bảo trì DND đang bật — Đã tạm khóa /ask & session từ user thường"
-    >
-      <span>⛔ DND Bảo trì</span>
-    </span>
-    <span id="hdr-status-badge" class="whitespace-nowrap text-[11px] font-medium px-2.5 py-1 rounded-full bg-[#181d27] text-[#8b95a7] border border-[#252b38]">
-      Đang tải...
-    </span>
+  <div class="ox-topbar-actions">
+    <button type="button" id="btn-topbar-refresh" class="ox-icon-btn" title="Làm mới trạng thái" aria-label="Làm mới trạng thái"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>
+    <button type="button" id="btn-topbar-audit" class="ox-icon-btn relative" title="Xem nhật ký chỉnh sửa" aria-label="Xem nhật ký chỉnh sửa"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span id="topbar-pending-dot" class="ox-notif-dot hidden">0</span></button>
 
-    {# Bộ chuyển đổi 3 giao diện phân đoạn (Normal | Dark | Light) không cần tải lại trang #}
-    <div class="ox-theme-switcher hidden md:inline-flex" role="group" aria-label="Chọn giao diện hiển thị">
-      <button type="button" class="ox-theme-btn" data-theme-option="normal" aria-pressed="true" title="Giao diện Midnight Slate (Mặc định)">Normal</button>
-      <button type="button" class="ox-theme-btn" data-theme-option="dark" aria-pressed="false" title="Giao diện True Obsidian (OLED Dark)">Dark</button>
-      <button type="button" class="ox-theme-btn" data-theme-option="light" aria-pressed="false" title="Giao diện Sáng (Crisp Daylight)">Light</button>
-    </div>
-
-    <button type="button" id="btn-topbar-refresh" class="ox-icon-btn" title="Làm mới trạng thái">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="23 4 23 10 17 10" />
-        <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-      </svg>
-    </button>
-
-    <button type="button" id="btn-topbar-audit" class="ox-icon-btn" title="Xem nhật ký chỉnh sửa">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-        <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-      </svg>
-      <span id="topbar-pending-dot" class="ox-notif-dot hidden">0</span>
-    </button>
-
-    <div class="h-6 w-px bg-[#1e232e] mx-0.5 hidden sm:block"></div>
-
-    {# Thông tin người dùng giống mẫu Oxfin #}
-    <div class="flex min-w-0 max-w-full items-center gap-2">
-      <div class="text-right hidden min-w-0 max-w-40 md:block leading-tight">
-        <div class="truncate text-xs font-semibold text-slate-100">{{ user.display_name }}</div>
-        <div class="text-[10px] {{ 'text-rose-400' if user.is_admin else 'text-[#8b95a7]' }}">
-          {{ 'Admin' if user.is_admin else 'Operator' }}
+    <details class="ox-profile-menu" id="profile-menu">
+      <summary class="ox-profile-trigger" aria-label="Hồ sơ tranzduynghia">
+        {% if user.avatar_url %}<img src="{{ user.avatar_url }}" alt="" class="ox-avatar-fallback object-cover" />{% else %}<span class="ox-avatar-fallback" aria-hidden="true">{{ (user.display_name or 'A')[0] | upper }}</span>{% endif %}
+        <span class="ox-profile-name">{{ user.display_name or 'tranzduynghia' }}</span>
+        <svg class="ox-profile-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </summary>
+      <div class="ox-profile-content">
+        <div class="ox-profile-statuses">
+          <span id="hdr-dnd-badge" class="{{ 'inline-flex' if dnd_maintenance else 'hidden' }} items-center gap-1 whitespace-nowrap text-[11px] font-semibold px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/40" title="Chế độ bảo trì DND đang bật"><span>⛔ DND Bảo trì</span></span>
+          <span id="hdr-status-badge" class="whitespace-nowrap text-[11px] font-medium px-2.5 py-1 rounded-full bg-[#181d27] text-[#8b95a7] border border-[#252b38]">Đang tải...</span>
+          <div class="ox-theme-switcher" role="group" aria-label="Chọn giao diện hiển thị">
+            <button type="button" class="ox-theme-btn" data-theme-option="normal" aria-pressed="true" title="Giao diện Midnight Slate">Normal</button>
+            <button type="button" class="ox-theme-btn" data-theme-option="dark" aria-pressed="false" title="Giao diện True Obsidian">Dark</button>
+            <button type="button" class="ox-theme-btn" data-theme-option="light" aria-pressed="false" title="Giao diện Sáng">Light</button>
+          </div>
         </div>
+        <div class="ox-profile-identity"><span class="truncate text-xs font-semibold">{{ user.display_name or 'tranzduynghia' }}</span><span class="text-[10px] {{ 'text-rose-400' if user.is_admin else 'text-[#8b95a7]' }}">{{ 'Admin' if user.is_admin else 'Operator' }}</span></div>
+        <form method="post" action="/auth/logout"><button type="submit" class="ox-profile-logout min-h-[38px]" title="Đăng xuất"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Đăng xuất</button></form>
       </div>
-      {% if user.avatar_url %}
-      <img src="{{ user.avatar_url }}" alt="{{ user.display_name }}" class="w-8 h-8 shrink-0 rounded-lg object-cover border border-[#2a3140]" />
-      {% else %}
-      <div class="ox-avatar-fallback shrink-0" aria-hidden="true">{{ (user.display_name or 'A')[0] | upper }}</div>
-      {% endif %}
-      <form method="post" action="/auth/logout" class="inline">
-        <button type="submit" class="ox-icon-btn" title="Đăng xuất" aria-label="Đăng xuất">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-            <polyline points="16 17 21 12 16 7" />
-            <line x1="21" y1="12" x2="9" y2="12" />
-          </svg>
-        </button>
-      </form>
-    </div>
+    </details>
   </div>
 </header>
