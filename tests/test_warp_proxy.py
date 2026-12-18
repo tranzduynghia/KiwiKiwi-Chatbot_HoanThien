@@ -25,8 +25,8 @@ from app.main import build_container, build_gemini_http_options
 from app.web.app import create_dashboard_app
 
 
-def test_dockerfile_and_entrypoint_install_static_wgcf_wireproxy():
-    """Xác minh Dockerfile cài binary tĩnh wgcf + wireproxy ở stage cuối, giữ nguyên cloudflared, và entrypoint bind 127.0.0.1 non-blocking."""
+def test_dockerfile_and_entrypoint_install_cloudflare_warp_and_tunnel():
+    """Xác minh image cài cloudflare-warp/dbus và khởi chạy WARP SOCKS5 cùng Cloudflare Tunnel."""
     root = Path(__file__).resolve().parents[1]
     dockerfiles = sorted(p.name for p in root.glob("Dockerfile*"))
     assert dockerfiles == ["Dockerfile"]
@@ -36,23 +36,24 @@ def test_dockerfile_and_entrypoint_install_static_wgcf_wireproxy():
     assert "FROM python:3.12-slim-bookworm" in dockerfile
     assert dockerfile.count("FROM ") == 1
     assert "ARG TARGETARCH" in dockerfile
-    assert "github.com/ViRb3/wgcf/releases/download" in dockerfile
-    assert "github.com/whyvl/wireproxy/releases/download" in dockerfile
-    assert "/usr/local/bin/wgcf" in dockerfile and "/usr/local/bin/wireproxy" in dockerfile
-    assert "RUN wgcf --help >/dev/null && wireproxy --version" in dockerfile
+    assert "apt-get install -y --no-install-recommends curl ca-certificates dbus cloudflare-warp" in dockerfile
+    assert 'https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-${ARCH}' in dockerfile
+    assert "amd64|x86_64" in dockerfile and "arm64|aarch64" in dockerfile
     assert "/var/lib/warp-proxy" in dockerfile
-    assert "cloudflare-warp" not in dockerfile
-    assert "pkg.cloudflareclient.com" not in dockerfile
-    assert "COPY --from=cloudflare/cloudflared:2026.11.2 /usr/local/bin/cloudflared /usr/local/bin/cloudflared" in dockerfile
+    assert "COPY --from=cloudflare/cloudflared" not in dockerfile
     assert 'ENTRYPOINT ["/app/docker-entrypoint.sh"]' in dockerfile
 
-    assert "warp-cli" not in entrypoint and "warp-svc" not in entrypoint
-    assert "register --accept-tos" in entrypoint
-    assert "run_wgcf generate" in entrypoint
-    assert '{"WGCF_LICENSE_KEY": license_key}' in entrypoint
-    assert 'BindAddress = 127.0.0.1:{socks_port}' in entrypoint
-    assert "BindAddress = 0.0.0.0" not in entrypoint
-    assert 'wireproxy -c "${WARP_STATE_DIR}/wireproxy.conf"' in entrypoint
+    assert "dbus-daemon --system --fork" in entrypoint
+    assert "warp-svc >/var/log/warp-svc.log 2>&1 &" in entrypoint
+    assert "warp-cli --accept-tos registration new" in entrypoint
+    assert "warp-cli --accept-tos mode proxy" in entrypoint
+    assert 'warp-cli --accept-tos proxy port "${WARP_PROXY_PORT}"' in entrypoint
+    assert "warp-cli --accept-tos tunnel protocol set MASQUE" in entrypoint
+    assert 'curl -fsS --max-time 5 --socks5-hostname "127.0.0.1:${WARP_PROXY_PORT}" https://www.cloudflare.com/cdn-cgi/trace' in entrypoint
+    assert 'cloudflared tunnel --no-autoupdate --metrics 0.0.0.0:8080 run --token "${TUNNEL_TOKEN}" &' in entrypoint
+    assert "export ALL_PROXY" not in entrypoint
+    assert 'exec runuser -u botuser -- "$@"' in entrypoint
+    assert entrypoint.rstrip().endswith('exec "$@"')
 
     # Kiểm tra nhánh Python mà không dò cổng hoặc chạy binary WARP có thể đã được cài trên host.
     if os.name == "posix":
@@ -61,7 +62,7 @@ def test_dockerfile_and_entrypoint_install_static_wgcf_wireproxy():
             capture_output=True,
             text=True,
             timeout=10,
-            env={"PATH": "/usr/bin:/bin", "WARP_ENABLED": "false"},
+            env={"PATH": "/usr/bin:/bin"},
         )
         assert proc.returncode == 0
         assert "warp-fallback-boot-ok" in proc.stdout
