@@ -53,6 +53,8 @@ if [ -n "${TUNNEL_TOKEN:-}" ] && command -v cloudflared >/dev/null 2>&1; then
   cloudflared tunnel --no-autoupdate --metrics 0.0.0.0:8080 run --token "${TUNNEL_TOKEN}" &
 fi
 
+cd /app || cd "$(dirname "$0")" || exit 1
+
 if [ "$(id -u)" -eq 0 ] && id botuser >/dev/null 2>&1; then
   exec runuser -u botuser -- "$@"
 fi

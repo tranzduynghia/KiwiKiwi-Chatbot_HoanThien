@@ -52,6 +52,7 @@ def test_dockerfile_and_entrypoint_install_wgcf_wireproxy_and_tunnel():
     assert '/usr/local/bin/wireproxy -c "${WARP_STATE_DIR}/wireproxy.conf"' in entrypoint
     assert 'cloudflared tunnel --no-autoupdate --metrics 0.0.0.0:8080 run --token "${TUNNEL_TOKEN}" &' in entrypoint
     assert "export ALL_PROXY" not in entrypoint
+    assert 'cd /app || cd "$(dirname "$0")" || exit 1' in entrypoint
     assert 'exec runuser -u botuser -- "$@"' in entrypoint
     assert entrypoint.rstrip().endswith('exec "$@"')
 
