@@ -14,7 +14,12 @@ log = logging.getLogger("gemini-bot.memory")
 
 DEFAULT_CEILING_MB = 488.0
 DEFAULT_RESERVE_BYTES = 20 * 1024 * 1024  # 20 MB vùng đệm vật lý dự phòng
-DEFAULT_TRIGGER_RSS_MB = 464.0            # 488 MB - 20 MB dự phòng - 4 MB khoảng thực thi an toàn
+TRIGGER_USAGE_RATIO = 0.90
+CGROUP_MEMORY_LIMIT_PATHS = (
+    "/sys/fs/cgroup/memory.max",                 # cgroup v2
+    "/sys/fs/cgroup/memory/memory.limit_in_bytes",  # cgroup v1
+)
+DEFAULT_TRIGGER_RSS_MB = round(psutil.virtual_memory().total / (1024 * 1024) * TRIGGER_USAGE_RATIO, 1)
 DEFAULT_RECOVER_RSS_MB = 400.0            # Mức RSS mục tiêu để cấp phát lại vùng đệm 20 MB
 DEFAULT_CHECK_INTERVAL_SECONDS = 1.5      # Kiểm tra nhẹ mỗi 1500ms
 DEFAULT_SYNC_TIMEOUT_SECONDS = 5.0        # Giới hạn cứng 5s đồng bộ MongoDB Atlas tránh treo watchdog
@@ -40,6 +45,23 @@ def read_container_memory_bytes() -> int:
     return int(psutil.Process().memory_info().rss)
 
 
+def read_container_memory_limit_bytes() -> int:
+    """Read the container memory limit from cgroup v2/v1, or fall back to host total RAM."""
+    for path in CGROUP_MEMORY_LIMIT_PATHS:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                raw = handle.read().strip()
+            if raw == "max":
+                continue
+            value = int(raw)
+            # cgroup v1 reports a huge sentinel when no memory limit is configured.
+            if 0 < value < (1 << 60):
+                return value
+        except (OSError, ValueError):
+            continue
+    return int(psutil.virtual_memory().total)
+
+
 def _default_read_rss_bytes() -> int:
     """Trả về mức bộ nhớ container hiện tại (cgroup v2/v1 -> psutil RSS) phục vụ kiểm tra ngưỡng 464MB."""
     return read_container_memory_bytes()
@@ -52,8 +74,8 @@ class MemoryWatchdog:
         self,
         *,
         reserve_bytes: int = DEFAULT_RESERVE_BYTES,
-        ceiling_mb: float = DEFAULT_CEILING_MB,
-        trigger_mb: float = DEFAULT_TRIGGER_RSS_MB,
+        ceiling_mb: Optional[float] = None,
+        trigger_mb: Optional[float] = None,
         recover_mb: float = DEFAULT_RECOVER_RSS_MB,
         check_interval: float = DEFAULT_CHECK_INTERVAL_SECONDS,
         sync_timeout: float = DEFAULT_SYNC_TIMEOUT_SECONDS,
@@ -66,8 +88,9 @@ class MemoryWatchdog:
         monotonic_fn: Callable[[], float] = time.monotonic,
     ):
         self.reserve_bytes = max(0, int(reserve_bytes))
-        self.ceiling_mb = float(ceiling_mb)
-        self.trigger_mb = float(trigger_mb)
+        dynamic_ceiling_mb = read_container_memory_limit_bytes() / (1024 * 1024)
+        self.ceiling_mb = dynamic_ceiling_mb if ceiling_mb is None else float(ceiling_mb)
+        self.trigger_mb = round(self.ceiling_mb * TRIGGER_USAGE_RATIO, 1) if trigger_mb is None else float(trigger_mb)
         self.recover_mb = float(recover_mb)
         self.check_interval = max(0.05, float(check_interval))
         self.sync_timeout = max(0.05, float(sync_timeout))
@@ -343,6 +366,7 @@ class MemoryWatchdog:
             "state": self._state,
             "status_label": status_label,
             "trigger_threshold_mb": self.trigger_mb,
+            "trigger_threshold_percent": round(TRIGGER_USAGE_RATIO * 100),
             "recover_threshold_mb": self.recover_mb,
             "ceiling_mb": self.ceiling_mb,
             "check_interval_ms": int(self.check_interval * 1000),

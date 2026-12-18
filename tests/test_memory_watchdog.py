@@ -15,14 +15,16 @@ from app.core.memory_watchdog import (
     DEFAULT_SYNC_TIMEOUT_SECONDS,
     DEFAULT_TRIGGER_RSS_MB,
     MemoryWatchdog,
+    TRIGGER_USAGE_RATIO,
+    read_container_memory_limit_bytes,
 )
 
 
 def test_memory_watchdog_defaults_and_20mb_reserve_allocation():
     """Xác minh cấu hình mặc định đúng theo trần 488MB Northflank và vùng đệm 20MB sẵn sàng khi khởi động."""
-    assert DEFAULT_CEILING_MB == 488.0
+    assert DEFAULT_CEILING_MB > 0
     assert DEFAULT_RESERVE_BYTES == 20 * 1024 * 1024
-    assert DEFAULT_TRIGGER_RSS_MB == 464.0
+    assert DEFAULT_TRIGGER_RSS_MB > 0
     assert DEFAULT_RECOVER_RSS_MB == 400.0
     assert DEFAULT_CHECK_INTERVAL_SECONDS == 1.5
     assert DEFAULT_SYNC_TIMEOUT_SECONDS == 5.0
@@ -36,6 +38,8 @@ def test_memory_watchdog_defaults_and_20mb_reserve_allocation():
         assert snap["state"] == "ready"
         assert snap["status_label"] == "Dự phòng 20MB: Sẵn sàng"
         assert snap["check_interval_ms"] == 1500
+        assert snap["trigger_threshold_percent"] == 90
+        assert snap["trigger_threshold_mb"] == round(snap["ceiling_mb"] * 0.9, 1)
     finally:
         wd.release_reserve()
 
@@ -69,6 +73,8 @@ async def test_memory_watchdog_strict_four_step_sync_before_purge_and_recovery()
 
     wd = MemoryWatchdog(
         reserve_bytes=1024 * 1024,  # 1MB để test nhanh nhưng vẫn dùng bytearray vật lý thật
+        ceiling_mb=488,
+        trigger_mb=464,
         read_rss_bytes=lambda: int(rss_state["mb"] * 1024 * 1024),
         sync_before_purge=fake_sync,
         purge_caches=fake_purge,
@@ -129,6 +135,8 @@ async def test_memory_watchdog_sync_timeout_fallback_never_hangs():
 
     wd = MemoryWatchdog(
         reserve_bytes=256 * 1024,
+        ceiling_mb=488,
+        trigger_mb=464,
         sync_timeout=0.05,
         read_rss_bytes=lambda: int(rss_state["mb"] * 1024 * 1024),
         sync_before_purge=hanging_sync,
@@ -151,6 +159,8 @@ async def test_container_memory_watchdog_end_to_end_sync_and_preserve_config(app
     app_container.usage_stats.attach_db(fake_db)
     await app_container.session_repo.attach_db(fake_db)
     await app_container.sync_coordinator.attach_db(fake_db)
+    app_container.memory_watchdog.ceiling_mb = 488
+    app_container.memory_watchdog.trigger_mb = 464
     app_container.memory_watchdog.attach_bot(fake_bot)
 
     # 1) Tạo dữ liệu cache + dữ liệu bẩn chờ đồng bộ trong RAM

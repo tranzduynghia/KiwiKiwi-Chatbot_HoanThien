@@ -14,13 +14,12 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 RUN set -eux \
  && apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates dbus gnupg \
- && install -d -m 0755 /usr/share/keyrings \
- && curl -fsSL --retry 3 --retry-delay 2 https://pkg.cloudflareclient.com/pubkey.gpg | gpg --dearmor --yes -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg \
- && echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ bookworm main" > /etc/apt/sources.list.d/cloudflare-client.list \
- && apt-get update \
- && apt-get install -y --no-install-recommends cloudflare-warp \
- && apt-get purge -y --auto-remove gnupg \
+ && apt-get install -y --no-install-recommends curl ca-certificates \
+ && curl -fsSL --retry 3 --retry-delay 2 -o /usr/local/bin/wgcf https://github.com/ViRb3/wgcf/releases/latest/download/wgcf_2.3.1_linux_amd64 \
+ && curl -fsSL --retry 3 --retry-delay 2 -o /tmp/wireproxy.tar.gz https://github.com/windtf/wireproxy/releases/latest/download/wireproxy_linux_amd64.tar.gz \
+ && tar -xzf /tmp/wireproxy.tar.gz -C /usr/local/bin wireproxy \
+ && rm -f /tmp/wireproxy.tar.gz \
+ && chmod 0755 /usr/local/bin/wgcf /usr/local/bin/wireproxy \
  && rm -rf /var/lib/apt/lists/*
 
 ARG TARGETARCH
@@ -38,12 +37,9 @@ COPY static/ ./static/
 
 RUN chmod +x /app/docker-entrypoint.sh \
  && useradd --create-home --no-log-init --shell /usr/sbin/nologin botuser \
- && mkdir -p /var/lib/warp-proxy /run/dbus \
- && touch /var/log/warp-svc.log \
+ && mkdir -p /var/lib/warp-proxy \
  && chown -R botuser:botuser /var/lib/warp-proxy /home/botuser /app \
- && chown botuser:botuser /var/log/warp-svc.log \
- && chmod 0775 /var/lib/warp-proxy /run/dbus \
- && chmod 0664 /var/log/warp-svc.log
+ && chmod 0775 /var/lib/warp-proxy
 
 EXPOSE 10000
 ENTRYPOINT ["/app/docker-entrypoint.sh"]

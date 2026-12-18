@@ -25,8 +25,8 @@ from app.main import build_container, build_gemini_http_options
 from app.web.app import create_dashboard_app
 
 
-def test_dockerfile_and_entrypoint_install_cloudflare_warp_and_tunnel():
-    """Xác minh image cài cloudflare-warp/dbus và khởi chạy WARP SOCKS5 cùng Cloudflare Tunnel."""
+def test_dockerfile_and_entrypoint_install_wgcf_wireproxy_and_tunnel():
+    """Xác minh image tải wgcf/wireproxy và bootstrap proxy loopback cùng Cloudflare Tunnel."""
     root = Path(__file__).resolve().parents[1]
     dockerfiles = sorted(p.name for p in root.glob("Dockerfile*"))
     assert dockerfiles == ["Dockerfile"]
@@ -36,23 +36,20 @@ def test_dockerfile_and_entrypoint_install_cloudflare_warp_and_tunnel():
     assert "FROM python:3.12-slim-bookworm" in dockerfile
     assert dockerfile.count("FROM ") == 1
     assert "ARG TARGETARCH" in dockerfile
-    assert "apt-get install -y --no-install-recommends curl ca-certificates dbus gnupg" in dockerfile
-    assert "https://pkg.cloudflareclient.com/ bookworm main" in dockerfile
-    assert "gpg --dearmor --yes" in dockerfile
-    assert "apt-get install -y --no-install-recommends cloudflare-warp" in dockerfile
+    assert "ViRb3/wgcf/releases/latest/download/wgcf_2.3.1_linux_amd64" in dockerfile
+    assert "windtf/wireproxy/releases/latest/download/wireproxy_linux_amd64.tar.gz" in dockerfile
+    assert "chmod 0755 /usr/local/bin/wgcf /usr/local/bin/wireproxy" in dockerfile
+    assert "cloudflare-warp" not in dockerfile
     assert 'https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-${ARCH}' in dockerfile
     assert "amd64|x86_64" in dockerfile and "arm64|aarch64" in dockerfile
     assert "/var/lib/warp-proxy" in dockerfile
     assert "COPY --from=cloudflare/cloudflared" not in dockerfile
     assert 'ENTRYPOINT ["/app/docker-entrypoint.sh"]' in dockerfile
 
-    assert "dbus-daemon --system --fork" in entrypoint
-    assert "warp-svc >/var/log/warp-svc.log 2>&1 &" in entrypoint
-    assert "warp-cli --accept-tos registration new" in entrypoint
-    assert "warp-cli --accept-tos mode proxy" in entrypoint
-    assert 'warp-cli --accept-tos proxy port "${WARP_PROXY_PORT}"' in entrypoint
-    assert "warp-cli --accept-tos tunnel protocol set MASQUE" in entrypoint
-    assert 'curl -fsS --max-time 5 --socks5-hostname "127.0.0.1:${WARP_PROXY_PORT}" https://www.cloudflare.com/cdn-cgi/trace' in entrypoint
+    assert "/usr/local/bin/wgcf register --accept-tos" in entrypoint
+    assert "/usr/local/bin/wgcf generate" in entrypoint
+    assert 'BindAddress = 127.0.0.1:{port}' in entrypoint
+    assert '/usr/local/bin/wireproxy -c "${WARP_STATE_DIR}/wireproxy.conf"' in entrypoint
     assert 'cloudflared tunnel --no-autoupdate --metrics 0.0.0.0:8080 run --token "${TUNNEL_TOKEN}" &' in entrypoint
     assert "export ALL_PROXY" not in entrypoint
     assert 'exec runuser -u botuser -- "$@"' in entrypoint
@@ -577,7 +574,7 @@ async def test_warp_clear_sanitized_diagnostics_on_missing_binary_and_wireproxy_
     assert snap_missing["active"] is False
     assert snap_missing["warp_installed"] is False
     assert snap_missing["diagnostic_code"] == "not_installed"
-    assert snap_missing["diagnostic"] == "Chưa cài cloudflare-warp (warp-cli/warp-svc)"
+    assert snap_missing["diagnostic"] == "Chưa cài wgcf/wireproxy"
     assert "cloudflare-warp" not in str(snap_missing)
 
     only_wgcf = WarpProxyService(which_fn=lambda name: "/usr/local/bin/wgcf" if name == "wgcf" else None)

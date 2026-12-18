@@ -29,7 +29,7 @@ DEFAULT_WIREGUARD_MTU = 1280
 WARP_TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 WARP_PROCESS_NAMES = frozenset({"wireproxy", "wireproxy.exe", "warp-svc"})
 WARP_REQUIRED_BINARIES = ("wgcf", "wireproxy")
-NOT_INSTALLED_MESSAGE = "Chưa cài cloudflare-warp (warp-cli/warp-svc)"
+NOT_INSTALLED_MESSAGE = "Chưa cài wgcf/wireproxy"
 _WARP_FALLBACK_BIN_DIRS = ("/usr/local/bin", "/usr/bin", "/bin", "/usr/local/sbin", "/usr/sbin", "/sbin")
 
 ACCOUNT_FILE = "wgcf-account.toml"
@@ -478,9 +478,6 @@ class WarpProxyService:
 
     def _not_installed_message(self) -> str:
         """Thông điệp chẩn đoán cho bộ WARP chưa được cài."""
-        if not self._find_binary("warp-cli") or not self._find_binary("warp-svc"):
-            if not self._find_binary("wgcf") or not self._find_binary("wireproxy"):
-                return NOT_INSTALLED_MESSAGE
         missing = self.missing_binaries()
         if missing and len(missing) < len(WARP_REQUIRED_BINARIES):
             return f"Chưa cài {missing[0]}"

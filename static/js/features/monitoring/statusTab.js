@@ -185,7 +185,7 @@ export function createStatusTabController({ onTunnelTelemetry } = {}) {
     const metaText =
       wd.emergency_count > 0
         ? `Đã kích hoạt: ${wd.emergency_count} lần`
-        : `Ngưỡng ${Math.round(wd.trigger_threshold_mb)}MB`;
+        : `Ngưỡng ${Math.round(wd.trigger_threshold_mb)}MB (${Math.round(wd.trigger_threshold_percent ?? 90)}%)`;
     setTextIfChanged("st-ram-watchdog-meta", metaText);
   }
 

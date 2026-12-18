@@ -86,7 +86,8 @@ async def test_dashboard_end_to_end_routes_and_rbac(app_container, fake_db, fake
         assert status_json["gemini"]["check"]["ok"] is True
         wd_json = status_json["resources"]["memory_watchdog"]
         assert wd_json["reserve_ready"] is True
-        assert wd_json["trigger_threshold_mb"] == 464.0
+        assert wd_json["trigger_threshold_mb"] == pytest.approx(wd_json["ceiling_mb"] * 0.9)
+        assert wd_json["trigger_threshold_percent"] == 90
         assert wd_json["recover_threshold_mb"] == 400.0
         assert "Sẵn sàng" in wd_json["status_label"]
 
