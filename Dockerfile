@@ -14,7 +14,13 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 RUN set -eux \
  && apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates dbus cloudflare-warp \
+ && apt-get install -y --no-install-recommends curl ca-certificates dbus gnupg \
+ && install -d -m 0755 /usr/share/keyrings \
+ && curl -fsSL --retry 3 --retry-delay 2 https://pkg.cloudflareclient.com/pubkey.gpg | gpg --dearmor --yes -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg \
+ && echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ bookworm main" > /etc/apt/sources.list.d/cloudflare-client.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends cloudflare-warp \
+ && apt-get purge -y --auto-remove gnupg \
  && rm -rf /var/lib/apt/lists/*
 
 ARG TARGETARCH

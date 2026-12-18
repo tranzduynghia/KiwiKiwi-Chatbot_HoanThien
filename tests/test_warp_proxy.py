@@ -36,7 +36,10 @@ def test_dockerfile_and_entrypoint_install_cloudflare_warp_and_tunnel():
     assert "FROM python:3.12-slim-bookworm" in dockerfile
     assert dockerfile.count("FROM ") == 1
     assert "ARG TARGETARCH" in dockerfile
-    assert "apt-get install -y --no-install-recommends curl ca-certificates dbus cloudflare-warp" in dockerfile
+    assert "apt-get install -y --no-install-recommends curl ca-certificates dbus gnupg" in dockerfile
+    assert "https://pkg.cloudflareclient.com/ bookworm main" in dockerfile
+    assert "gpg --dearmor --yes" in dockerfile
+    assert "apt-get install -y --no-install-recommends cloudflare-warp" in dockerfile
     assert 'https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-${ARCH}' in dockerfile
     assert "amd64|x86_64" in dockerfile and "arm64|aarch64" in dockerfile
     assert "/var/lib/warp-proxy" in dockerfile
