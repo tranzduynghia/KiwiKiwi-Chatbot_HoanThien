@@ -784,6 +784,14 @@ class WarpProxyService:
             if not force_reconnect and not port_changed:
                 already_up = bool(await self._probe_async(self.host, self.port, self._probe_timeout))
                 if already_up:
+                    if self._verify_trace_on_start:
+                        trace = await self._verify_trace_locked()
+                        if not trace.get("warp_ok"):
+                            self._connected = False
+                            self._mark_checked()
+                            self._set_diagnostic("trace_failed", trace.get("error") or "Cloudflare trace chưa xác nhận WARP.")
+                            await self._apply_route_hooks(None)
+                            return self.status_snapshot()
                     self._connected = True
                     self._mark_checked()
                     self._set_diagnostic("connected", None)
@@ -835,14 +843,14 @@ class WarpProxyService:
                 diag = f"127.0.0.1:{self.port} chưa lắng nghe ({tail})" if tail else f"127.0.0.1:{self.port} chưa phản hồi sau khi khởi chạy wireproxy"
                 return await _fail("proxy_not_listening", diag)
 
+            if self._verify_trace_on_start:
+                trace = await self._verify_trace_locked()
+                if not trace.get("warp_ok"):
+                    return await _fail("trace_failed", trace.get("error") or "Cloudflare trace chưa xác nhận WARP.")
             self._connected = True
             self._mark_checked()
             self._set_diagnostic("connected", None)
             await self._apply_route_hooks(self.proxy_url)
-            if self._verify_trace_on_start:
-                trace = await self._verify_trace_locked()
-                if not trace.get("warp_ok"):
-                    log.warning("wireproxy đã lắng nghe nhưng cdn-cgi/trace chưa xác nhận warp=on (%s).", trace.get("error") or trace.get("warp"))
             return self.status_snapshot()
 
     async def verify_warp_trace(self) -> dict[str, Any]:
