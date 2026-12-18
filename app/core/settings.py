@@ -114,6 +114,8 @@ class AppSettings:
     mongodb_uri: str = ""
     mongodb_db: str = "gemini_bot"
     gemini_api_version: str = ""
+    gemini_base_url: str = ""
+    cf_aig_token: str = ""
     session_secret: str = ""
     dashboard_public_url: str = ""
     discord_client_id: str = ""
@@ -139,6 +141,8 @@ class AppSettings:
             mongodb_uri=(os.getenv("MONGODB_URI") or "").strip(),
             mongodb_db=(os.getenv("MONGODB_DB") or "gemini_bot").strip() or "gemini_bot",
             gemini_api_version=(os.getenv("GEMINI_API_VERSION") or "").strip(),
+            gemini_base_url=(os.getenv("GEMINI_BASE_URL") or "").strip().rstrip("/"),
+            cf_aig_token=(os.getenv("CF_AIG_TOKEN") or "").strip(),
             session_secret=(os.getenv("SESSION_SECRET") or "").strip(),
             dashboard_public_url=(os.getenv("DASHBOARD_PUBLIC_URL") or "").strip().rstrip("/"),
             discord_client_id=(os.getenv("DISCORD_CLIENT_ID") or "").strip(),

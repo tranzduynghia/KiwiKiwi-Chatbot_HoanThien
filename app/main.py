@@ -114,6 +114,10 @@ def build_gemini_http_options(
 ) -> Optional[types.HttpOptions]:
     """Tạo `types.HttpOptions` cho Google GenAI SDK hỗ trợ `GEMINI_API_VERSION` và proxy WARP (tắt keep-alive cũ, giữ phân giải DNS phía WARP)."""
     kwargs: dict[str, Any] = {}
+    if settings.gemini_base_url:
+        kwargs["base_url"] = settings.gemini_base_url
+        if settings.cf_aig_token:
+            kwargs["headers"] = {"cf-aig-authorization": f"Bearer {settings.cf_aig_token}"}
     if settings.gemini_api_version:
         kwargs["api_version"] = settings.gemini_api_version
     effective_proxy = (
@@ -139,8 +143,9 @@ def build_gemini_http_options(
 
 
 def _create_gemini_client(settings: AppSettings, proxy_url: str = "") -> Any:
-    """Khởi tạo `genai.Client` với proxy hiệu lực (WARP hoặc Direct) mà không ảnh hưởng MongoDB Atlas."""
-    http_options = build_gemini_http_options(settings, proxy_url=proxy_url)
+    """Khởi tạo `genai.Client` qua AI Gateway nếu cấu hình, nếu không dùng proxy WARP/Direct."""
+    effective_proxy = "" if settings.gemini_base_url else proxy_url
+    http_options = build_gemini_http_options(settings, proxy_url=effective_proxy)
     return genai.Client(api_key=settings.gemini_api_key, http_options=http_options)
 
 

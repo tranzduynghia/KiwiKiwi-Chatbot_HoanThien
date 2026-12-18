@@ -193,6 +193,30 @@ def test_outbound_proxy_url_propagates_to_gemini_and_discord_bot(fake_gemini):
     assert container.cloudflare_tunnel.status_snapshot()["outbound_mode"] == "proxy"
 
 
+def test_gemini_ai_gateway_http_options_include_optional_cloudflare_token():
+    settings = AppSettings(
+        discord_token="test-token",
+        gemini_api_key="test-key",
+        gemini_base_url="https://gateway.ai.cloudflare.com/v1/account/default/google-ai-studio",
+        cf_aig_token="gateway-secret",
+        outbound_proxy_url="socks5h://127.0.0.1:40000",
+    )
+    options = build_gemini_http_options(settings, proxy_url="")
+    assert options.base_url == settings.gemini_base_url
+    assert options.headers == {"cf-aig-authorization": "Bearer gateway-secret"}
+    assert options.client_args is None
+    assert options.async_client_args is None
+
+    no_token = AppSettings(
+        discord_token="test-token",
+        gemini_api_key="test-key",
+        gemini_base_url=settings.gemini_base_url,
+    )
+    no_token_options = build_gemini_http_options(no_token, proxy_url="")
+    assert no_token_options.base_url == settings.gemini_base_url
+    assert no_token_options.headers is None
+
+
 @pytest.mark.asyncio
 async def test_tunnel_api_hot_reload_token_masking_audit_and_inbound_lock(fake_db, fake_gemini, fake_bot, monkeypatch):
     """Kiểm thử API PUT /api/config/tunnel, ẩn token, ghi Audit Log và middleware chặn truy cập trực tiếp."""
