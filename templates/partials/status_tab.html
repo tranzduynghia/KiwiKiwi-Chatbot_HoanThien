@@ -759,7 +759,7 @@
           <h4 class="text-sm font-semibold text-slate-100 select-none">Thông tin kết nối trực tiếp</h4>
           <div class="inline-flex items-center gap-1.5 rounded-full bg-slate-800/80 border border-slate-700/70 pl-2.5 pr-1 py-0.5 max-w-full min-w-0">
             <span class="text-[10px] text-slate-400 font-medium shrink-0 select-none">Origin:</span>
-            <code id="cf-origin-url" class="min-w-0 font-mono text-[11px] text-slate-200 whitespace-nowrap overflow-x-auto max-w-full select-all cursor-pointer">{{ tunnel_origin_url }}</code>
+            <code id="cf-origin-url" class="min-w-0 font-mono text-[11px] text-slate-200 break-words [overflow-wrap:anywhere] overflow-x-clip max-w-full select-all cursor-pointer">{{ tunnel_origin_url }}</code>
             <button
               type="button"
               id="btn-copy-cf-origin"
@@ -808,7 +808,7 @@
             href="#"
             target="_blank"
             rel="noopener noreferrer"
-            class="block font-mono text-xs text-emerald-300 hover:text-emerald-200 underline whitespace-nowrap overflow-x-auto max-w-full"
+            class="block font-mono text-xs text-emerald-300 hover:text-emerald-200 underline break-words [overflow-wrap:anywhere] overflow-x-clip max-w-full"
           >—</a>
         </div>
 
@@ -817,7 +817,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2 text-[10px]">
             <span class="text-slate-300 font-medium select-none">Outbound Proxy (WARP)</span>
             <div class="inline-flex flex-wrap items-center gap-1.5 max-w-full min-w-0">
-              <code id="cf-warp-endpoint" class="font-mono text-slate-400 whitespace-nowrap overflow-x-auto max-w-full select-all">socks5h://127.0.0.1:40000</code>
+              <code id="cf-warp-endpoint" class="font-mono text-slate-400 break-words [overflow-wrap:anywhere] overflow-x-clip max-w-full select-all">socks5h://127.0.0.1:40000</code>
               {% if user.is_admin %}
               <button
                 type="button"
@@ -865,7 +865,7 @@
               Trỏ Public Hostname trên Cloudflare Zero Trust về đúng địa chỉ
               <code
                 id="cf-named-origin-code"
-                class="inline-block max-w-full whitespace-nowrap overflow-x-auto align-bottom px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700/70 font-mono text-[11px] text-slate-200 select-all cursor-pointer"
+                class="inline-block max-w-full break-words [overflow-wrap:anywhere] overflow-x-clip align-bottom px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700/70 font-mono text-[11px] text-slate-200 select-all cursor-pointer"
               >{{ tunnel_origin_url }}</code>
               <span class="text-slate-400">(yêu cầu Tunnel Token).</span>
             </p>
@@ -885,7 +885,7 @@
             <p class="text-xs text-slate-300 leading-relaxed select-none">
               Tự cấp tên miền tạm
               <code
-                class="inline-block max-w-full whitespace-nowrap overflow-x-auto align-bottom px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700/70 font-mono text-[11px] text-slate-200 select-all cursor-pointer"
+                class="inline-block max-w-full break-words [overflow-wrap:anywhere] overflow-x-clip align-bottom px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700/70 font-mono text-[11px] text-slate-200 select-all cursor-pointer"
               >https://*.trycloudflare.com</code>
               <span class="text-slate-400">(URL thay đổi mỗi lần khởi động lại).</span>
             </p>

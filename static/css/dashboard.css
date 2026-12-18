@@ -2045,3 +2045,10 @@ html[data-theme="light"] .ox-select-popover {
   .ox-body main [class*="grid-cols-"] { grid-template-columns: minmax(0, 1fr) !important; }
 }
 :is(.ox-modal-panel, .stepup-modal-panel) :is(input, select, textarea) { width: 100%; min-width: 0; }
+
+/* Zoom resilience: let identifiers and URLs wrap instead of widening the viewport. */
+.ox-shell, .ox-main-wrapper, .ox-main-wrapper main { min-width: 0; max-width: 100%; overflow-x: clip; }
+.ox-main-wrapper :is(code, pre, .font-mono, a[href]) { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.ox-main-wrapper :is(button, [role="button"]) { min-width: 0; white-space: normal; }
+.ox-main-wrapper .ox-icon-btn { white-space: nowrap; }
+.ox-body { overflow-x: clip; }
