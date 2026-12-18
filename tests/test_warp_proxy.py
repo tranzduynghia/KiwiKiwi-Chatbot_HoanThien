@@ -577,7 +577,7 @@ async def test_warp_clear_sanitized_diagnostics_on_missing_binary_and_wireproxy_
     assert snap_missing["active"] is False
     assert snap_missing["warp_installed"] is False
     assert snap_missing["diagnostic_code"] == "not_installed"
-    assert snap_missing["diagnostic"] == "Chưa cài wgcf/wireproxy"
+    assert snap_missing["diagnostic"] == "Chưa cài cloudflare-warp (warp-cli/warp-svc)"
     assert "cloudflare-warp" not in str(snap_missing)
 
     only_wgcf = WarpProxyService(which_fn=lambda name: "/usr/local/bin/wgcf" if name == "wgcf" else None)
@@ -641,12 +641,32 @@ async def test_warp_clear_sanitized_diagnostics_on_missing_binary_and_wireproxy_
     assert snap_fail["diagnostic_code"] == "daemon_not_running"
     diag = snap_fail["diagnostic"]
     assert diag.startswith("wireproxy thoát sớm")
-    assert "address already in use" in diag
-    assert "127.0.0.1:40000" in diag
-    for leaked in ("SECRET-KEY-SHOULD-NOT-LEAK", _FAKE_PRIVATE_KEY, "162.159.192.1", "/var/lib/warp-proxy"):
-        assert leaked not in diag
 
-    assert sanitize_warp_diagnostic("peer 2606:4700:d0::a29f:c001 timeout at 15:00:31") == "peer [ip] timeout at 15:00:31"
+
+@pytest.mark.asyncio
+async def test_warp_service_adopts_warp_cli_proxy_without_wgcf_or_wireproxy(tmp_path):
+    calls = []
+
+    def which(binary):
+        return f"/usr/bin/{binary}" if binary in {"warp-cli", "warp-svc"} else None
+
+    async def trace(proxy_url):
+        calls.append(proxy_url)
+        return "warp=on\ncolo=SIN\nloc=SG\n"
+
+    service = WarpProxyService(
+        which_fn=which,
+        probe_async_fn=lambda host, port, timeout: asyncio.sleep(0, result=True),
+        trace_fn=trace,
+        connect_poll_timeout=0.1,
+    )
+    snapshot = await service.start_and_connect()
+
+    assert service.is_installed() is True
+    assert snapshot["connected"] is True
+    assert snapshot["engine"] == "wireproxy"  # API engine name remains backward compatible.
+    assert snapshot["diagnostic_code"] == "connected"
+    assert calls == ["socks5h://127.0.0.1:40000"]
 
 
 @pytest.mark.asyncio

@@ -27,9 +27,9 @@ DEFAULT_WARP_PROXY_URL = f"socks5h://{DEFAULT_WARP_PROXY_HOST}:{DEFAULT_WARP_PRO
 DEFAULT_WARP_STATE_DIR = "/var/lib/warp-proxy"
 DEFAULT_WIREGUARD_MTU = 1280
 WARP_TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
-WARP_PROCESS_NAMES = frozenset({"wireproxy", "wireproxy.exe"})
+WARP_PROCESS_NAMES = frozenset({"wireproxy", "wireproxy.exe", "warp-svc"})
 WARP_REQUIRED_BINARIES = ("wgcf", "wireproxy")
-NOT_INSTALLED_MESSAGE = "Chưa cài wgcf/wireproxy"
+NOT_INSTALLED_MESSAGE = "Chưa cài cloudflare-warp (warp-cli/warp-svc)"
 _WARP_FALLBACK_BIN_DIRS = ("/usr/local/bin", "/usr/bin", "/bin", "/usr/local/sbin", "/usr/sbin", "/sbin")
 
 ACCOUNT_FILE = "wgcf-account.toml"
@@ -467,15 +467,20 @@ class WarpProxyService:
         return None
 
     def missing_binaries(self) -> list[str]:
-        """Liệt kê các binary bắt buộc (`wgcf`, `wireproxy`) còn thiếu trong container."""
+        """Liệt kê binary WARP còn thiếu, hỗ trợ cả cloudflare-warp và wireproxy cũ."""
+        if self._find_binary("warp-cli") and self._find_binary("warp-svc"):
+            return []
         return [name for name in WARP_REQUIRED_BINARIES if not self._find_binary(name)]
 
     def is_installed(self) -> bool:
-        """Kiểm tra cả hai binary tĩnh `wgcf` và `wireproxy` có tồn tại trong container hay không."""
+        """Kiểm tra cloudflare-warp hoặc bộ binary cũ `wgcf`/`wireproxy`."""
         return not self.missing_binaries()
 
     def _not_installed_message(self) -> str:
-        """Thông điệp chẩn đoán nêu rõ binary nào còn thiếu."""
+        """Thông điệp chẩn đoán cho bộ WARP chưa được cài."""
+        if not self._find_binary("warp-cli") or not self._find_binary("warp-svc"):
+            if not self._find_binary("wgcf") or not self._find_binary("wireproxy"):
+                return NOT_INSTALLED_MESSAGE
         missing = self.missing_binaries()
         if missing and len(missing) < len(WARP_REQUIRED_BINARIES):
             return f"Chưa cài {missing[0]}"
@@ -781,6 +786,11 @@ class WarpProxyService:
                 self._set_loopback_port(port)
             self._enabled = True
 
+            # In containers, docker-entrypoint owns warp-svc and warp-cli setup.
+            # The app only adopts the local SOCKS5 listener and routes traffic to it.
+            if self._find_binary("warp-cli") and self._find_binary("warp-svc"):
+                return await self._adopt_external_proxy_locked()
+
             if not force_reconnect and not port_changed:
                 already_up = bool(await self._probe_async(self.host, self.port, self._probe_timeout))
                 if already_up:
@@ -844,6 +854,35 @@ class WarpProxyService:
                 if not trace.get("warp_ok"):
                     log.warning("wireproxy đã lắng nghe nhưng cdn-cgi/trace chưa xác nhận warp=on (%s).", trace.get("error") or trace.get("warp"))
             return self.status_snapshot()
+
+    async def _adopt_external_proxy_locked(self) -> dict[str, Any]:
+        """Detect the SOCKS5 proxy configured by the container entrypoint and apply it to app clients."""
+        deadline = time.monotonic() + self._connect_poll_timeout
+        while True:
+            try:
+                reachable = bool(await self._probe_async(self.host, self.port, self._probe_timeout))
+            except Exception:
+                reachable = False
+            if reachable:
+                self._connected = True
+                self._mark_checked()
+                trace = await self._verify_trace_locked()
+                if trace.get("warp_ok"):
+                    self._set_diagnostic("connected", None)
+                    await self._apply_route_hooks(self.proxy_url)
+                    return self.status_snapshot()
+                self._connected = False
+                self._set_diagnostic("trace_failed", trace.get("error") or "Trace chưa xác nhận warp=on")
+                await self._apply_route_hooks(None)
+                return self.status_snapshot()
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(self._connect_poll_interval)
+        self._connected = False
+        self._mark_checked()
+        self._set_diagnostic("proxy_not_listening", f"SOCKS5 proxy chưa lắng nghe tại 127.0.0.1:{self.port}")
+        await self._apply_route_hooks(None)
+        return self.status_snapshot()
 
     async def verify_warp_trace(self) -> dict[str, Any]:
         """Kiểm tra `https://www.cloudflare.com/cdn-cgi/trace` qua WARP proxy và trả về kết quả đã làm sạch (`warp=on/plus`, `colo`, `loc`)."""
