@@ -16,6 +16,7 @@ from app.features.config.repository import ConfigRepository
 from app.features.models.cooldown import ModelCooldownTracker
 from app.features.models.metadata import auto_thinking_level_for, version_of
 from app.features.models.validators import normalize_model_id
+from app.features.legal.urls import get_legal_urls
 
 log = logging.getLogger("gemini-bot.chat")
 
@@ -38,6 +39,11 @@ _MODEL_THINKING_LEVELS: dict[str, tuple[str, ...]] = {
     "gemini-3.1-flash-lite": ("minimal", "low", "medium", "high"),
 }
 _DEFAULT_GEMINI_3_LEVELS = ("low", "medium", "high")
+
+
+def get_tos_policy_links() -> dict[str, str]:
+    """Return the Dashboard's current URLs for its ToS, privacy, legal, and community-policy pages."""
+    return get_legal_urls()
 
 
 class GeminiChatService:
@@ -144,8 +150,10 @@ class GeminiChatService:
 
         attempts: list[tuple[types.GenerateContentConfig, Optional[str]]] = []
         base_kwargs: dict[str, Any] = {"system_instruction": system}
+        tools: list[Any] = [get_tos_policy_links]
         if web_search:
-            base_kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+            tools.append(types.Tool(google_search=types.GoogleSearch()))
+        base_kwargs["tools"] = tools
         if thinking_level:
             for used_level, thinking_cfg in self.build_thinking_configs(model, thinking_level):
                 attempts.append((types.GenerateContentConfig(**base_kwargs, thinking_config=thinking_cfg), used_level))

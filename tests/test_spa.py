@@ -49,8 +49,14 @@ async def test_spa_shells_and_api_auth_boundaries(app_container, fake_db, fake_b
     assert client.get("/api/public/bootstrap").json()["discord_oauth_enabled"] is True
     assert client.get("/api/public/meta").json()["discord_enabled"] is True
     assert client.get("/api/legal/public/terms").status_code == 200
-    legal_shell = client.get("/terms")
-    assert legal_shell.status_code == 200
+    legal_shell = None
+    for legal_path in ("/toslinks", "/legal", "/terms", "/policies", "/guidelines"):
+        legal_response = client.get(legal_path)
+        assert legal_response.status_code == 200
+        assert legal_response.headers["content-type"].startswith("text/html")
+        assert "Cache-Control" in legal_response.headers
+        legal_shell = legal_response
+    assert legal_shell is not None
     assert "/api/legal/tos" in legal_shell.text or "publicLegal.js" in legal_shell.text
     assert 'id="legal-dashboard-link"' not in legal_shell.text
     assert "data-theme-toggle" in legal_shell.text

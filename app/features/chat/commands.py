@@ -28,9 +28,19 @@ from app.features.models.validators import normalize_model_id
 from app.features.monitoring.stats import UsageStats
 from app.features.sessions.history import history_to_contents
 from app.features.sessions.repository import SessionRepository
+from app.features.legal.defaults import LEGAL_DOC_LABELS
+from app.features.legal.urls import get_legal_urls
 
 log = logging.getLogger("gemini-bot.chat")
 NO_MENTIONS = discord.AllowedMentions.none()
+LEGAL_POLICY_INSTRUCTION = (
+    "Khi người dùng hỏi về chính sách sử dụng, Điều khoản Dịch vụ (ToS), quyền riêng tư, "
+    "quy tắc hoặc nội quy của bot, BẮT BUỘC gọi function tool get_tos_policy_links trước khi "
+    "trả lời. Dùng đúng các URL tool trả về và luôn chèn URL /toslinks thật vào câu trả lời. "
+    "Không tự bịa domain, không dùng localhost và không thay URL bằng một domain suy đoán. "
+    "Nếu tool chỉ trả về đường dẫn tương đối do chưa cấu hình DASHBOARD_PUBLIC_URL, hãy nêu "
+    "đường dẫn đó đúng nguyên văn thay vì tự ghép domain."
+)
 
 
 def _build_system_instruction(cfg: dict[str, Any], *, ocr: bool) -> str:
@@ -43,7 +53,59 @@ def _build_system_instruction(cfg: dict[str, Any], *, ocr: bool) -> str:
     if ocr:
         ocr_instruction = cfg.get("ocr_instruction") or ""
         system = f"{ocr_instruction}\n\n{system}"
-    return system
+    return f"{system.strip()}\n\n{LEGAL_POLICY_INSTRUCTION}".strip()
+
+
+def _response_triggered_legal_embed(response: Any) -> bool:
+    """Check Gemini's automatic function-call history for the legal-link tool."""
+    history = getattr(response, "automatic_function_calling_history", None) or ()
+    seen: set[int] = set()
+
+    def contains_tool_call(value: Any) -> bool:
+        if value is None or id(value) in seen:
+            return False
+        seen.add(id(value))
+        if isinstance(value, str):
+            return value == "get_tos_policy_links"
+        if isinstance(value, dict):
+            if value.get("name") == "get_tos_policy_links":
+                return True
+            return any(contains_tool_call(item) for item in value.values())
+        if isinstance(value, (list, tuple)):
+            return any(contains_tool_call(item) for item in value)
+        if getattr(value, "name", None) == "get_tos_policy_links":
+            return True
+        for attr in ("function_call", "parts", "content", "response"):
+            nested = getattr(value, attr, None)
+            if nested is not None and contains_tool_call(nested):
+                return True
+        return False
+
+    return contains_tool_call(history)
+
+
+def _build_legal_embed() -> discord.Embed:
+    """Build the Discord embed containing all five current public legal-page links."""
+    urls = get_legal_urls()
+    embed = discord.Embed(
+        title="📜 Điều khoản & chính sách KiwiKiwi",
+        description="Các trang pháp lý chính thức của Dashboard:",
+        color=0x5865F2,
+    )
+    for key, label in LEGAL_DOC_LABELS.items():
+        url = urls.get(key, "")
+        value = f"[Mở trang]({url})" if url.startswith(("https://", "http://")) else f"`{url}`"
+        embed.add_field(name=label, value=value, inline=False)
+    return embed
+
+
+def _ensure_tos_link_in_answer(parsed: ParsedResponse) -> None:
+    """Guarantee a tool-triggered answer includes the exact current public ToS index URL."""
+    url = get_legal_urls().get("toslinks", "")
+    if not url or url in parsed.text:
+        return
+    link = f"<{url}>" if url.startswith(("https://", "http://")) else url
+    parsed.text = f"{parsed.text.rstrip()}\n\nTài liệu pháp lý: {link}".strip()
 
 
 def _build_reply_tail(
@@ -92,6 +154,7 @@ async def _send_reply(
     parsed: ParsedResponse,
     tail: str,
     acfg: dict[str, Any],
+    triggered_legal_embed: bool = False,
 ) -> None:
     """Gửi Embed suy nghĩ (nếu có) và chia đoạn văn bản trả lời (hoặc xuất file `answer.md` nếu quá dài)."""
     if parsed.thoughts and acfg.get("show_thoughts_embed", True):
@@ -116,11 +179,15 @@ async def _send_reply(
 
     for idx, content in enumerate(chunks):
         is_last = idx == len(chunks) - 1
-        await interaction.followup.send(
-            content=content,
-            files=files if is_last else [],
-            allowed_mentions=NO_MENTIONS,
-        )
+        legal_embed = _build_legal_embed() if idx == 0 and triggered_legal_embed else None
+        send_kwargs: dict[str, Any] = {
+            "content": content,
+            "files": files if is_last else [],
+            "allowed_mentions": NO_MENTIONS,
+        }
+        if legal_embed is not None:
+            send_kwargs["embed"] = legal_embed
+        await interaction.followup.send(**send_kwargs)
 
 
 async def _safe_followup(interaction: discord.Interaction, message: str) -> None:
@@ -300,6 +367,9 @@ def register_chat_commands(
                         raise
 
             parsed = parse_response(resp)
+            triggered_legal_embed = _response_triggered_legal_embed(resp)
+            if triggered_legal_embed:
+                _ensure_tos_link_in_answer(parsed)
             if is_auto and model_id in chain:
                 failed = [f"`{mid}` ({errors[mid]})" for mid in chain[: chain.index(model_id)] if mid in errors]
                 if failed:
@@ -353,7 +423,13 @@ def register_chat_commands(
                 acfg=acfg,
                 notes=notes,
             )
-            await _send_reply(interaction, parsed=parsed, tail=tail, acfg=acfg)
+            await _send_reply(
+                interaction,
+                parsed=parsed,
+                tail=tail,
+                acfg=acfg,
+                triggered_legal_embed=triggered_legal_embed,
+            )
             usage_stats.record(model_id, True, features)
 
         except Exception as exc:
