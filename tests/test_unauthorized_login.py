@@ -23,7 +23,7 @@ def discord_cookie(container):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["blacklisted", "not_authorized", "blacklist_unavailable"])
-@pytest.mark.parametrize("path", ["/api/me", "/dashboard", "/me", "/temp", "/"])
+@pytest.mark.parametrize("path", ["/api/me", "/api/legal/temp", "/me", "/"])
 async def test_denied_session_records_once_before_redirect(app_container, fake_db, monkeypatch, reason, path):
     await app_container.login_history_repo.attach_db(fake_db)
     monkeypatch.setattr(app_container.blacklist_repo, "access_denial_fast", lambda _uid: None if reason == "not_authorized" else reason)
@@ -38,14 +38,14 @@ async def test_denied_session_records_once_before_redirect(app_container, fake_d
     if path.startswith("/api/"):
         assert response.status_code == 403
         assert response.json() == {"ok": False, "code": "FORBIDDEN"}
-        assert response.headers["x-auth-redirect"] == "/login#unauthorized"
+        assert response.headers["x-auth-redirect"] == "/login#forbidden"
     else:
         assert response.status_code == 303
-        assert response.headers["location"] == "/login#unauthorized"
+        assert response.headers["location"] == "/login#forbidden"
     docs = fake_db["admin_login_history"].docs
     assert len(docs) == 1
     assert docs[0]["status"] == "failed"
-    assert docs[0]["failure_reason"].startswith("403 Unauthorized - ")
+    assert docs[0]["failure_reason"].startswith("403 Forbidden - ")
     assert ("Blacklist" in docs[0]["failure_reason"]) == (reason != "not_authorized")
     assert UID in docs[0]["username"] and "discord_user" in docs[0]["username"]
     assert docs[0]["request_path"] == path
@@ -73,7 +73,7 @@ async def test_oauth_denial_uses_unauthorized_view(app_container, fake_db, monke
     state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
     response = client.get("/auth/discord/callback", params={"state": state, "code": "private-code"}, follow_redirects=False)
     assert response.status_code == 303
-    assert response.headers["location"] == "/login#unauthorized"
+    assert response.headers["location"] == "/login#forbidden"
     assert OAUTH_STATE_COOKIE_NAME not in client.cookies
     docs = fake_db["admin_login_history"].docs
     assert len(docs) == 1
@@ -107,7 +107,7 @@ async def test_stepup_oauth_permission_revoked_during_exchange(app_container, mo
     state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
     response = client.get("/auth/discord/callback", params={"state": state, "code": "private-code"}, follow_redirects=False)
     assert response.status_code == 303
-    assert response.headers["location"] == "/login#unauthorized"
+    assert response.headers["location"] == "/login#forbidden"
     assert STEP_UP_COOKIE_NAME not in client.cookies
     logs = app_container.login_history_repo._memory_logs
     assert len(logs) == 1 and logs[0]["request_path"] == "/auth/discord/callback"
@@ -121,11 +121,11 @@ async def test_admin_denial_and_stepup_are_distinct(app_container, fake_db):
     client = TestClient(create_dashboard_app(app_container, get_bot=lambda: None))
     assert client.post("/auth/login", json={"username": "operator", "password": "OperatorPassword123!"}).status_code == 200
     response = client.get("/api/permissions/users")
-    assert response.status_code == 403 and response.headers["x-auth-redirect"] == "/login#unauthorized"
+    assert response.status_code == 403 and response.headers["x-auth-redirect"] == "/login#forbidden"
     assert fake_db["admin_login_history"].docs[-1]["request_path"] == "/api/permissions/users"
     denied_dnd = client.put("/api/config/presence", json={"status": "dnd", "activity_type": "none", "activity_text": ""})
     assert denied_dnd.status_code == 403
-    assert denied_dnd.headers["x-auth-redirect"] == "/login#unauthorized"
+    assert denied_dnd.headers["x-auth-redirect"] == "/login#forbidden"
     assert fake_db["admin_login_history"].docs[-1]["request_path"] == "/api/config/presence"
     assert client.post("/auth/login", json={"username": "admin", "password": "AdminPassword123!"}).status_code == 200
     before = len(fake_db["admin_login_history"].docs)
@@ -133,9 +133,10 @@ async def test_admin_denial_and_stepup_are_distinct(app_container, fake_db):
     assert locked.status_code == 403 and locked.json()["code"] == "LOCKED"
     assert "x-auth-redirect" not in locked.headers
     assert len(fake_db["admin_login_history"].docs) == before
-    page = client.get("/login#unauthorized")
+    page = client.get("/login#forbidden")
     assert page.status_code == 200
-    assert 'data-authenticated="true"' in page.text
+    assert "data-authenticated=" not in page.text
+    assert 'id="dashboard-bootstrap"' not in page.text
     assert 'id="unauthorized-view"' in page.text
 
 
@@ -198,7 +199,7 @@ async def test_revocation_store_overflow_never_revalidates_old_tokens(app_contai
 
 def test_login_frontend_switches_view_and_uses_existing_post_logout():
     script = Path("static/js/features/auth/login.js").read_text(encoding="utf-8")
-    assert 'window.location.hash === "#unauthorized"' in script
+    assert 'window.location.hash === "#forbidden"' in script
     assert 'window.addEventListener("hashchange", updateLoginView)' in script
-    assert 'fetch("/auth/logout"' in script and 'method: "POST"' in script
-    assert 'window.location.replace("/login")' in script
+    assert 'window.location.assign("/logout?redirect=/login")' in script
+    assert 'window.location.replace("/dashboard")' in script

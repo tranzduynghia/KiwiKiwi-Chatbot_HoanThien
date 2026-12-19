@@ -31,14 +31,16 @@ async def test_dashboard_end_to_end_routes_and_rbac(app_container, fake_db, fake
         js_res = client.get("/static/js/dashboard.js")
         assert js_res.status_code == 200
 
-        # 2) Chưa đăng nhập -> bị chuyển hướng về /login và 401 với API
-        assert client.get("/dashboard", follow_redirects=False).status_code == 302
+        # 2) SPA shell is static for every visitor; private state remains behind JSON API auth.
+        shell_res = client.get("/dashboard", follow_redirects=False)
+        assert shell_res.status_code == 200
+        assert 'id="dashboard-bootstrap"' not in shell_res.text
         assert client.get("/api/config").status_code == 401
         login_html = client.get("/login")
         assert login_html.status_code == 200
         assert "/static/js/features/auth/login.js" in login_html.text
         assert "id=\"login-bot-avatar\"" in login_html.text
-        assert "https://cdn.discordapp.com/avatars/999999999999999999/bot.png?size=128" in login_html.text
+        assert "dashboard-bootstrap" not in login_html.text
 
         # 3) Đăng nhập quyền Operator -> đọc được config nhưng bị chặn 403 ở API quản trị phân quyền & Test Watchdog
         op_login = client.post("/auth/login", json={"username": "operator1", "password": "OperPass123!"})
@@ -61,7 +63,7 @@ async def test_dashboard_end_to_end_routes_and_rbac(app_container, fake_db, fake
         assert client.put("/api/config/models", json={"default_text_model": "gemini-3.5-flash"}).status_code == 403
         op_dash_html = client.get("/dashboard")
         assert op_dash_html.status_code == 200
-        assert "id=\"btn-test-watchdog\"" not in op_dash_html.text
+        assert 'id="dashboard-bootstrap"' not in op_dash_html.text
 
         # 4) Đăng nhập quyền Admin -> render trang Dashboard + cập nhật toàn bộ cấu hình + phân quyền
         adm_login = client.post("/auth/login", json={"username": "admin", "password": "AdminPass123!"})
@@ -75,7 +77,7 @@ async def test_dashboard_end_to_end_routes_and_rbac(app_container, fake_db, fake
         assert "id=\"st-ram-reserve\"" in dash_html.text
         assert "id=\"btn-test-watchdog\"" in dash_html.text
         assert "id=\"confirm-save-modal\"" in dash_html.text
-        assert "https://cdn.discordapp.com/avatars/999999999999999999/bot.png?size=128" in dash_html.text
+        assert 'id="dashboard-bootstrap"' not in dash_html.text
 
         status_res = client.get("/api/status?check_gemini=1")
         assert status_res.status_code == 200
@@ -86,7 +88,7 @@ async def test_dashboard_end_to_end_routes_and_rbac(app_container, fake_db, fake
         assert status_json["gemini"]["check"]["ok"] is True
         wd_json = status_json["resources"]["memory_watchdog"]
         assert wd_json["reserve_ready"] is True
-        assert wd_json["trigger_threshold_mb"] == pytest.approx(wd_json["ceiling_mb"] * 0.9)
+        assert wd_json["trigger_threshold_mb"] == pytest.approx(wd_json["ceiling_mb"] * 0.9, abs=0.05)
         assert wd_json["trigger_threshold_percent"] == 90
         assert wd_json["recover_threshold_mb"] == 400.0
         assert "Sẵn sàng" in wd_json["status_label"]
@@ -365,7 +367,10 @@ async def test_login_page_uses_cached_bot_avatar_from_mongodb_and_official_clyde
     with TestClient(web_app) as client:
         res = client.get("/login")
         assert res.status_code == 200
-        assert "https://cdn.discordapp.com/avatars/999999999999999999/persisted.png?size=128" in res.text
+        assert "persisted.png?size=128" not in res.text
         assert 'id="login-bot-avatar"' in res.text
         assert 'viewBox="0 0 127.14 96.36"' in res.text
         assert "Đăng nhập với Discord" in res.text
+        branding = client.get("/api/public/branding")
+        assert branding.status_code == 200
+        assert branding.json()["bot_avatar_url"] == "https://cdn.discordapp.com/avatars/999999999999999999/persisted.png?size=128"

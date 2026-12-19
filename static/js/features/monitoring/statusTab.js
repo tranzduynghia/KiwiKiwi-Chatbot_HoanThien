@@ -3,7 +3,7 @@
  * Hỗ trợ cập nhật nền im lặng mỗi 2000ms (không nhấp nháy, không đặt lại thanh cuộn, không chạy lại hiệu ứng tải đầu).
  */
 
-import { apiRequest, escapeHtml, sanitizeHttpUrl, showToast } from "../../core/api.js";
+import { apiRequest, escapeHtml, getCsrfToken, sanitizeHttpUrl, showToast } from "../../core/api.js";
 import { showConfirmModal } from "../../core/confirmSave.js";
 
 function buildSmoothSplinePath(points) {
@@ -271,11 +271,12 @@ export function createStatusTabController({ onTunnelTelemetry } = {}) {
       if (data.gemini.check) {
         const check = data.gemini.check;
         const detail = check.message ? ` (${escapeHtml(check.message)})` : "";
+        const latencyMs = Number.isFinite(Number(check.latency_ms)) ? Number(check.latency_ms) : 0;
         const checkEl = document.getElementById("st-gemini-check");
         if (checkEl) {
           checkEl.innerHTML = check.ok
-            ? `<span class="text-emerald-400">🟢 Kết nối OK</span> · ${check.latency_ms} ms`
-            : `<span class="text-rose-400">🔴 Lỗi${detail}</span> · ${check.latency_ms} ms`;
+            ? `<span class="text-emerald-400">🟢 Kết nối OK</span> · ${latencyMs} ms`
+            : `<span class="text-rose-400">🔴 Lỗi${detail}</span> · ${latencyMs} ms`;
         }
       }
       const chainHtml = data.gemini.auto_chain
@@ -520,6 +521,7 @@ export function createStatusTabController({ onTunnelTelemetry } = {}) {
             const resp = await fetch("/api/system/soft-restart", {
               method: "POST",
               credentials: "same-origin",
+              headers: { "X-CSRF-Token": await getCsrfToken() },
             });
             const data = await resp.json().catch(() => ({}));
             if (resp.status !== 202 && !resp.ok) {

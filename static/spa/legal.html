@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="normal">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Trung tâm Pháp lý & Điều khoản KiwiKiwi Bot." />
+  <title>Trung tâm Pháp lý · KiwiKiwi</title>
+  <script src="/static/js/core/themeInit.js?v=spa-20261218"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/tailwind.css?v=spa-20261218" />
+  <link rel="stylesheet" href="/static/css/dashboard.css?v=spa-20261218" />
+</head>
+<body class="ox-body min-h-screen supports-[height:100dvh]:min-h-dvh flex flex-col">
+  <header class="ox-topbar !h-auto !min-h-16 !px-0">
+    <div class="max-w-4xl w-full min-w-0 mx-auto flex flex-wrap items-center justify-between gap-x-2 gap-y-2 px-3 xs:px-4 fold:px-6 py-2">
+      <a href="/toslinks" class="flex flex-[1_1_8rem] items-center gap-2 min-w-0">
+        <div class="ox-avatar-fallback" aria-hidden="true">K</div>
+        <div class="min-w-0">
+          <div class="text-sm font-bold tracking-tight truncate">KiwiKiwi</div>
+          <div class="text-[10px] text-[var(--text-secondary)]">Trung tâm Pháp lý &amp; Điều khoản</div>
+        </div>
+      </a>
+      <div class="flex flex-wrap items-center gap-2.5 max-w-full">
+        <div class="ox-theme-switcher" role="group" aria-label="Chọn giao diện hiển thị">
+          <button type="button" class="ox-theme-btn" data-theme-option="normal" aria-pressed="true">Normal</button>
+          <button type="button" class="ox-theme-btn" data-theme-option="dark" aria-pressed="false">Dark</button>
+          <button type="button" class="ox-theme-btn" data-theme-option="light" aria-pressed="false">Light</button>
+        </div>
+        <a href="/login" class="btn-ghost text-xs hidden sm:inline-flex items-center">Dashboard</a>
+      </div>
+    </div>
+  </header>
+  <main id="legal-app" class="flex-1 min-w-0 max-w-4xl w-full mx-auto px-3 xs:px-4 fold:px-6 py-5 fold:py-8 space-y-4 fold:space-y-6 [overflow-wrap:anywhere]" aria-live="polite">
+    <nav id="legal-nav" class="flex flex-wrap items-center gap-2 pb-1" aria-label="Tài liệu pháp lý"></nav>
+    <article class="card min-w-0 p-4 xs:p-5 fold:p-8 space-y-6">
+      <div class="border-b border-[var(--border-subtle)] pb-5 space-y-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <span id="legal-version" class="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/35">Đang tải…</span>
+          <span id="legal-updated" class="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)]"></span>
+          <span id="legal-timezone" class="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)]"></span>
+        </div>
+        <h1 id="legal-title" class="text-xl sm:text-2xl font-bold tracking-tight">Đang tải tài liệu…</h1>
+        <p id="legal-subtitle" class="hidden text-sm text-[var(--text-secondary)] leading-relaxed"></p>
+        <div id="legal-author" class="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)] pt-1"></div>
+      </div>
+      <div id="legal-content" class="ox-legal-prose text-sm leading-7" aria-busy="true">
+        <div class="space-y-3 animate-pulse" aria-hidden="true"><div class="h-4 rounded bg-[var(--bg-elevated)] w-5/6"></div><div class="h-4 rounded bg-[var(--bg-elevated)] w-full"></div><div class="h-4 rounded bg-[var(--bg-elevated)] w-4/5"></div></div>
+      </div>
+    </article>
+    <footer class="text-center text-xs text-[var(--text-secondary)] pt-2 pb-6 space-y-2">
+      <div class="flex flex-wrap items-center justify-center gap-4">
+        <a href="/toslinks" data-legal-route="toslinks" class="hover:underline">Danh mục Điều khoản</a>
+        <a href="/legal" data-legal-route="legal" class="hover:underline">Pháp lý</a>
+        <a href="/terms" data-legal-route="terms" class="hover:underline">Điều khoản sử dụng</a>
+        <a href="/policies" data-legal-route="policies" class="hover:underline">Chính sách bảo mật</a>
+        <a href="/guidelines" data-legal-route="guidelines" class="hover:underline">Chính sách cộng đồng</a>
+      </div>
+      <p id="legal-footer"></p>
+    </footer>
+  </main>
+  <script type="module" src="/static/js/features/legal/publicLegal.js?v=spa-20261218"></script>
+</body>
+</html>

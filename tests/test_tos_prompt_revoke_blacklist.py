@@ -301,11 +301,10 @@ async def test_public_legal_author_attribution_discord_and_local_admin_across_al
     with TestClient(web_app) as client:
         # 1) Trước khi Admin sửa: hiển thị fallback "Hệ thống KiwiKiwi" và avatar mặc định (không có <img> Discord)
         for slug in all_routes:
-            res = client.get(f"/{slug}", headers={"CF-Timezone": "Asia/Ho_Chi_Minh"})
+            res = client.get(f"/api/legal/public/{slug}", headers={"CF-Timezone": "Asia/Ho_Chi_Minh"})
             assert res.status_code == 200
-            assert "Author:" in res.text
-            assert "Hệ thống KiwiKiwi" in res.text
-            assert "js-author-avatar" not in res.text
+            assert res.json()["doc"]["updated_by_name"] == "Hệ thống KiwiKiwi"
+            assert res.json()["doc"]["updated_by_avatar_url"] is None
 
         # 2) Admin đăng nhập bằng mật khẩu cục bộ lưu /terms và /policies -> tên tài khoản Admin + avatar SVG mặc định (avatar_url=None)
         assert client.post("/auth/login", json={"username": "tranzduynghia", "password": "AdminPass123!"}).status_code == 200
@@ -320,12 +319,11 @@ async def test_public_legal_author_attribution_discord_and_local_admin_across_al
                 },
             )
             assert save_res.status_code == 200
-            page_res = client.get(f"/{slug}", headers={"CF-Timezone": "Asia/Ho_Chi_Minh"})
+            page_res = client.get(f"/api/legal/public/{slug}", headers={"CF-Timezone": "Asia/Ho_Chi_Minh"})
             assert page_res.status_code == 200
-            assert "tranzduynghia" in page_res.text
-            assert "(based on your IP)" in page_res.text
-            assert "data-utc-ts=" in page_res.text
-            assert "js-author-avatar" not in page_res.text
+            assert page_res.json()["doc"]["updated_by_name"] == "tranzduynghia"
+            assert page_res.json()["doc"]["updated_at_utc"]
+            assert page_res.json()["doc"]["updated_by_avatar_url"] is None
 
         # 3) Admin đăng nhập qua Discord OAuth2 lưu /toslinks, /legal và /guidelines -> tên Discord + <img src="https://cdn.discordapp.com/avatars/...">
         discord_cookie = container.auth_deps.signer.encode({
@@ -350,9 +348,8 @@ async def test_public_legal_author_attribution_discord_and_local_admin_across_al
                     },
                 )
                 assert save_res.status_code == 200
-                page_res = discord_client.get(f"/{slug}", headers={"CF-Timezone": "America/Los_Angeles"})
+                page_res = discord_client.get(f"/api/legal/public/{slug}", headers={"CF-Timezone": "America/Los_Angeles"})
                 assert page_res.status_code == 200
-                assert "Nghĩa Admin" in page_res.text
-                assert discord_avatar_url in page_res.text
-                assert "(based on your IP)" in page_res.text
-                assert "data-utc-ts=" in page_res.text
+                assert page_res.json()["doc"]["updated_by_name"] == "Nghĩa Admin"
+                assert page_res.json()["doc"]["updated_by_avatar_url"] == discord_avatar_url
+                assert page_res.json()["doc"]["updated_at_utc"]

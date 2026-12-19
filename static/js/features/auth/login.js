@@ -3,24 +3,23 @@
  */
 
 import { initThemeSwitcher } from "../../core/themeSwitcher.js";
+import { clearCsrfTokenCache, getCsrfToken } from "../../core/api.js";
 
 initThemeSwitcher();
 
 const normalView = document.getElementById("normal-login-view");
 const unauthorizedView = document.getElementById("unauthorized-view");
 const loginDescription = document.getElementById("login-description");
-
-if (document.body.dataset.accessDenied === "true") {
-  window.history.replaceState(null, "", "/login#forbidden");
-}
+let accessDenied = window.location.hash === "#forbidden";
+let authenticated = false;
 
 function updateLoginView() {
-  const unauthorized = window.location.hash === "#forbidden";
+  const unauthorized = accessDenied || window.location.hash === "#forbidden";
   normalView?.classList.toggle("hidden", unauthorized);
   unauthorizedView?.classList.toggle("hidden", !unauthorized);
   loginDescription?.classList.toggle("hidden", unauthorized);
   document.title = unauthorized ? "403 Forbidden · KiwiKiwi Admin" : "Đăng nhập · KiwiKiwi Admin";
-  if (!unauthorized && document.body.dataset.authenticated === "true") {
+  if (!unauthorized && authenticated) {
     window.location.replace("/dashboard");
   }
 }
@@ -46,6 +45,66 @@ const errorBox = document.getElementById("client-error");
 const submitBtn = document.getElementById("submit-btn");
 const loginAvatar = document.getElementById("login-bot-avatar");
 const loginAvatarFallback = document.getElementById("login-bot-avatar-fallback");
+
+async function loadLoginShellState() {
+  const errorMessage = new URLSearchParams(window.location.search).get("error");
+  const errorBox = document.getElementById("client-error");
+  if (errorMessage && errorBox) {
+    errorBox.textContent = errorMessage.slice(0, 200);
+    errorBox.classList.remove("hidden");
+  }
+  try {
+    const [publicResponse, meResponse, legalResponse, brandingResponse] = await Promise.all([
+      fetch("/api/public/bootstrap", { credentials: "same-origin", cache: "no-store" }),
+      fetch("/api/me", { credentials: "same-origin", cache: "no-store" }),
+      fetch("/api/legal/tos", { credentials: "same-origin", cache: "no-store" }),
+      fetch("/api/public/branding", { credentials: "same-origin", cache: "no-store" }),
+    ]);
+    const publicState = await publicResponse.json().catch(() => ({}));
+    const legalState = await legalResponse.json().catch(() => ({}));
+    const branding = await brandingResponse.json().catch(() => ({}));
+    const botName = branding.bot_display_name || "KiwiKiwi";
+    const heading = document.querySelector(".card h1");
+    if (heading) heading.textContent = `${botName} Admin`;
+    if (loginAvatar && branding.bot_avatar_url) {
+      loginAvatar.src = branding.bot_avatar_url;
+      loginAvatar.alt = botName;
+      loginAvatar.classList.remove("hidden");
+      loginAvatarFallback?.classList.add("hidden");
+    }
+    const versionEl = document.getElementById("login-tos-version");
+    if (versionEl && legalState.doc?.active_tos_version) versionEl.textContent = legalState.doc.active_tos_version;
+    if (publicState.discord_oauth_enabled) {
+      const oauthButton = document.getElementById("discord-oauth-disabled");
+      if (oauthButton) {
+        oauthButton.disabled = false;
+        oauthButton.classList.remove("cursor-not-allowed", "text-[#5e6778]");
+        oauthButton.classList.add("bg-[#5865F2]", "text-white", "hover:brightness-110");
+        const label = document.getElementById("discord-oauth-label");
+        if (label) label.textContent = "Đăng nhập với Discord";
+        oauthButton.addEventListener("click", () => window.location.assign("/auth/discord"));
+      }
+    }
+    if (!publicState.db_connected) {
+      const warning = document.createElement("div");
+      warning.className = "mb-4 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs";
+      warning.textContent = "Bot chưa kết nối MongoDB Atlas. Hãy kiểm tra cấu hình máy chủ trước khi đăng nhập.";
+      document.getElementById("login-form")?.before(warning);
+    }
+    if (meResponse.ok) {
+      authenticated = true;
+      updateLoginView();
+      return;
+    }
+    if (meResponse.status === 403 && meResponse.headers.get("x-auth-redirect") === "/login#forbidden") {
+      accessDenied = true;
+      if (window.location.hash !== "#forbidden") window.history.replaceState(null, "", "/login#forbidden");
+    }
+  } catch {
+    // The credential form remains usable while the optional shell metadata is unavailable.
+  }
+  updateLoginView();
+}
 
 if (loginAvatar && loginAvatarFallback) {
   loginAvatar.addEventListener("error", () => {
@@ -84,7 +143,7 @@ if (loginForm) {
         method: "POST",
         credentials: "same-origin",
         redirect: "manual",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": await getCsrfToken() },
         body: JSON.stringify({
           username: document.getElementById("username").value.trim(),
           password: document.getElementById("password").value,
@@ -98,6 +157,7 @@ if (loginForm) {
       if (!response.ok) {
         throw new Error(data.detail || `Đăng nhập thất bại (HTTP ${response.status}).`);
       }
+      clearCsrfTokenCache();
       window.location.href = "/dashboard";
     } catch (err) {
       errorBox.textContent =
@@ -111,3 +171,5 @@ if (loginForm) {
     }
   });
 }
+
+loadLoginShellState();

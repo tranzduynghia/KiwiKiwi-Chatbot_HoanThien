@@ -254,7 +254,8 @@ def create_config_router(
 
         # Gia hạn cả grant và cookie bằng timeout vừa lưu, không chỉ đổi bộ đếm UI.
         # Không hồi sinh một grant đã hết hạn trong lúc chờ I/O.
-        if has_current_step_up(request, auth_deps):
+        step_up_still_valid = has_current_step_up(request, auth_deps)
+        if step_up_still_valid:
             auth_deps._require_valid_step_up(request, response, renew=True)
 
         result = {
@@ -262,14 +263,14 @@ def create_config_router(
             "applied_presence_live": applied_presence_live,
             "sync": sync_coordinator.sync_status(),
         }
-        # Request đã qua Admin + Step-up trước khi cập nhật. Trả chính sách vừa lưu
-        # kể cả khi timeout mới ngắn hơn tuổi grant cũ để UI đồng bộ tức thì.
-        result.update({
-            "locked_sections": cleaned_sections,
-            "step_up_cooldown_sec": cooldown_sec,
-            "presence_interval_sec": interval_sec,
-            "presence_auto_rotate": bool((updated.get("presence") or {}).get("auto_rotate", False)),
-        })
+        # Chỉ trả chính sách nhạy cảm khi grant vẫn hợp lệ sau các thao tác I/O.
+        if step_up_still_valid:
+            result.update({
+                "locked_sections": cleaned_sections,
+                "step_up_cooldown_sec": cooldown_sec,
+                "presence_interval_sec": interval_sec,
+                "presence_auto_rotate": bool((updated.get("presence") or {}).get("auto_rotate", False)),
+            })
         return result
 
     async def _persist_tunnel_payload(

@@ -100,14 +100,13 @@ async def test_public_5_legal_pages_inject_google_fonts_link(app_container, fake
             assert res.status_code == 200
 
         for doc_key in LEGAL_DOC_KEYS:
-            pub = client.get(f"/{doc_key}")
+            pub = client.get(f"/api/legal/public/{doc_key}")
             assert pub.status_code == 200
-            assert f"Nội dung {doc_key}" in pub.text
-            assert "<script>alert(1)</script>" not in pub.text
-            assert "background-color: #ffff00" in pub.text
-            assert "<ol><li>First</li><li>Second</li></ol>" in pub.text
-            assert 'href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600;700&amp;display=swap"' in pub.text or (
-                'href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600;700&display=swap"' in pub.text
-            )
+            body = pub.json()["doc"]["body"]
+            assert f"Nội dung {doc_key}" in body
+            assert "<script>alert(1)</script>" not in body
+            assert "background-color: #ffff00" in body
+            assert "<ol><li>First</li><li>Second</li></ol>" in body
+            assert any("Playfair+Display" in url for url in pub.json()["google_fonts_urls"])
 
     assert build_google_fonts_stylesheet_urls('<p style="font-family: Georgia, serif">Built-in</p>') == []

@@ -46,6 +46,38 @@ def create_legal_router(
     """Tạo các endpoint `/api/legal*` phục vụ tab Điều khoản & Pháp lý và Web Consent Gate."""
     router = APIRouter(prefix="/api/legal", tags=["legal"])
 
+    async def _public_document(doc_key: str, request: Request, response: Response):
+        """Đọc đúng một tài liệu công khai cho SPA mà không cần phiên Dashboard."""
+        key = str(doc_key or "").strip().lower()
+        if key == "tos":
+            key = "toslinks"
+        if key not in LEGAL_DOC_KEYS:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu pháp lý.")
+        tz_name, tz_info = resolve_request_timezone(request.headers)
+        doc = await legal_service.get_doc(key, tz_info=tz_info)
+        # Phòng vệ khi đọc dữ liệu cũ đã lưu trước bộ lọc hiện hành.
+        from app.features.legal.sanitizer import sanitize_legal_html
+        from app.features.legal.sanitizer import build_google_fonts_stylesheet_urls
+
+        doc["body"] = sanitize_legal_html(doc.get("body", ""))
+        response.headers["Cache-Control"] = "public, s-maxage=86400, stale-while-revalidate=60"
+        response.headers["Vary"] = "CF-Timezone"
+        return {
+            "doc": doc,
+            "doc_key": key,
+            "timezone": tz_name,
+            "timezone_label": format_timezone_badge(tz_name, tz_info),
+            "google_fonts_urls": build_google_fonts_stylesheet_urls(doc["body"]),
+        }
+
+    @router.get("/tos")
+    async def api_get_public_tos(request: Request, response: Response):
+        return await _public_document("toslinks", request, response)
+
+    @router.get("/public/{doc_key}")
+    async def api_get_public_legal_document(doc_key: str, request: Request, response: Response):
+        return await _public_document(doc_key, request, response)
+
     @router.get("")
     async def api_get_legal(
         request: Request,

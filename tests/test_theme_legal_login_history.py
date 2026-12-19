@@ -167,10 +167,13 @@ async def test_public_legal_routes_cms_version_bump_and_zero_html_comments(
         res = client.get(route, headers={"CF-Timezone": "Asia/Ho_Chi_Minh"})
         assert res.status_code == 200
         html = res.text
-        assert "v1.0" in html
-        assert "Asia/Ho_Chi_Minh (UTC+7)" in html
         assert "themeInit.js" in html
+        assert 'id="legal-content"' in html
         assert "<!--" not in html
+
+    tos_payload = client.get("/api/legal/tos", headers={"CF-Timezone": "Asia/Ho_Chi_Minh"}).json()
+    assert tos_payload["doc"]["active_tos_version"] == "v1.0"
+    assert tos_payload["timezone_label"] == "Asia/Ho_Chi_Minh (UTC+7)"
 
     # Trang /login cũng hiển thị link pháp lý và không có comment HTML
     login_html = client.get("/login").text
@@ -210,14 +213,13 @@ async def test_public_legal_routes_cms_version_bump_and_zero_html_comments(
     assert app_container.legal_service.active_tos_version == "v1.1"
 
     # Kiểm tra trang công khai /terms đã cập nhật v1.1, giữ <strong> và loại bỏ hoàn toàn <script>/onclick
-    terms_html = client.get("/terms", headers={"CF-Timezone": "Asia/Tokyo"}).text
-    assert "v1.1" in terms_html
-    assert "Điều khoản Dịch vụ Cập nhật" in terms_html
-    assert "Asia/Tokyo (UTC+9)" in terms_html
-    assert "<strong>mới</strong>" in terms_html
-    assert "<script>" not in terms_html
-    assert "onclick" not in terms_html
-    assert "<!--" not in terms_html
+    terms_json = client.get("/api/legal/public/terms", headers={"CF-Timezone": "Asia/Tokyo"}).json()
+    assert terms_json["doc"]["active_tos_version"] == "v1.1"
+    assert terms_json["doc"]["title"] == "Điều khoản Dịch vụ Cập nhật"
+    assert terms_json["timezone_label"] == "Asia/Tokyo (UTC+9)"
+    assert "<strong>mới</strong>" in terms_json["doc"]["body"]
+    assert "<script>" not in terms_json["doc"]["body"]
+    assert "onclick" not in terms_json["doc"]["body"]
 
     # Kiểm tra Audit Log đã lưu dưới chuyên mục legal
     legal_audits = [d for d in fake_db["audit_logs"].docs if d.get("section") == "legal"]

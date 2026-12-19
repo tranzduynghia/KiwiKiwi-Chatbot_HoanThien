@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.background import BackgroundTask
 
+from app.core.settings import DEFAULT_OCR_INSTRUCTION, DEFAULT_SYSTEM_PROMPT
 from app.core.security import (
     SlidingWindowRateLimiter,
 )
@@ -18,6 +19,8 @@ from app.core.sync import WriteBehindSyncCoordinator
 from app.core.timezone import extract_cf_country, format_timezone_badge, resolve_request_timezone
 from app.features.auth.dependencies import (
     AuthDependencies,
+    CSRF_COOKIE_NAME,
+    CSRF_TOKEN_MAX_AGE,
     OAUTH_STATE_COOKIE_NAME,
     OAUTH_STATE_MAX_AGE,
     STEP_UP_COOKIE_NAME,
@@ -104,6 +107,17 @@ def create_auth_router(
     stepup_ip_limiter = SlidingWindowRateLimiter(max_attempts=5, window_seconds=60.0, max_keys=1024)
     stepup_user_limiter = SlidingWindowRateLimiter(max_attempts=5, window_seconds=60.0, max_keys=1024)
 
+    @router.get("/api/csrf-token")
+    async def api_csrf_token(request: Request):
+        """Issue a short-lived CSRF token bound to the active session or anonymous login browser."""
+        cookie_response = JSONResponse({})
+        token = auth_deps.issue_csrf_token(request, cookie_response)
+        response = JSONResponse({"csrf_token": token, "expires_in": CSRF_TOKEN_MAX_AGE})
+        for name, value in cookie_response.headers.items():
+            if name.lower() == "set-cookie":
+                response.headers.append(name, value)
+        return response
+
     def _blacklist_denial(uid: str) -> str | None:
         return blacklist_repo.access_denial_fast(uid) if blacklist_repo is not None else None
 
@@ -114,7 +128,7 @@ def create_auth_router(
         auth_deps.clear_step_up_cookie(response, request)
         response.delete_cookie(
             OAUTH_STATE_COOKIE_NAME, path="/", httponly=True, samesite="lax",
-            secure=auth_deps.is_secure_request(request),
+            secure=auth_deps.is_secure_cookie_request(request),
         )
         return response
 
@@ -143,7 +157,7 @@ def create_auth_router(
             url=target_url,
             status_code=302,
         )
-        is_secure = auth_deps.is_secure_request(request)
+        is_secure = auth_deps.is_secure_cookie_request(request)
         if clear_oauth_state:
             response.delete_cookie(
                 key=OAUTH_STATE_COOKIE_NAME,
@@ -254,7 +268,7 @@ def create_auth_router(
             path="/",
             httponly=True,
             samesite="lax",
-            secure=auth_deps.is_secure_request(request),
+            secure=auth_deps.is_secure_cookie_request(request),
         )
         return response
 
@@ -265,7 +279,7 @@ def create_auth_router(
         state: Optional[str] = None,
         error: Optional[str] = None,
     ):
-        is_secure = auth_deps.is_secure_request(request)
+        is_secure = auth_deps.is_secure_cookie_request(request)
         saved_payload = auth_deps.signer.decode(
             request.cookies.get(OAUTH_STATE_COOKIE_NAME),
             max_age=OAUTH_STATE_MAX_AGE,
@@ -493,7 +507,11 @@ def create_auth_router(
         auth_deps.clear_step_up_cookie(response, request)
         response.delete_cookie(
             OAUTH_STATE_COOKIE_NAME, path="/", httponly=True, samesite="lax",
-            secure=auth_deps.is_secure_request(request),
+            secure=auth_deps.is_secure_cookie_request(request),
+        )
+        response.delete_cookie(
+            CSRF_COOKIE_NAME, path="/", httponly=True, samesite="lax",
+            secure=auth_deps.is_secure_cookie_request(request),
         )
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -639,7 +657,7 @@ def create_auth_router(
             path="/",
             httponly=True,
             samesite="lax",
-            secure=auth_deps.is_secure_request(request),
+            secure=auth_deps.is_secure_cookie_request(request),
         )
         return response
 
@@ -671,6 +689,31 @@ def create_auth_router(
     async def api_me(user: dict[str, Any] = Depends(auth_deps.require_user)):
         # Blacklist đã được kiểm tra tập trung (kèm ghi lịch sử) trong require_user.
         return {"user": auth_deps.public_user_payload(user)}
+
+    @router.get("/api/dashboard-bootstrap")
+    async def api_dashboard_bootstrap(
+        request: Request,
+        user: dict[str, Any] = Depends(auth_deps.require_user),
+    ):
+        """Trả dữ liệu khởi tạo tối thiểu cho SPA sau khi phiên đã được xác thực."""
+        return {
+            "user": auth_deps.public_user_payload(user),
+            "default_system_prompt": DEFAULT_SYSTEM_PROMPT,
+            "default_ocr_instruction": DEFAULT_OCR_INSTRUCTION,
+            "is_admin": bool(user.get("is_admin")),
+            "auth_type": str(user.get("auth_type") or "password"),
+            "discord_oauth_enabled": oauth_service.is_enabled(request),
+            "step_up_timeout_seconds": auth_deps.get_step_up_cooldown_seconds(),
+            "locked_sections": auth_deps.get_locked_sections(),
+        }
+
+    @router.get("/api/public/bootstrap")
+    async def api_public_bootstrap(request: Request):
+        """Thông tin công khai cần thiết để dựng màn đăng nhập, không chứa dữ liệu phiên."""
+        return {
+            "discord_oauth_enabled": oauth_service.is_enabled(request),
+            "db_connected": bool(sync_coordinator.connected),
+        }
 
     @router.get("/api/auth/login-history")
     async def api_login_history(

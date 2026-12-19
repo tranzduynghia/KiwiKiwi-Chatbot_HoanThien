@@ -135,7 +135,7 @@ def register_monitoring_commands(
                 )
                 + (f"\n⚠️ Lỗi gần nhất: {last_db_error}" if last_db_error else "")
             )
-        embed.add_field(name="🗄️ Phiên chat & lưu trữ (MongoDB Atlas)", inline=False, value=db_text)
+        embed.add_field(name="🗄️ Phiên chat & lưu trữ", inline=False, value=db_text)
 
         top_models = ", ".join(f"`{mid}` ×{cnt}" for mid, cnt in usage_stats.daily_models.most_common(4)) or "chưa có"
         rate = f"{usage_stats.ok / usage_stats.total * 100:.0f}%" if usage_stats.total else "—"
@@ -161,5 +161,5 @@ def register_monitoring_commands(
             env_bits.append(f"Render: {os.getenv('RENDER_SERVICE_NAME')}")
         if os.getenv("RENDER_GIT_COMMIT"):
             env_bits.append(f"commit {os.getenv('RENDER_GIT_COMMIT')[:7]}")
-        embed.set_footer(text=" · ".join(env_bits) + "  |  Gemini không cung cấp API xem quota còn lại")
+        embed.set_footer(text=" · ".join(env_bits) + "  |  From the heart of @tranzduynghia ❤️")
         await interaction.followup.send(embed=embed, ephemeral=True)

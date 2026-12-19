@@ -12,10 +12,26 @@ from app.features.auth import router as auth_router_module
 from app.features.auth.dependencies import STEP_UP_COOKIE_NAME, STEP_UP_DETAIL
 from app.web.app import create_dashboard_app
 
+_RawTestClient = TestClient
+
+
+class TestClient(_RawTestClient):
+    """Browser-like test client that obtains the SPA CSRF header for mutations."""
+
+    def request(self, method, url, **kwargs):
+        if str(method).upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+            headers = dict(kwargs.get("headers") or {})
+            if not any(key.lower() == "x-csrf-token" for key in headers):
+                token_response = _RawTestClient.get(self, "/api/csrf-token")
+                if token_response.is_success:
+                    headers["X-CSRF-Token"] = token_response.json().get("csrf_token", "")
+            kwargs["headers"] = headers
+        return super().request(method, url, **kwargs)
+
 
 @pytest.mark.asyncio
-async def test_zero_server_side_data_injection_and_jinja_only_comments(app_container, fake_db, fake_bot):
-    """Trang /dashboard KHÔNG chèn danh sách admin, phân quyền, lịch sử chat hay form/nút nhạy cảm vào HTML."""
+async def test_dashboard_shell_has_no_server_side_user_or_session_data(app_container, fake_db, fake_bot):
+    """Dashboard HTML là shell tĩnh, không có user, quyền, lịch sử chat hay bootstrap được render từ server."""
     await app_container.sync_coordinator.attach_db(fake_db)
     await app_container.session_repo.attach_db(fake_db)
     await app_container.auth_service.create_user("admin", "AdminPass123!", role="admin")
@@ -49,7 +65,8 @@ async def test_zero_server_side_data_injection_and_jinja_only_comments(app_conta
         assert "SECRET_CHAT_MESSAGE_SHOULD_NOT_BE_IN_HTML" not in html
         assert "SECRET_BOT_REPLY_SHOULD_NOT_BE_IN_HTML" not in html
 
-        # Zero pre-rendered sensitive forms/tables/action buttons in locked HTML
+        # Sensitive forms and tables mount client-side only after their guarded APIs and Step-up checks.
+        assert 'id="dashboard-bootstrap"' not in html
         assert 'id="form-add-discord-perm"' not in html
         assert 'id="form-add-user"' not in html
         assert 'id="form-search-sessions"' not in html
@@ -57,7 +74,7 @@ async def test_zero_server_side_data_injection_and_jinja_only_comments(app_conta
         assert 'id="users-tbody"' not in html
         assert 'id="sessions-search-tbody"' not in html
 
-        # Step-up modal & dynamic mount roots exist
+        # Step-up modal and client-rendered data mount roots exist.
         assert 'id="stepup-modal"' in html
         assert 'id="perms-content-root"' in html
         assert 'id="sessions-content-root"' in html

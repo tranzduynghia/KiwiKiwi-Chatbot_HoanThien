@@ -4,27 +4,21 @@
  * - Khi hết 60s hoặc khóa thủ công: xóa sạch toàn bộ DOM bằng `replaceChildren()` và mở lại modal xác thực.
  */
 
-import { apiRequest, setStepUpRefreshedHandler, setStepUpRequiredHandler } from "../../core/api.js";
+import { apiRequest, escapeHtml, setStepUpRefreshedHandler, setStepUpRequiredHandler } from "../../core/api.js";
 import { initCustomSelects } from "../../core/customSelect.js";
 import { createStepUpController, buildLockCardElement } from "../../core/stepUp.js";
 import { initThemeSwitcher } from "../../core/themeSwitcher.js";
 import { createLegalCmsTabController } from "./legalCmsTab.js";
 
-function readBootstrapData() {
-  const el = document.getElementById("dashboard-bootstrap");
-  if (!el) {
-    return {
-      isAdmin: false,
-      authType: "password",
-      discordOauthEnabled: false,
-      stepUpTimeoutSeconds: 60,
-      activeTosVersion: "v1.0",
-    };
-  }
-  return JSON.parse(el.textContent || "{}");
-}
-
-const bootstrap = readBootstrapData();
+const rawBootstrap = await apiRequest("/api/dashboard-bootstrap", { cache: "no-store" });
+const publicTos = await apiRequest("/api/legal/tos", { cache: "no-store", redirectOn401: false }).catch(() => ({}));
+const bootstrap = {
+  isAdmin: Boolean(rawBootstrap.is_admin),
+  authType: rawBootstrap.auth_type || "password",
+  discordOauthEnabled: Boolean(rawBootstrap.discord_oauth_enabled),
+  stepUpTimeoutSeconds: Number(rawBootstrap.step_up_timeout_seconds) || 60,
+  activeTosVersion: publicTos.doc?.active_tos_version || "v1.0",
+};
 const isAdmin = Boolean(bootstrap.isAdmin);
 let activeController = null;
 
@@ -50,6 +44,7 @@ function mountTempEditorDom() {
 
   const disabledAttr = isAdmin ? "" : "disabled";
   const activeVer = bootstrap.activeTosVersion || "v1.0";
+  const safeActiveVer = escapeHtml(activeVer);
 
   root.innerHTML = `
     <div class="card p-5 space-y-4">
@@ -59,7 +54,7 @@ function mountTempEditorDom() {
           <p class="text-[11px] text-[#8b95a7] mt-0.5">Lưu trực tiếp trên MongoDB (0 MB RAM đệm) · Đẩy sang 1 trong 5 trang công khai khi sẵn sàng.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <span id="legal-active-version-badge" class="text-[11px] font-mono font-semibold px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/35">Phiên bản: ${activeVer}</span>
+          <span id="legal-active-version-badge" class="text-[11px] font-mono font-semibold px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/35">Phiên bản: ${safeActiveVer}</span>
           <span id="legal-updated-badge" class="text-[11px] font-mono px-2.5 py-1 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">Cập nhật: —</span>
         </div>
       </div>
@@ -75,7 +70,7 @@ function mountTempEditorDom() {
         </div>
         <div class="lg:col-span-3">
           <label for="legal-tos-version" class="block text-xs text-[#8b95a7] mb-1">Phiên bản ToS khi đẩy</label>
-          <input id="legal-tos-version" type="text" value="${activeVer}" placeholder="v1.0" class="inp font-mono" ${disabledAttr} />
+          <input id="legal-tos-version" type="text" value="${safeActiveVer}" placeholder="v1.0" class="inp font-mono" ${disabledAttr} />
         </div>
       </div>
 
@@ -97,7 +92,7 @@ function mountTempEditorDom() {
 
       <div id="legal-rte-preview-wrap" class="hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] p-5 space-y-3">
         <div class="border-b border-[var(--border-subtle)] pb-3 space-y-1">
-          <span id="legal-preview-version" class="inline-block text-[10px] font-mono px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/35">${activeVer}</span>
+          <span id="legal-preview-version" class="inline-block text-[10px] font-mono px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/35">${safeActiveVer}</span>
           <h3 id="legal-preview-title" class="text-base font-bold">—</h3>
           <p id="legal-preview-subtitle" class="text-xs text-[var(--text-secondary)]"></p>
         </div>
@@ -161,6 +156,8 @@ setStepUpRefreshedHandler((expiresInSec) => {
 });
 
 async function initTempDraftPage() {
+  document.getElementById("btn-stepup-discord")?.classList.toggle("hidden", !bootstrap.discordOauthEnabled);
+  document.getElementById("stepup-discord-disabled")?.classList.toggle("hidden", bootstrap.discordOauthEnabled);
   initThemeSwitcher();
   initCustomSelects();
   try {

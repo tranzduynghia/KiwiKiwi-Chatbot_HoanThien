@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import json
 import shutil
 import subprocess
+import tempfile
 
 import pytest
 from fastapi import Response
@@ -67,7 +68,7 @@ async def test_ui_policy_returns_only_minimal_dynamic_settings():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("grant_valid", [True, False])
-async def test_saving_settings_returns_policy_and_renews_only_live_grant(monkeypatch, grant_valid):
+async def test_saving_settings_returns_policy_only_with_live_grant(monkeypatch, grant_valid):
     auth = policy_auth(["sessions"])
     renewals = []
     auth._require_valid_step_up = lambda request, response, **kw: renewals.append(kw)
@@ -80,9 +81,12 @@ async def test_saving_settings_returns_policy_and_renews_only_live_grant(monkeyp
     payload = SimpleNamespace(locked_sections=[], step_up_cooldown_sec=120, presence_interval_sec=95, presence_auto_rotate=True, changes={})
     request = Request({"type": "http", "method": "PUT", "path": "/api/dashboard-settings", "headers": []})
     result = await route.endpoint(payload, request, Response(), {"username": "admin", "auth_type": "password"})
-    assert result["locked_sections"] == []
-    assert result["step_up_cooldown_sec"] == 120
-    assert result["presence_interval_sec"] == 95
+    if grant_valid:
+        assert result["locked_sections"] == []
+        assert result["step_up_cooldown_sec"] == 120
+        assert result["presence_interval_sec"] == 95
+    else:
+        assert result == {"ok": True, "applied_presence_live": False, "sync": {}}
     assert renewals == ([{"renew": True}] if grant_valid else [])
 
 
@@ -112,12 +116,19 @@ def run_node(source):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js không có trong môi trường kiểm thử")
-    result = subprocess.run([node, "--input-type=module", "-e", source], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=15)
-    assert result.returncode == 0, result.stdout + result.stderr
+    with tempfile.TemporaryDirectory(prefix="kiwikiwi-node-") as temp_dir:
+        script = Path(temp_dir) / "test.mjs"
+        script.write_text(source, encoding="utf-8")
+        result = subprocess.run([node, str(script)], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=15)
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_google_font_input_names_urls_and_untrusted_hosts():
     source = (ROOT / "static/js/features/legal/legalQuill.js").read_text(encoding="utf-8")
+    source = source.replace(
+        'import { positionViewportPopover } from "../../core/customSelect.js";',
+        "const positionViewportPopover = () => {};",
+    )
     module_url = "data:text/javascript;base64,"
     import base64
     module_url += base64.b64encode(source.encode()).decode()

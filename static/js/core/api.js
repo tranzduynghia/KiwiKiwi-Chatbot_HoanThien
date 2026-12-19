@@ -48,6 +48,40 @@ export function showToast(message, isSuccess = true) {
 
 let _onStepUpRequired = null;
 let _onStepUpRefreshed = null;
+let _csrfToken = "";
+let _csrfTokenExpiresAt = 0;
+let _csrfTokenRequest = null;
+
+export async function getCsrfToken({ forceRefresh = false } = {}) {
+  if (!forceRefresh && _csrfToken && Date.now() < _csrfTokenExpiresAt - 10000) return _csrfToken;
+  if (_csrfTokenRequest) return _csrfTokenRequest;
+  _csrfTokenRequest = (async () => {
+    const response = await fetch("/api/csrf-token", {
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "manual",
+    });
+    if (!response.ok || response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+      throw new Error("Không thể xác minh yêu cầu. Vui lòng tải lại trang.");
+    }
+    const data = await response.json().catch(() => ({}));
+    if (typeof data.csrf_token !== "string" || !data.csrf_token) {
+      throw new Error("Máy chủ không cấp được mã bảo vệ yêu cầu.");
+    }
+    _csrfToken = data.csrf_token;
+    const ttlSeconds = Math.max(30, Number(data.expires_in) || 3600);
+    _csrfTokenExpiresAt = Date.now() + ttlSeconds * 1000;
+    return _csrfToken;
+  })().finally(() => {
+    _csrfTokenRequest = null;
+  });
+  return _csrfTokenRequest;
+}
+
+export function clearCsrfTokenCache() {
+  _csrfToken = "";
+  _csrfTokenExpiresAt = 0;
+}
 
 export function setStepUpRequiredHandler(handler) {
   _onStepUpRequired = typeof handler === "function" ? handler : null;
@@ -57,15 +91,21 @@ export function setStepUpRefreshedHandler(handler) {
   _onStepUpRefreshed = typeof handler === "function" ? handler : null;
 }
 
-export async function apiRequest(url, options = {}) {
+export async function apiFetch(url, options = {}) {
   const { redirectOn401 = true, ...fetchOptions } = options;
+  const method = String(fetchOptions.method || "GET").toUpperCase();
+  const headers = new Headers(fetchOptions.headers || {});
+  if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+    headers.set("X-CSRF-Token", await getCsrfToken());
+  }
   let response;
   try {
     response = await fetch(url, {
       credentials: "same-origin",
       redirect: "manual",
       ...fetchOptions,
-      headers: { "Content-Type": "application/json", ...(fetchOptions.headers || {}) },
+      headers,
     });
   } catch (networkErr) {
     const err = new Error("Không thể kết nối tới máy chủ (lỗi mạng hoặc bị chặn chuyển hướng). Vui lòng tải lại trang.");
@@ -73,6 +113,10 @@ export async function apiRequest(url, options = {}) {
     throw err;
   }
   if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+    if (method === "POST" && new URL(url, window.location.href).pathname === "/auth/logout" && response.status === 303) {
+      clearCsrfTokenCache();
+      return {};
+    }
     if (redirectOn401) {
       window.location.reload();
     }
@@ -130,6 +174,9 @@ const ERROR_CODE_MESSAGES = {
   }
   return data;
 }
+
+// Kept as a source compatible name for the feature controllers during migration.
+export const apiRequest = apiFetch;
 
 export function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => ({

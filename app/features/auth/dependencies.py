@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import math
 import os
 import secrets
@@ -20,12 +21,14 @@ from app.features.auth.step_up import StepUpStore
 from app.features.permissions.service import PermissionService
 
 SESSION_COOKIE_NAME = "kiwikiwi_session"
+CSRF_COOKIE_NAME = "kiwikiwi_csrf"
 OAUTH_STATE_COOKIE_NAME = "kiwikiwi_oauth_state"
 STEP_UP_COOKIE_NAME = "kiwikiwi_stepup"
 STEP_UP_IDLE_SECONDS = 60
 STEP_UP_DETAIL = "STEP_UP_REQUIRED"
 DEFAULT_SESSION_MAX_AGE = 60 * 60 * 24  # 24 giờ (mặc định an toàn)
 OAUTH_STATE_MAX_AGE = 300  # 5 phút
+CSRF_TOKEN_MAX_AGE = 60 * 60
 UNAUTHORIZED_LOGIN_URL = "/login#forbidden"
 MAX_REVOKED_SESSIONS = 2048
 
@@ -71,6 +74,7 @@ class AuthDependencies:
     ):
         self.signer = signer
         self.stepup_signer = signer.derive_signer("kiwikiwi-stepup-v1")
+        self.csrf_signer = signer.derive_signer("kiwikiwi-csrf-v1")
         self._permissions = permission_service
         self._users = user_repo
         self._config_repo = config_repo
@@ -219,7 +223,87 @@ class AuthDependencies:
             forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
             if forwarded_proto == "https":
                 return True
+            try:
+                cf_visitor = json.loads(request.headers.get("cf-visitor") or "{}")
+            except (TypeError, ValueError):
+                cf_visitor = {}
+            if isinstance(cf_visitor, dict) and str(cf_visitor.get("scheme") or "").lower() == "https":
+                return True
         return False
+
+    @classmethod
+    def is_secure_cookie_request(cls, request: Request) -> bool:
+        """Giữ Secure trên HTTPS/tunnel; cho phép cấu hình cục bộ qua SESSION_COOKIE_SECURE."""
+        if cls.is_secure_request(request):
+            return True
+        setting = (os.getenv("SESSION_COOKIE_SECURE") or "auto").strip().lower()
+        if setting in {"1", "true", "yes", "on"}:
+            return True
+        # Explicit `false` is only meaningful on loopback HTTP; it cannot downgrade
+        # a request that was identified as HTTPS above.
+        if setting in {"0", "false", "no", "off"}:
+            peer_host = request.client.host if request.client else ""
+            host = (request.headers.get("host") or "").split(":", 1)[0].strip("[]").lower()
+            if is_trusted_proxy_ip(peer_host) or host in {"127.0.0.1", "localhost", "::1"}:
+                return False
+        return False
+
+    def issue_csrf_token(self, request: Request, response: Response) -> str:
+        """Ký token CSRF theo cookie phiên hiện tại, hoặc theo cookie trình duyệt trước khi đăng nhập."""
+        raw_session = request.cookies.get(SESSION_COOKIE_NAME)
+        session = self.signer.decode(raw_session, max_age=SESSION_MAX_AGE)
+        if session is not None and raw_session:
+            payload = {
+                "kind": "session",
+                "sid": self.resolve_session_id(session),
+                "binding": hashlib.sha256(raw_session.encode("utf-8")).hexdigest(),
+            }
+        else:
+            browser_payload = self.csrf_signer.decode(
+                request.cookies.get(CSRF_COOKIE_NAME), max_age=CSRF_TOKEN_MAX_AGE,
+            )
+            nonce = str(browser_payload.get("nonce") or "") if browser_payload else ""
+            if not nonce:
+                nonce = secrets.token_urlsafe(32)
+                response.set_cookie(
+                    key=CSRF_COOKIE_NAME,
+                    value=self.csrf_signer.encode({"nonce": nonce}),
+                    max_age=CSRF_TOKEN_MAX_AGE,
+                    path="/",
+                    httponly=True,
+                    samesite="lax",
+                    secure=self.is_secure_cookie_request(request),
+                )
+            payload = {"kind": "anonymous", "binding": nonce}
+        return self.csrf_signer.encode(payload)
+
+    def is_csrf_token_valid(self, request: Request) -> bool:
+        """Validate the custom header and bind it to this browser's active session."""
+        token = self.csrf_signer.decode(
+            request.headers.get("x-csrf-token"), max_age=CSRF_TOKEN_MAX_AGE,
+        )
+        if token is None:
+            return False
+
+        raw_session = request.cookies.get(SESSION_COOKIE_NAME)
+        session = self.signer.decode(raw_session, max_age=SESSION_MAX_AGE)
+        if session is not None and raw_session:
+            expected_binding = hashlib.sha256(raw_session.encode("utf-8")).hexdigest()
+            return (
+                token.get("kind") == "session"
+                and token.get("sid", "") == self.resolve_session_id(session)
+                and hmac.compare_digest(str(token.get("binding") or ""), expected_binding)
+            )
+
+        browser_payload = self.csrf_signer.decode(
+            request.cookies.get(CSRF_COOKIE_NAME), max_age=CSRF_TOKEN_MAX_AGE,
+        )
+        nonce = str(browser_payload.get("nonce") or "") if browser_payload else ""
+        return (
+            token.get("kind") == "anonymous"
+            and bool(nonce)
+            and hmac.compare_digest(str(token.get("binding") or ""), nonce)
+        )
 
     @staticmethod
     def public_user_payload(session_data: dict[str, Any]) -> dict[str, Any]:
@@ -271,7 +355,14 @@ class AuthDependencies:
             path="/",
             httponly=True,
             samesite="lax",
-            secure=self.is_secure_request(request),
+            secure=self.is_secure_cookie_request(request),
+        )
+        response.delete_cookie(
+            key=CSRF_COOKIE_NAME,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=self.is_secure_cookie_request(request),
         )
 
     def clear_session_cookie(self, response: Response, request: Optional[Request] = None) -> None:
@@ -281,7 +372,7 @@ class AuthDependencies:
             path="/",
             httponly=True,
             samesite="lax",
-            secure=self.is_secure_request(request) if request is not None else False,
+            secure=self.is_secure_cookie_request(request) if request is not None else False,
         )
 
     def complete_step_up(
@@ -329,7 +420,7 @@ class AuthDependencies:
             path="/",
             httponly=True,
             samesite="lax",
-            secure=self.is_secure_request(request),
+            secure=self.is_secure_cookie_request(request),
         )
         response.headers["X-Step-Up-Expires-In"] = str(cooldown)
 
@@ -340,7 +431,7 @@ class AuthDependencies:
             path="/",
             httponly=True,
             samesite="lax",
-            secure=self.is_secure_request(request) if request is not None else False,
+            secure=self.is_secure_cookie_request(request) if request is not None else False,
         )
 
     def inspect_step_up(

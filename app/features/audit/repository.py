@@ -155,20 +155,38 @@ class AuditRepository:
         page: int = 1,
         limit: int = DEFAULT_AUDIT_PAGE_LIMIT,
         section: Optional[str] = None,
+        search: Optional[str] = None,
     ) -> dict[str, Any]:
         """Phân trang phía server với `.sort('at', -1).skip().limit()` và `count_documents()`, tránh nạp toàn bộ collection vào RAM."""
         sec = _normalize_section_filter(section)
+        search_text = " ".join(str(search or "").split())[:80]
+        escaped_search = re.escape(search_text)
+        search_fields = ("summary", "action", "actor", "actor_display_name", "section")
+
+        def matches_search(doc: dict[str, Any]) -> bool:
+            if not escaped_search:
+                return True
+            return any(
+                isinstance(doc.get(field), str) and re.search(escaped_search, doc[field], re.IGNORECASE)
+                for field in search_fields
+            )
+
         safe_limit = max(1, min(MAX_AUDIT_PAGE_LIMIT, int(limit)))
         requested_page = max(1, int(page))
 
         pending_items: list[dict[str, Any]] = []
         for doc in reversed(self._pending_audits):
-            if not sec or doc.get("section") == sec:
+            if (not sec or doc.get("section") == sec) and matches_search(doc):
                 item = _serialize_audit_doc(doc)
                 item["pending"] = True
                 pending_items.append(item)
 
         query: dict[str, Any] = {"section": sec} if sec else {}
+        if escaped_search:
+            query["$or"] = [
+                {field: {"$regex": escaped_search, "$options": "i"}}
+                for field in search_fields
+            ]
         db_total = 0
         if self.connected:
             try:

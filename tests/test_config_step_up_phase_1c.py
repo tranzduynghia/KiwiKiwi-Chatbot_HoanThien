@@ -216,10 +216,11 @@ async def test_settings_hard_gate_does_not_remove_bootstrap(phase_1c):
         assert locked.status_code == 403 and locked.json() == LOCKED
         page = await operator.get("/dashboard")
         assert page.status_code == 200
-        bootstrap = re.search(r'id="dashboard-bootstrap"[^>]*>\s*(.*?)</script>', page.text, re.S)
-        assert bootstrap is not None
-        data = json.loads(bootstrap.group(1))
-        assert data["lockedSections"] == ["models", "status"] and data["stepUpTimeoutSeconds"] == 60
+        assert 'id="dashboard-bootstrap"' not in page.text
+        bootstrap = await operator.get("/api/dashboard-bootstrap")
+        assert bootstrap.status_code == 200
+        data = bootstrap.json()
+        assert data["locked_sections"] == ["models", "status"] and data["step_up_timeout_seconds"] == 60
         assert "presence_interval_sec" not in data
         await _grant(operator)
         settings = await operator.get("/api/dashboard-settings")

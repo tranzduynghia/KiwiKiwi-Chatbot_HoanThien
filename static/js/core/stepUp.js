@@ -6,7 +6,7 @@
  * - Hiển thị bộ đếm ngược thời gian thực ("Tự khóa sau 58s") + nút "Khóa ngay" khi đã mở khóa
  */
 
-import { apiRequest, showToast } from "./api.js";
+import { apiRequest, getCsrfToken, showToast } from "./api.js";
 import { closeModalAnimated, openModalAnimated } from "./modalTransition.js";
 
 const TAB_LABELS = {
@@ -233,7 +233,7 @@ export function createStepUpController({
         method: "POST",
         credentials: "same-origin",
         redirect: "manual",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": await getCsrfToken() },
       });
       if (resp.status === 403) {
         const errData = await resp.json().catch(() => ({}));
@@ -490,12 +490,12 @@ export function createStepUpController({
     }
 
     if (notifyServer) {
-      fetch("/api/auth/step-up/lock", {
+      getCsrfToken().then((csrfToken) => fetch("/api/auth/step-up/lock", {
         method: "POST",
         credentials: "same-origin",
         redirect: "manual",
-        headers: { "Content-Type": "application/json" },
-      }).catch(() => {});
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+      })).catch(() => {});
     }
 
     if (wasUnlocked && reason === "timeout") {

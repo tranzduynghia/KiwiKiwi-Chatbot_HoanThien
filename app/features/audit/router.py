@@ -46,6 +46,7 @@ def create_audit_router(
         limit: Optional[str] = Query(default=str(DEFAULT_AUDIT_PAGE_LIMIT)),
         section: str = Query(default=""),
         category: str = Query(default=""),
+        q: str = Query(default="", max_length=80),
         _user: dict[str, Any] = Depends(auth_deps.require_section_unlocked("audit", renew=False)),
     ):
         safe_page = _parse_int_query(page, default=1, min_val=1, max_val=100_000)
@@ -61,6 +62,7 @@ def create_audit_router(
             page=safe_page,
             limit=safe_limit,
             section=effective_section,
+            search=q,
         )
         items = result["items"]
         bot = get_bot() if callable(get_bot) else None

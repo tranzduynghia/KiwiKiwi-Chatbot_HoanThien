@@ -13,7 +13,6 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
-from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.bot.presence import apply_bot_presence, stop_presence_rotation
@@ -41,7 +40,7 @@ from app.web.static_assets import create_sanitized_static_router
 log = logging.getLogger("gemini-bot.web")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-TEMPLATES_DIR = PROJECT_ROOT / "templates"
+TEMPLATES_DIR = PROJECT_ROOT / "templates"  # Source fixtures retained; runtime routes serve static SPA shells.
 STATIC_DIR = PROJECT_ROOT / "static"
 
 MAX_REQUEST_BODY_BYTES = 256 * 1024  # 256 KB chống tấn công tràn RAM trên container 488MB
@@ -170,7 +169,6 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
             "tunnel_only_inbound đang bật nhưng chưa cấu hình CLOUDFLARE_TUNNEL_SECRET_HEADER/VALUE — "
             "khuyến nghị cấu hình header bí mật khi chạy sau reverse proxy."
         )
-    templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
     def _error_code_for_status(status_code: int) -> str:
         mapping = {
@@ -260,7 +258,7 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
         # Logout phải kiểm tra host proxy bằng peer gốc, không phải IP người dùng
         # được chép vào scope bên dưới. Không miễn CSRF cho POST /auth/logout.
         logout_csrf_valid = (
-            _is_csrf_valid(request)
+            _is_csrf_valid(request) and container.auth_deps.is_csrf_token_valid(request)
             if request.method == "POST" and request.url.path == "/auth/logout"
             else None
         )
@@ -291,7 +289,11 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
 
         # 1c) Kiểm tra CSRF tập trung cho toàn bộ phương thức thay đổi trạng thái (kể cả /auth/logout)
         if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-            csrf_valid = logout_csrf_valid if logout_csrf_valid is not None else _is_csrf_valid(request)
+            csrf_valid = (
+                logout_csrf_valid
+                if logout_csrf_valid is not None
+                else _is_csrf_valid(request) and container.auth_deps.is_csrf_token_valid(request)
+            )
             if not csrf_valid:
                 if request.url.path.startswith("/api/") or request.url.path.startswith("/auth/"):
                     return JSONResponse({"ok": False, "code": "FORBIDDEN"}, status_code=403)
@@ -354,7 +356,6 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
 
     app.include_router(
         create_pages_router(
-            templates=templates,
             auth_deps=container.auth_deps,
             oauth_service=container.oauth_service,
             sync_coordinator=container.sync_coordinator,

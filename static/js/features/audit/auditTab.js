@@ -34,6 +34,17 @@ const SECTION_LABELS = {
   system: "Hệ thống & Bộ nhớ",
   config: "Cấu hình chung",
 };
+const SECTION_BADGE_CLASSES = {
+  ask: "ox-audit-badge-ask",
+  prompt: "ox-audit-badge-prompt",
+  models: "ox-audit-badge-models",
+  presence: "ox-audit-badge-presence",
+  tunnel: "ox-audit-badge-tunnel",
+  discord_permissions: "ox-audit-badge-permissions",
+  dashboard_users: "ox-audit-badge-users",
+  legal: "ox-audit-badge-legal",
+  system: "ox-audit-badge-system",
+};
 
 function formatExactTimestamp(isoString) {
   if (!isoString) return "—";
@@ -135,6 +146,7 @@ export function createAuditTabController() {
   let lastRenderKey = "";
   let isFetching = false;
   let isNavigating = false;
+  let searchDebounceTimer = null;
   let requestSeq = 0;
 
   function renderSkeletonRows(tbody) {
@@ -287,11 +299,14 @@ export function createAuditTabController() {
 
       const sectionEl = document.getElementById("audit-section-filter");
       const section = sectionEl ? sectionEl.value : "";
+      const searchEl = document.getElementById("audit-search");
+      const search = searchEl ? searchEl.value.trim() : "";
       const params = new URLSearchParams({
         page: String(targetPage),
         limit: String(PAGE_SIZE),
       });
       if (section) params.set("section", section);
+      if (search) params.set("q", search);
 
       const data = await apiRequest(`/api/audit-logs?${params.toString()}`);
       // Bỏ qua phản hồi cũ nếu người dùng đã chuyển sang trang/bộ lọc mới hơn
@@ -324,6 +339,7 @@ export function createAuditTabController() {
             .map((item, idx) => {
               const timeStr = formatExactTimestamp(item.at);
               const sectionName = SECTION_LABELS[item.section] || item.section || "—";
+              const sectionClass = SECTION_BADGE_CLASSES[item.section] || "ox-audit-badge-default";
               const changeCount = Array.isArray(item.changes) ? item.changes.length : 0;
               const statusBadge = item.pending
                 ? '<span class="ox-badge-amber px-2 py-0.5 rounded-full text-[10px] font-medium">Chờ sync</span>'
@@ -332,7 +348,7 @@ export function createAuditTabController() {
                 <tr class="ox-table-row ${rowAnimClass}" style="--row-idx:${idx}">
                   <td class="py-2.5 pr-3 font-mono ox-text-secondary whitespace-nowrap">${escapeHtml(timeStr)}</td>
                   <td class="py-2.5 pr-3">${renderActorCell(item)}</td>
-                  <td class="py-2.5 pr-3"><span class="ox-badge-neutral px-2 py-0.5 rounded text-[10px] whitespace-nowrap">${escapeHtml(sectionName)}</span></td>
+                  <td class="py-2.5 pr-3"><span class="ox-audit-section-badge ${sectionClass}">${escapeHtml(sectionName)}</span></td>
                   <td class="py-2.5 pr-3 ox-text-secondary">${escapeHtml(item.summary || item.action || "—")}</td>
                   <td class="py-2.5 pr-3 text-center">${statusBadge}</td>
                   <td class="py-2.5 text-right whitespace-nowrap">
@@ -363,6 +379,16 @@ export function createAuditTabController() {
   }
 
   function bindEvents() {
+    const searchEl = document.getElementById("audit-search");
+    if (searchEl) {
+      searchEl.addEventListener("input", () => {
+        clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = setTimeout(() => {
+          currentPage = 1;
+          loadAuditLogs({ silent: false, page: 1, animateTransition: true });
+        }, 300);
+      });
+    }
     const filterEl = document.getElementById("audit-section-filter");
     if (filterEl) {
       filterEl.addEventListener("change", () => {

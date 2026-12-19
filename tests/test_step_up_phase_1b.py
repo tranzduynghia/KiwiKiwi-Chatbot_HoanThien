@@ -251,14 +251,14 @@ async def test_blacklist_rechecked_after_permission_io(phase_1b, monkeypatch, fa
         if entrypoint == "identity":
             result = await client.get("/api/me")
             assert result.status_code == 403
-            assert result.headers["x-auth-redirect"] == "/login#unauthorized"
+            assert result.headers["x-auth-redirect"] == "/login#forbidden"
             return
         start = await client.get("/auth/discord" if entrypoint == "login" else "/api/auth/step-up/discord?tab=temp-page")
         assert start.status_code == 302
         state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
         result = await client.get("/auth/discord/callback", params={"code": "fixture", "state": state})
         assert result.status_code == 303
-        assert result.headers["location"] == "/login#unauthorized"
+        assert result.headers["location"] == "/login#forbidden"
         if entrypoint == "login":
             assert SESSION_COOKIE_NAME not in result.cookies
         else:

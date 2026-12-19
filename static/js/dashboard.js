@@ -4,7 +4,7 @@
  * - Background polling 1s chỉ cập nhật RAM/CPU/Ping/Audit (KHÔNG bao giờ chạm endpoint nhạy cảm).
  */
 
-import { apiRequest, setStepUpRefreshedHandler, setStepUpRequiredHandler, showToast } from "./core/api.js";
+import { apiFetch, apiRequest, sanitizeHttpUrl, setStepUpRefreshedHandler, setStepUpRequiredHandler, showToast } from "./core/api.js";
 import { initCustomSelects } from "./core/customSelect.js";
 import { createStepUpController } from "./core/stepUp.js";
 import { initThemeSwitcher } from "./core/themeSwitcher.js";
@@ -20,22 +20,39 @@ import { createStatusTabController } from "./features/monitoring/statusTab.js";
 import { createPermissionsTabController } from "./features/permissions/permissionsTab.js";
 import { createSessionsTabController } from "./features/sessions/sessionsTab.js";
 
-function readBootstrapData() {
-  const el = document.getElementById("dashboard-bootstrap");
-  if (!el) {
-    return {
-      defaultSystemPrompt: "",
-      defaultOcrInstruction: "",
-      isAdmin: false,
-      authType: "password",
-      discordOauthEnabled: false,
-      stepUpTimeoutSeconds: 60,
-    };
+document.addEventListener("submit", async (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement)) return;
+  let action;
+  try {
+    action = new URL(form.action, window.location.href);
+  } catch {
+    return;
   }
-  return JSON.parse(el.textContent || "{}");
-}
+  if (action.origin !== window.location.origin || action.pathname !== "/auth/logout") return;
+  event.preventDefault();
+  const submit = form.querySelector('button[type="submit"]');
+  if (submit) submit.disabled = true;
+  try {
+    await apiFetch(action.pathname, { method: "POST", body: "{}" });
+    window.location.replace("/login");
+  } catch (error) {
+    if (submit) submit.disabled = false;
+    showToast(error?.message || "Không thể đăng xuất. Vui lòng thử lại.", false);
+  }
+});
 
-const bootstrap = readBootstrapData();
+const rawBootstrap = await apiFetch("/api/dashboard-bootstrap", { cache: "no-store" });
+const bootstrap = {
+  ...rawBootstrap,
+  defaultSystemPrompt: rawBootstrap.default_system_prompt || "",
+  defaultOcrInstruction: rawBootstrap.default_ocr_instruction || "",
+  isAdmin: Boolean(rawBootstrap.is_admin),
+  authType: rawBootstrap.auth_type || "password",
+  discordOauthEnabled: Boolean(rawBootstrap.discord_oauth_enabled),
+  stepUpTimeoutSeconds: Number(rawBootstrap.step_up_timeout_seconds) || 60,
+  lockedSections: Array.isArray(rawBootstrap.locked_sections) ? rawBootstrap.locked_sections : ["perms", "sessions", "temp"],
+};
 
 const VALID_TABS = new Set(["status", "ask", "prompt", "models", "perms", "sessions", "legal", "audit", "dashboard-settings"]);
 const DYNAMIC_LOCKABLE_TABS = ["prompt", "ask", "models", "legal", "audit", "status"];
@@ -542,6 +559,34 @@ function observeResponsiveTables() {
 }
 
 async function initDashboard() {
+  document.getElementById("btn-stepup-discord")?.classList.toggle("hidden", !bootstrap.discordOauthEnabled);
+  document.getElementById("stepup-discord-disabled")?.classList.toggle("hidden", bootstrap.discordOauthEnabled);
+  const currentUser = bootstrap.user || {};
+  const profile = document.querySelector(".ox-profile-trigger");
+  if (profile) {
+    const name = currentUser.display_name || currentUser.username || "tranzduynghia";
+    const avatarUrl = sanitizeHttpUrl(currentUser.avatar_url);
+    const nameEl = profile.querySelector(".ox-profile-name");
+    if (nameEl) nameEl.textContent = name;
+    profile.setAttribute("aria-label", `Hồ sơ ${name}`);
+    const avatar = profile.querySelector("img, .ox-avatar-fallback");
+    if (avatarUrl) {
+      const img = document.createElement("img");
+      img.src = avatarUrl;
+      img.alt = "";
+      img.className = "ox-avatar-fallback object-cover";
+      avatar?.replaceWith(img);
+    } else if (avatar) {
+      avatar.textContent = (name[0] || "A").toUpperCase();
+    }
+    const identity = document.querySelector(".ox-profile-identity");
+    if (identity) {
+      const identityName = identity.querySelector("span:first-child");
+      const identityRole = identity.querySelector("span:last-child");
+      if (identityName) identityName.textContent = name;
+      if (identityRole) identityRole.textContent = bootstrap.isAdmin ? "Admin" : "Operator";
+    }
+  }
   try {
     const policy = await apiRequest("/api/dashboard-security-policy", { cache: "no-store" });
     stepUp.setLockedSections(policy.locked_sections);
@@ -566,6 +611,7 @@ async function initDashboard() {
   auditTab.bindEvents();
 
   applyInitialCardEntrance();
+  document.body.classList.remove("spa-booting");
 
   syncDynamicSectionLocks({ clearOnLock: false });
 

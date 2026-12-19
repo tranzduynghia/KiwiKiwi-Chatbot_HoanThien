@@ -24,8 +24,8 @@ def _assert_no_store_noindex(resp) -> None:
 
 
 @pytest.mark.asyncio
-async def test_temp_blocks_unauthenticated_and_never_queries_mongodb(app_container, fake_db, fake_bot, monkeypatch):
-    """Chưa đăng nhập: /temp điều hướng 302 về /login, API /api/legal/temp* trả 401 và không truy vấn MongoDB."""
+async def test_temp_shell_is_static_and_protected_apis_never_query_mongodb(app_container, fake_db, fake_bot, monkeypatch):
+    """Chưa đăng nhập: /temp chỉ trả shell tĩnh; API /api/legal/temp* trả 401 mà không truy vấn MongoDB."""
     await app_container.sync_coordinator.attach_db(fake_db)
     await app_container.legal_doc_repo.attach_db(fake_db)
     web_app = create_dashboard_app(app_container, get_bot=lambda: fake_bot)
@@ -47,8 +47,9 @@ async def test_temp_blocks_unauthenticated_and_never_queries_mongodb(app_contain
 
     with TestClient(web_app) as client:
         page_res = client.get("/temp", follow_redirects=False)
-        assert page_res.status_code == 302
-        assert page_res.headers.get("location") == "/login"
+        assert page_res.status_code == 200
+        assert 'id="stepup-modal"' in page_res.text
+        assert "NOI_DUNG_NHAP_KHONG_DUOC_LO_776655" not in page_res.text
         _assert_no_store_noindex(page_res)
 
         for method, url, payload in (
@@ -232,10 +233,10 @@ async def test_temp_step_up_unlock_save_read_hidden_from_public_and_push_to_page
         _assert_no_store_noindex(push_res)
         assert push_res.json()["pushed_to"] == "terms"
 
-        terms_page = client.get("/terms")
+        terms_page = client.get("/api/legal/public/terms")
         assert terms_page.status_code == 200
-        assert draft_marker in terms_page.text
-        assert "v1.2" in terms_page.text
+        assert draft_marker in terms_page.json()["doc"]["body"]
+        assert terms_page.json()["doc"]["active_tos_version"] == "v1.2"
 
         # Khóa Step-up -> /api/legal/temp bị chặn 403 LOCKED ngay lập tức
         assert client.post("/api/auth/step-up/lock").status_code == 200

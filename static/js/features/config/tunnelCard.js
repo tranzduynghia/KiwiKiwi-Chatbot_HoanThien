@@ -7,7 +7,7 @@
  * - Mọi thao tác (Bật, Tắt, Cập nhật) đều bắt buộc đi qua Hộp thoại Xác nhận trong ứng dụng (`showConfirmModal`)
  */
 
-import { apiRequest, formatErrorMessage, sanitizeHttpUrl, showToast } from "../../core/api.js";
+import { apiRequest, formatErrorMessage, getCsrfToken, sanitizeHttpUrl, showToast } from "../../core/api.js";
 import { computeFormDiff, confirmSaveChanges, showConfirmModal } from "../../core/confirmSave.js";
 
 const TOGGLE_BTN_BASE_CLASS =
@@ -571,7 +571,7 @@ export function createTunnelCardController({ isAdmin, onConfigSaved }) {
     const customWarnings = [];
     if (action === "stop") {
       customWarnings.push(
-        "Dừng tiến trình cloudflared sẽ ngắt kết nối ngay lập tức tên miền công khai (kiwikiwi.dpdns.org) cho đến khi bạn bật lại Tunnel."
+        "Dừng tiến trình cloudflared sẽ ngắt kết nối ngay lập tức tên miền công khai cho đến khi bạn bật lại Tunnel."
       );
     }
 
@@ -666,7 +666,7 @@ export function createTunnelCardController({ isAdmin, onConfigSaved }) {
               method: "POST",
               credentials: "same-origin",
               redirect: "manual",
-              headers: { "Content-Type": "application/json" },
+              headers: { "Content-Type": "application/json", "X-CSRF-Token": await getCsrfToken() },
               body: payloadBody,
             });
             if (resp.type === "opaqueredirect" || (resp.status >= 300 && resp.status < 400)) {

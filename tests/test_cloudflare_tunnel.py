@@ -298,12 +298,11 @@ async def test_tunnel_api_hot_reload_token_masking_audit_and_inbound_lock(fake_d
         assert named_json["cloudflare_tunnel"]["running"] is True
         assert container.config_repo.tunnel_cfg()["cf_tunnel_token"] == secret_token
 
-        # Sau khi Tunnel đang chạy -> SSR /dashboard phải render nút đỏ "Tắt Tunnel" (data-tunnel-active="true")
+        # Sau khi Tunnel chạy, trạng thái hiện trên dashboard được lấy từ JSON API.
         dash_running = client.get("/dashboard")
         assert dash_running.status_code == 200
-        assert 'data-tunnel-active="true"' in dash_running.text
-        assert "bg-rose-600" in dash_running.text
-        assert "Tắt Tunnel" in dash_running.text
+        assert 'id="btn-toggle-tunnel"' in dash_running.text
+        assert client.get("/api/tunnel/status").json()["running"] is True
 
         # Kiểm tra /api/status xuất đầy đủ telemetry cloudflare_tunnel
         st_res = client.get("/api/status")

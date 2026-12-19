@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="normal">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="description" content="Trang nháp nội bộ (/temp) — KiwiKiwi Bot" />
+  <title>Trang nháp (/temp) · KiwiKiwi</title>
+  
+  <script src="/static/js/core/themeInit.js?v=spa-20261218"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/tailwind.css?v=spa-20261218" />
+  <link rel="stylesheet" href="/static/vendor/quill/quill.snow.css?v=2.0.3" />
+  <link rel="stylesheet" href="/static/css/dashboard.css?v=spa-20261218" />
+</head>
+<body class="ox-body min-h-screen flex flex-col">
+  
+  <header class="ox-topbar sticky top-0 z-30 py-2">
+    <div class="max-w-5xl w-full min-w-0 mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+      <div class="flex items-center gap-2.5 min-w-0 max-w-full">
+        
+        <div class="ox-avatar-fallback shrink-0" aria-hidden="true">K</div>
+        
+        <div class="min-w-0">
+          <div class="text-sm font-bold tracking-tight truncate">KiwiKiwi · Trang nháp (/temp)</div>
+          <div id="temp-security-summary" class="text-[10px] text-[var(--text-secondary)] truncate">Khu vực nhạy cảm · Step-up Auth (<span data-stepup-timeout>60</span>s tự khóa khi bật)</div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2.5 min-w-0 max-w-full">
+        <div class="ox-theme-switcher" role="group" aria-label="Chọn giao diện hiển thị">
+          <button type="button" class="ox-theme-btn" data-theme-option="normal" aria-pressed="true">Normal</button>
+          <button type="button" class="ox-theme-btn" data-theme-option="dark" aria-pressed="false">Dark</button>
+          <button type="button" class="ox-theme-btn" data-theme-option="light" aria-pressed="false">Light</button>
+        </div>
+        <a href="/dashboard#legal" class="btn-ghost text-xs">← Dashboard CMS</a>
+      </div>
+    </div>
+  </header>
+
+  
+  <div id="toast" class="fixed bottom-5 inset-x-3 z-50 hidden max-w-sm px-4 py-3 sm:left-auto sm:right-5 rounded-xl text-sm shadow-2xl border"></div>
+
+  
+  <main class="flex-1 max-w-5xl w-full min-w-0 mx-auto px-3 xs:px-4 sm:px-6 py-6 space-y-5">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 class="text-lg font-semibold stepup-text-primary">Soạn thảo Trang nháp (/temp)</h1>
+        <p id="temp-security-description" class="text-xs stepup-text-muted">Ẩn hoàn toàn khỏi công chúng &amp; /toslinks · Khi bật Step-up, tự xóa DOM và khóa sau <span data-stepup-timeout>60</span> giây nhàn rỗi</p>
+      </div>
+      
+      <div id="temp-stepup-bar" class="flex min-w-0 flex-wrap items-center gap-2"></div>
+    </div>
+
+    
+    <div id="temp-content-root" class="min-w-0 max-w-full space-y-5 [&_.ql-toolbar]:flex [&_.ql-toolbar]:flex-wrap [&_.ql-toolbar]:gap-y-1"></div>
+  </main>
+
+  
+  
+<div
+  id="confirm-save-modal"
+  class="ox-modal-backdrop fixed inset-0 z-[60] hidden items-center justify-center p-4 bg-slate-950/55 backdrop-blur-[2px] transition-opacity duration-200 ease-out opacity-0 pointer-events-none"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="confirm-save-title"
+>
+  <div
+    id="confirm-save-panel"
+    class="ox-modal-panel ox-modal-surface card w-full max-w-3xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden border"
+  >
+    
+    <div class="ox-modal-header p-4 border-b flex items-start justify-between gap-3">
+      <div class="min-w-0">
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          <span
+            id="confirm-save-icon"
+            class="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-sm shrink-0"
+          >
+            ✓
+          </span>
+          <h3 id="confirm-save-title" class="min-w-0 break-words text-sm font-semibold text-white">
+            Xác nhận lưu thay đổi cấu hình
+          </h3>
+        </div>
+        <p id="confirm-save-subtitle" class="text-[11px] text-[#8b95a7] mt-1">
+          Kiểm tra kỹ các trường thay đổi trước khi áp dụng tức thì và ghi Audit Log
+        </p>
+      </div>
+      <button
+        type="button"
+        id="btn-close-confirm-save"
+        class="ox-icon-btn shrink-0"
+        title="Đóng (Esc)"
+        aria-label="Đóng"
+      >
+        ✕
+      </button>
+    </div>
+
+    
+    <div class="p-4 overflow-y-auto space-y-3.5 flex-1">
+      
+      <div
+        id="confirm-save-warning"
+        class="hidden ox-alert-warning rounded-xl px-3.5 py-3 text-xs space-y-1.5"
+        role="alert"
+      >
+        <div class="ox-alert-warning-title font-semibold flex items-center gap-1.5">
+          <span>⚠️</span>
+          <span>Cảnh báo thay đổi có tác động vận hành cao</span>
+        </div>
+        <ul id="confirm-save-warning-list" class="list-disc pl-5 space-y-1 text-[11px] leading-relaxed"></ul>
+      </div>
+
+      
+      <div
+        id="confirm-save-input-wrap"
+        class="hidden ox-diff-before-box rounded-xl p-3.5 space-y-2"
+      >
+        <label id="confirm-save-input-label" for="confirm-save-input" class="block text-xs font-medium text-slate-200"></label>
+        <input
+          id="confirm-save-input"
+          type="password"
+          autocomplete="new-password"
+          class="inp text-xs"
+          placeholder=""
+        />
+        <p id="confirm-save-input-error" class="hidden text-[11px] text-rose-400"></p>
+      </div>
+
+      
+      <div id="confirm-save-table-wrap" class="ox-diff-table-wrap max-w-full rounded-xl overflow-hidden">
+        <div class="overflow-x-auto max-w-full">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="ox-diff-thead">
+                <th class="py-2.5 px-3.5 font-medium w-[32%]">Tên cấu hình</th>
+                <th class="py-2.5 px-3.5 font-medium w-[34%]">Giá trị cũ (Before)</th>
+                <th class="py-2.5 px-3.5 font-medium w-[34%]">Giá trị mới (After)</th>
+              </tr>
+            </thead>
+            <tbody id="confirm-save-tbody" class="ox-diff-tbody divide-y"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    
+    <div class="ox-modal-footer px-4 py-3 border-t flex flex-wrap items-center justify-between gap-2">
+      <span id="confirm-save-count" class="text-[11px] text-[#8b95a7] font-mono">0 thay đổi</span>
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
+        <button type="button" id="btn-cancel-confirm-save" class="btn-ghost text-xs">
+          Hủy bỏ
+        </button>
+        <button
+          type="button"
+          id="btn-submit-confirm-save"
+          class="btn-primary text-xs inline-flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed"
+        >
+          <svg
+            id="confirm-save-spinner"
+            class="hidden animate-spin w-3.5 h-3.5 text-white shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+            <path class="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+          </svg>
+          <span id="confirm-save-btn-text">Xác nhận lưu</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+  
+  
+<div
+  id="stepup-modal"
+  class="stepup-modal-backdrop fixed inset-0 z-[70] hidden items-center justify-center p-4"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="stepup-modal-title"
+>
+  <div id="stepup-modal-panel" class="stepup-modal-panel ox-modal-enter w-full max-w-md overflow-hidden shadow-2xl">
+    
+    <div class="stepup-modal-header px-5 py-4 flex items-start justify-between gap-3">
+      <div class="flex items-start gap-3 min-w-0">
+        <span class="stepup-shield-icon inline-flex items-center justify-center w-9 h-9 shrink-0" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+        </span>
+        <div class="min-w-0">
+          <h3 id="stepup-modal-title" class="text-sm font-semibold stepup-text-primary">
+            Xác thực lại để mở khóa
+          </h3>
+          <p id="stepup-modal-subtitle" class="text-xs stepup-text-muted mt-0.5 leading-relaxed">
+            Mục này yêu cầu xác nhận danh tính và sẽ tự khóa sau <span data-stepup-timeout>60</span> giây không thao tác.
+          </p>
+        </div>
+      </div>
+      <button
+        type="button"
+        id="btn-close-stepup-modal"
+        class="ox-icon-btn stepup-btn-radius shrink-0"
+        title="Đóng (Esc)"
+        aria-label="Đóng"
+      >✕</button>
+    </div>
+
+    
+    <div class="px-5 py-4 space-y-4">
+      <div class="stepup-callout px-3.5 py-2.5 text-xs leading-relaxed">
+        Đang mở khóa mục: <strong id="stepup-target-label" class="stepup-text-primary">Phân quyền &amp; Admin</strong>
+        · Phiên mở khóa tự hủy hoàn toàn khỏi bộ nhớ và DOM sau <strong><span data-stepup-timeout>60</span> giây</strong> nhàn rỗi.
+      </div>
+
+      <div id="stepup-error" class="hidden stepup-callout-danger px-3.5 py-2.5 text-xs" role="alert"></div>
+
+      
+      <form id="stepup-password-form" novalidate class="space-y-3 ">
+        <div>
+          <label for="stepup-password-input" class="block text-xs font-medium stepup-text-muted mb-1.5">
+            Mật khẩu tài khoản <span class="font-mono [overflow-wrap:anywhere] stepup-text-primary"></span>
+          </label>
+          <input
+            id="stepup-password-input"
+            type="password"
+            autocomplete="current-password"
+            required
+            placeholder="Nhập lại mật khẩu để tiếp tục..."
+            class="stepup-input"
+          />
+        </div>
+        <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <button type="button" id="btn-cancel-stepup" class="btn-ghost stepup-btn-radius text-xs">
+            Hủy bỏ
+          </button>
+          <button
+            type="submit"
+            id="btn-submit-stepup-password"
+            class="btn-primary stepup-btn-radius text-xs inline-flex items-center gap-1.5"
+          >
+            <span id="stepup-password-btn-text">Xác nhận mở khóa</span>
+          </button>
+        </div>
+      </form>
+
+      
+      <div id="stepup-discord-wrap" class="space-y-3 hidden">
+        <a
+          id="btn-stepup-discord"
+          href="/api/auth/step-up/discord?tab=perms"
+          class="stepup-discord-btn w-full py-2.5 px-4 text-sm font-medium flex items-center justify-center gap-2.5 hidden"
+        >
+          <svg class="w-5 h-5 shrink-0" viewBox="0 0 127.14 96.36" fill="currentColor" aria-hidden="true">
+            <path d="M107.7,8.07A105.15,105.15,0,0,0,81.47,0a72.06,72.06,0,0,0-3.36,6.83A97.68,97.68,0,0,0,49,6.83,72.37,72.37,0,0,0,45.64,0,105.89,105.89,0,0,0,19.39,8.09C2.79,32.65-1.71,56.6.54,80.21h0A105.73,105.73,0,0,0,32.71,96.36,77.7,77.7,0,0,0,39.6,85.25a68.42,68.42,0,0,1-10.85-5.18c.91-.66,1.8-1.34,2.66-2a75.57,75.57,0,0,0,64.32,0c.87.71,1.76,1.39,2.66,2a68.68,68.68,0,0,1-10.87,5.19,77,77,0,0,0,6.89,11.1A105.25,105.25,0,0,0,126.6,80.22h0C129.24,52.84,122.09,29.11,107.7,8.07ZM42.45,65.69C36.18,65.69,31,60,31,53s5-12.74,11.43-12.74S54,46,53.89,53,48.84,65.69,42.45,65.69Zm42.24,0C78.41,65.69,73.25,60,73.25,53s5-12.74,11.44-12.74S96.23,46,96.12,53,91.08,65.69,84.69,65.69Z" />
+          </svg>
+          <span>Xác thực lại bằng Discord</span>
+        </a>
+        <p class="text-[11px] stepup-text-muted text-center">
+          Hệ thống chỉ mở khóa khi tài khoản Discord trả về trùng khớp hoàn toàn với phiên đang đăng nhập.
+        </p>
+        <div id="stepup-discord-disabled" class="stepup-callout-danger px-3.5 py-2.5 text-xs ">
+          Discord OAuth2 chưa được cấu hình (<code>DISCORD_CLIENT_ID</code> / <code>DISCORD_CLIENT_SECRET</code>).
+        </div>
+        <div class="flex justify-end">
+          <button type="button" id="btn-cancel-stepup-discord" class="btn-ghost stepup-btn-radius text-xs">
+            Quay lại
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+  
+  
+
+  <script src="/static/vendor/quill/quill.js?v=2.0.3"></script>
+  <script type="module" src="/static/js/features/legal/tempDraftPage.js?v=spa-20261218"></script>
+</body>
+</html>

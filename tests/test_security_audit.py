@@ -20,6 +20,22 @@ from app.core.security import (
 from app.features.chat.attachments import read_attachment
 from app.web.app import create_dashboard_app
 
+_RawTestClient = TestClient
+
+
+class TestClient(_RawTestClient):
+    """Browser-like test client that obtains the SPA CSRF header for mutations."""
+
+    def request(self, method, url, **kwargs):
+        if str(method).upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+            headers = dict(kwargs.get("headers") or {})
+            if not any(key.lower() == "x-csrf-token" for key in headers):
+                token_response = _RawTestClient.get(self, "/api/csrf-token")
+                if token_response.is_success:
+                    headers["X-CSRF-Token"] = token_response.json().get("csrf_token", "")
+            kwargs["headers"] = headers
+        return super().request(method, url, **kwargs)
+
 
 @pytest.mark.asyncio
 async def test_every_api_endpoint_rejects_unauthenticated_and_disables_openapi(app_container, fake_db, fake_bot):
@@ -189,6 +205,66 @@ async def test_session_revocation_on_password_change_and_user_deletion(app_conta
 
 
 @pytest.mark.asyncio
+async def test_csrf_header_is_required_and_bound_to_current_session(app_container, fake_db, fake_bot, monkeypatch):
+    await app_container.sync_coordinator.attach_db(fake_db)
+    await app_container.auth_service.create_user("admin", "AdminPass123!", role="admin")
+    web_app = create_dashboard_app(app_container, get_bot=lambda: fake_bot)
+
+    with TestClient(web_app) as client, TestClient(web_app) as other_client:
+        anonymous_token = client.get("/api/csrf-token").json()["csrf_token"]
+        assert client.cookies.get("kiwikiwi_csrf")
+        assert client.post(
+            "/auth/login",
+            json={"username": "admin", "password": "AdminPass123!"},
+            headers={"X-CSRF-Token": ""},
+        ).status_code == 403
+        assert client.post(
+            "/auth/login",
+            json={"username": "admin", "password": "AdminPass123!"},
+            headers={"X-CSRF-Token": anonymous_token},
+        ).status_code == 200
+
+        session_token = client.get("/api/csrf-token").json()["csrf_token"]
+        assert client.post(
+            "/api/auth/step-up/password",
+            json={"password": "AdminPass123!"},
+            headers={"X-CSRF-Token": anonymous_token},
+        ).status_code == 403
+        assert client.post(
+            "/api/auth/step-up/password",
+            json={"password": "AdminPass123!"},
+            headers={"X-CSRF-Token": session_token},
+        ).status_code == 200
+
+        other_token = other_client.get("/api/csrf-token").json()["csrf_token"]
+        assert other_client.post(
+            "/auth/login",
+            json={"username": "admin", "password": "AdminPass123!"},
+            headers={"X-CSRF-Token": other_token},
+        ).status_code == 200
+        assert other_client.post(
+            "/api/auth/step-up/password",
+            json={"password": "AdminPass123!"},
+            headers={"X-CSRF-Token": session_token},
+        ).status_code == 403
+
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
+    with TestClient(web_app, base_url="https://testserver") as secure_client:
+        csrf_res = secure_client.get("/api/csrf-token")
+        csrf_cookie = next(value for value in csrf_res.headers.get_list("set-cookie") if value.startswith("kiwikiwi_csrf="))
+        assert "httponly" in csrf_cookie.lower()
+        assert "samesite=lax" in csrf_cookie.lower()
+        assert "secure" in csrf_cookie.lower()
+        login_res = secure_client.post(
+            "/auth/login", json={"username": "admin", "password": "AdminPass123!"},
+        )
+        session_cookie = next(value for value in login_res.headers.get_list("set-cookie") if value.startswith("kiwikiwi_session="))
+        assert "httponly" in session_cookie.lower()
+        assert "samesite=lax" in session_cookie.lower()
+        assert "secure" in session_cookie.lower()
+
+
+@pytest.mark.asyncio
 async def test_login_rate_limiting_payload_limit_and_post_only_logout(app_container, fake_db, fake_bot):
     """Kiểm tra chống brute-force /auth/login (429), giới hạn thân request >256KB (413) và logout chỉ nhận POST."""
     await app_container.sync_coordinator.attach_db(fake_db)
@@ -342,7 +418,8 @@ async def test_oauth2_csrf_state_and_security_headers_and_redaction(app_containe
         login_res = client.get("/login")
         assert login_res.headers.get("x-content-type-options") == "nosniff"
         assert login_res.headers.get("x-frame-options") == "DENY"
-        assert login_res.headers.get("referrer-policy") == "no-referrer"
+        assert login_res.headers.get("referrer-policy") == "same-origin"
+        assert client.get("/api/config").headers.get("referrer-policy") == "no-referrer"
         assert "frame-ancestors 'none'" in login_res.headers.get("content-security-policy", "")
 
         # Kiểm tra NoSQL filter an toàn trên Audit Log & Sessions
@@ -354,6 +431,16 @@ async def test_oauth2_csrf_state_and_security_headers_and_redaction(app_containe
         assert nosql_audit.json()["items"] == []
         assert client.get("/api/sessions/$ne").status_code == 404
         assert client.get("/api/sessions/search?q=((a+)+)$").status_code == 200
+
+    with TestClient(web_app, base_url="https://testserver") as secure_client:
+        oauth_start = secure_client.get("/auth/discord", follow_redirects=False)
+        oauth_cookie = next(
+            value for value in oauth_start.headers.get_list("set-cookie")
+            if value.startswith("kiwikiwi_oauth_state=")
+        )
+        assert "httponly" in oauth_cookie.lower()
+        assert "samesite=lax" in oauth_cookie.lower()
+        assert "secure" in oauth_cookie.lower()
 
     # Kiểm tra redact_secrets che sạch mọi chuỗi bí mật và hash
     dirty = (
