@@ -3,6 +3,8 @@
  */
 
 const VALID_THEMES = new Set(["normal", "dark", "light"]);
+const THEME_ORDER = ["normal", "dark", "light"];
+const THEME_LABELS = { normal: "Normal", dark: "Dark", light: "Light" };
 const STORAGE_KEY = "kiwi_theme";
 
 export function getActiveTheme() {
@@ -30,6 +32,15 @@ export function applyTheme(themeName) {
     btn.setAttribute("aria-pressed", String(active));
     btn.dataset.active = String(active);
   });
+  document.querySelectorAll("[data-theme-toggle]").forEach((btn) => {
+    const index = THEME_ORDER.indexOf(next);
+    const nextTheme = THEME_ORDER[(index + 1) % THEME_ORDER.length];
+    const label = btn.querySelector("[data-theme-label]");
+    if (label) label.textContent = THEME_LABELS[next];
+    btn.setAttribute("aria-label", `Giao diện hiện tại: ${THEME_LABELS[next]}. Nhấn để chuyển sang ${THEME_LABELS[nextTheme]}.`);
+    btn.title = `Giao diện ${THEME_LABELS[next]} · chuyển sang ${THEME_LABELS[nextTheme]}`;
+    btn.dataset.themeCurrent = next;
+  });
   return next;
 }
 
@@ -38,8 +49,15 @@ export function initThemeSwitcher() {
   applyTheme(current);
 
   document.addEventListener("click", (event) => {
-    const btn = event.target.closest("[data-theme-option]");
-    if (!btn) return;
-    applyTheme(btn.dataset.themeOption);
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    const toggle = target.closest("[data-theme-toggle]");
+    if (toggle) {
+      const index = THEME_ORDER.indexOf(getActiveTheme());
+      applyTheme(THEME_ORDER[(index + 1) % THEME_ORDER.length]);
+      return;
+    }
+    const option = target.closest("[data-theme-option]");
+    if (option) applyTheme(option.dataset.themeOption);
   });
 }

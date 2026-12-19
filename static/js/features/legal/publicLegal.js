@@ -17,6 +17,60 @@ const DOC_BY_KEY = new Map(DOCS.map((item) => [item[0], item]));
 const nav = document.getElementById("legal-nav");
 const content = document.getElementById("legal-content");
 let activeRequest = 0;
+let activeTransition = 0;
+
+function loadBranding() {
+  apiFetch("/api/public/meta", { cache: "no-store", redirectOn401: false })
+    .then((data) => {
+      const avatar = document.getElementById("legal-bot-avatar");
+      const fallback = document.getElementById("legal-bot-avatar-fallback");
+      if (!avatar || !fallback) return;
+      const rawUrl = String(data.bot_avatar_url || "");
+      let safeUrl = "";
+      try {
+        const parsed = new URL(rawUrl, window.location.origin);
+        if (parsed.protocol === "https:" && ["cdn.discordapp.com", "media.discordapp.net"].includes(parsed.hostname)) {
+          safeUrl = parsed.href;
+        }
+      } catch {
+        // Keep the monogram when the branding response has no usable CDN URL.
+      }
+      if (!safeUrl) return;
+      avatar.addEventListener("load", () => {
+        avatar.classList.remove("hidden");
+        fallback.classList.add("hidden");
+      }, { once: true });
+      avatar.addEventListener("error", () => {
+        avatar.classList.add("hidden");
+        fallback.classList.remove("hidden");
+      }, { once: true });
+      avatar.src = safeUrl;
+    })
+    .catch(() => {
+      // Public branding is optional; the K monogram remains visible.
+    });
+}
+
+async function updateDocumentWithTransition(seq, render) {
+  if (seq !== activeRequest) return;
+  const panel = document.getElementById("legal-document");
+  if (!panel || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    render();
+    return;
+  }
+
+  const transition = ++activeTransition;
+  panel.classList.add("is-transitioning");
+  await new Promise((resolve) => window.requestAnimationFrame(resolve));
+  if (seq !== activeRequest || transition !== activeTransition) return;
+  panel.classList.add("is-leaving");
+  await new Promise((resolve) => window.setTimeout(resolve, 150));
+  if (seq !== activeRequest || transition !== activeTransition) return;
+
+  render();
+  await new Promise((resolve) => window.requestAnimationFrame(resolve));
+  if (transition === activeTransition) panel.classList.remove("is-leaving", "is-transitioning");
+}
 
 function routeKey() {
   const fragment = window.location.hash.slice(1).trim().toLowerCase();
@@ -116,32 +170,35 @@ function loadDocumentFonts(urls) {
 async function renderDocument(key) {
   const docMeta = DOC_BY_KEY.get(key) || DOCS[0];
   const seq = ++activeRequest;
-  document.title = `${docMeta[1]} · KiwiKiwi`;
   content.setAttribute("aria-busy", "true");
-  document.getElementById("legal-title").textContent = "Đang tải tài liệu…";
   renderNavigation(key);
   try {
     const data = await apiFetch(docMeta[2], { cache: "no-store", redirectOn401: false });
     if (seq !== activeRequest) return;
     const doc = data.doc || {};
-    document.title = `${doc.title || docMeta[1]} · KiwiKiwi`;
-    document.getElementById("legal-title").textContent = doc.title || docMeta[1];
-    const subtitle = document.getElementById("legal-subtitle");
-    subtitle.textContent = doc.subtitle || "";
-    subtitle.classList.toggle("hidden", !doc.subtitle);
-    document.getElementById("legal-version").textContent = `Phiên bản ${doc.active_tos_version || "v1.0"}`;
-    document.getElementById("legal-updated").textContent = `Cập nhật: ${doc.tos_updated_at_formatted || "—"}`;
-    document.getElementById("legal-timezone").textContent = `Múi giờ: ${data.timezone_label || "—"}`;
-    document.getElementById("legal-content").replaceChildren(sanitizeLegalHtml(doc.body));
-    document.getElementById("legal-footer").textContent = `© KiwiKiwi Bot · Phiên bản Điều khoản ${doc.active_tos_version || "v1.0"}`;
-    renderAuthor(doc);
-    loadDocumentFonts(data.google_fonts_urls);
-    content.setAttribute("aria-busy", "false");
+    await updateDocumentWithTransition(seq, () => {
+      document.title = `${doc.title || docMeta[1]} · KiwiKiwi`;
+      document.getElementById("legal-title").textContent = doc.title || docMeta[1];
+      const subtitle = document.getElementById("legal-subtitle");
+      subtitle.textContent = doc.subtitle || "";
+      subtitle.classList.toggle("hidden", !doc.subtitle);
+      document.getElementById("legal-version").textContent = `Phiên bản ${doc.active_tos_version || "v1.0"}`;
+      document.getElementById("legal-updated").textContent = `Cập nhật: ${doc.tos_updated_at_formatted || "—"}`;
+      document.getElementById("legal-timezone").textContent = `Múi giờ: ${data.timezone_label || "—"}`;
+      document.getElementById("legal-content").replaceChildren(sanitizeLegalHtml(doc.body));
+      document.getElementById("legal-footer").textContent = `© KiwiKiwi Bot · Phiên bản Điều khoản ${doc.active_tos_version || "v1.0"}`;
+      renderAuthor(doc);
+      loadDocumentFonts(data.google_fonts_urls);
+      content.setAttribute("aria-busy", "false");
+    });
   } catch (error) {
     if (seq !== activeRequest) return;
-    document.getElementById("legal-title").textContent = "Không tải được tài liệu";
-    content.textContent = error?.message || "Vui lòng thử tải lại trang.";
-    content.setAttribute("aria-busy", "false");
+    await updateDocumentWithTransition(seq, () => {
+      document.title = `Không tải được tài liệu · KiwiKiwi`;
+      document.getElementById("legal-title").textContent = "Không tải được tài liệu";
+      content.textContent = error?.message || "Vui lòng thử tải lại trang.";
+      content.setAttribute("aria-busy", "false");
+    });
   }
 }
 
@@ -162,4 +219,5 @@ document.querySelectorAll("[data-legal-route]").forEach((link) => {
     window.location.hash = key;
   });
 });
+loadBranding();
 navigate();

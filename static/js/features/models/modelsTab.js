@@ -150,7 +150,7 @@ export function createModelsTabController({ onRefreshAll }) {
             </td>
             <td class="py-2.5 pr-3 text-center">
               <input type="checkbox" data-field="hidden" ${isHidden ? "checked" : ""}
-                class="accent-rose-500 w-4 h-4 cursor-pointer" />
+                class="accent-rose-500 w-4 h-4 cursor-pointer mt-0.5 sm:mt-0 shrink-0" />
             </td>
             <td class="py-2.5 text-right">
               <button type="button" data-action="add-auto" class="btn-ghost text-[11px]">+ Auto</button>

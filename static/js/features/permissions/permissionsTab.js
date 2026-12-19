@@ -100,14 +100,14 @@ export function createPermissionsTabController({ isAdmin, isStepUpUnlocked, onRe
             <input id="dp-label" type="text" placeholder="VD: Chủ bot / Mod" class="stepup-input" />
           </div>
           <div class="sm:col-span-4 flex flex-wrap gap-3 pb-2 text-xs stepup-text-primary">
-            <label class="inline-flex items-center gap-1.5 cursor-pointer">
-              <input id="dp-admin" type="checkbox" class="accent-rose-500" /> Admin
+            <label class="inline-flex items-start sm:items-center gap-2.5 cursor-pointer">
+              <input id="dp-admin" type="checkbox" class="mt-0.5 sm:mt-0 shrink-0 accent-rose-500" /> Admin
             </label>
-            <label class="inline-flex items-center gap-1.5 cursor-pointer">
-              <input id="dp-dash" type="checkbox" class="accent-rose-500" /> Vào Dashboard
+            <label class="inline-flex items-start sm:items-center gap-2.5 cursor-pointer">
+              <input id="dp-dash" type="checkbox" class="mt-0.5 sm:mt-0 shrink-0 accent-rose-500" /> Vào Dashboard
             </label>
-            <label class="inline-flex items-center gap-1.5 cursor-pointer">
-              <input id="dp-status" type="checkbox" checked class="accent-rose-500" /> Dùng /status
+            <label class="inline-flex items-start sm:items-center gap-2.5 cursor-pointer">
+              <input id="dp-status" type="checkbox" checked class="mt-0.5 sm:mt-0 shrink-0 accent-rose-500" /> Dùng /status
             </label>
           </div>
           <div class="sm:col-span-2">

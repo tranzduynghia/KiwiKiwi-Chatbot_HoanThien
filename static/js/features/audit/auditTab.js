@@ -237,10 +237,10 @@ export function createAuditTabController() {
           <table class="w-full text-left text-xs border-collapse">
             <thead>
               <tr class="ox-diff-thead">
-                <th class="py-2 px-3 w-52">Trường cấu hình</th>
-                <th class="py-2 px-2">Giá trị gốc</th>
-                <th class="py-2 px-1 text-center w-6"></th>
-                <th class="py-2 px-2">Giá trị mới</th>
+                <th class="py-2 px-3 w-52 whitespace-nowrap">Trường cấu hình</th>
+                <th class="py-2 px-2 whitespace-nowrap">Giá trị gốc</th>
+                <th class="py-2 px-1 text-center w-6 whitespace-nowrap"></th>
+                <th class="py-2 px-2 whitespace-nowrap">Giá trị mới</th>
               </tr>
             </thead>
             <tbody class="ox-diff-tbody divide-y">
@@ -342,21 +342,48 @@ export function createAuditTabController() {
               const sectionClass = SECTION_BADGE_CLASSES[item.section] || "ox-audit-badge-default";
               const changeCount = Array.isArray(item.changes) ? item.changes.length : 0;
               const statusBadge = item.pending
-                ? '<span class="ox-badge-amber px-2 py-0.5 rounded-full text-[10px] font-medium">Chờ sync</span>'
-                : '<span class="ox-badge-emerald px-2 py-0.5 rounded-full text-[10px] font-medium">Atlas</span>';
+                ? '<span class="ox-badge-amber px-2 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap">Chờ sync</span>'
+                : '<span class="ox-badge-emerald px-2 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap">Atlas</span>';
+              const sectionBadge = `<span class="ox-audit-section-badge ox-audit-mobile-badge ${sectionClass} whitespace-nowrap w-fit">${escapeHtml(sectionName)}</span>`;
+              const summary = escapeHtml(item.summary || item.action || "—");
               return `
-                <tr class="ox-table-row ${rowAnimClass}" style="--row-idx:${idx}">
+                <tr class="ox-table-row ox-audit-desktop-row ${rowAnimClass}" style="--row-idx:${idx}">
                   <td class="py-2.5 pr-3 font-mono ox-text-secondary whitespace-nowrap">${escapeHtml(timeStr)}</td>
                   <td class="py-2.5 pr-3">${renderActorCell(item)}</td>
-                  <td class="py-2.5 pr-3"><span class="ox-audit-section-badge ${sectionClass}">${escapeHtml(sectionName)}</span></td>
-                  <td class="py-2.5 pr-3 ox-text-secondary">${escapeHtml(item.summary || item.action || "—")}</td>
+                  <td class="py-2.5 pr-3">${sectionBadge}</td>
+                  <td class="py-2.5 pr-3 ox-text-secondary break-words">${summary}</td>
                   <td class="py-2.5 pr-3 text-center">${statusBadge}</td>
                   <td class="py-2.5 text-right whitespace-nowrap">
                     <button
                       type="button"
                       data-audit-detail-idx="${idx}"
-                      class="btn-ghost text-[11px] px-2.5 py-1"
+                      class="btn-ghost text-[11px] px-2.5 py-1 whitespace-nowrap"
                     >👁 Chi tiết${changeCount ? ` (${changeCount})` : ""}</button>
+                  </td>
+                </tr>
+                <tr class="ox-audit-mobile-row ${rowAnimClass}" style="--row-idx:${idx}">
+                  <td colspan="6" class="ox-audit-mobile-details">
+                    <div class="ox-audit-mobile-card">
+                      <div class="flex items-center justify-between gap-3">
+                        <div class="flex min-w-0 items-center gap-2">
+                          ${renderActorAvatar(item, "w-7 h-7")}
+                          <span class="min-w-0 truncate text-xs font-medium ox-text-primary">${escapeHtml(item.actor_display_name || item.actor || "system")}</span>
+                        </div>
+                        <time class="shrink-0 whitespace-nowrap text-[10px] font-mono ox-text-secondary">${escapeHtml(timeStr)}</time>
+                      </div>
+                      <div class="mt-2 text-xs ox-text-secondary break-words">${summary}</div>
+                      <div class="mt-2 flex items-center justify-between gap-2">
+                        <div class="ox-audit-mobile-badges flex min-w-0 max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto whitespace-nowrap">
+                          ${sectionBadge}
+                          ${statusBadge}
+                        </div>
+                        <button
+                          type="button"
+                          data-audit-detail-idx="${idx}"
+                          class="btn-ghost ml-auto shrink-0 whitespace-nowrap text-[11px] px-2 py-0.5"
+                        >👁 Chi tiết</button>
+                      </div>
+                    </div>
                   </td>
                 </tr>
               `;

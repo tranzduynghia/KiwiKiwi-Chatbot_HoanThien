@@ -28,22 +28,14 @@
       <img
         id="brand-bot-avatar"
         src=""
-        alt="KiwiKiwi"
-        class="w-9 h-9 rounded-full object-cover border border-[#2a3140] bg-[#0a0d12] hidden"
+        alt=""
+        class="w-8 h-8 rounded-lg object-cover shrink-0 border border-[#2a3140] bg-[#0a0d12] hidden"
       />
-      <svg
+      <span
         id="brand-bot-avatar-fallback"
-        width="30"
-        height="28"
-        viewBox="0 0 36 32"
-        fill="none"
+        class="w-8 h-8 rounded-lg shrink-0 inline-flex items-center justify-center bg-rose-600 text-white text-sm font-bold"
         aria-hidden="true"
-        class=""
-      >
-        <path d="M10.5 3L21 16L10.5 29L0 16L10.5 3Z" fill="#f43f5e" />
-        <path d="M18 3L28.5 16L18 29L7.5 16L18 3Z" fill="#e11d48" fill-opacity="0.82" />
-        <path d="M25.5 3L36 16L25.5 29L15 16L25.5 3Z" fill="#fda4af" fill-opacity="0.72" />
-      </svg>
+      >K</span>
     </div>
     <div class="min-w-0">
       <div id="brand-bot-name" class="ox-brand-title truncate">KiwiKiwi</div>
@@ -164,6 +156,11 @@
     <button type="button" id="btn-topbar-refresh" class="ox-icon-btn" title="Làm mới trạng thái" aria-label="Làm mới trạng thái"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>
     <button type="button" id="btn-topbar-audit" class="ox-icon-btn relative" title="Xem nhật ký chỉnh sửa" aria-label="Xem nhật ký chỉnh sửa"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span id="topbar-pending-dot" class="ox-notif-dot hidden">0</span></button>
 
+    <button type="button" data-theme-toggle class="ox-theme-toggle h-8 px-2.5 text-xs rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 inline-flex items-center gap-1.5 text-[var(--text-secondary)]" aria-label="Chuyển giao diện" title="Chuyển giao diện">
+      <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z"/></svg>
+      <span data-theme-label>Normal</span>
+    </button>
+
     <details class="ox-profile-menu" id="profile-menu">
       <summary class="ox-profile-trigger" aria-label="Hồ sơ tranzduynghia">
         <span class="ox-avatar-fallback" aria-hidden="true">T</span>
@@ -174,11 +171,6 @@
         <div class="ox-profile-statuses">
           <span id="hdr-dnd-badge" class="hidden items-center gap-1 whitespace-nowrap text-[11px] font-semibold px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/40" title="Chế độ bảo trì DND đang bật"><span>⛔ DND Bảo trì</span></span>
           <span id="hdr-status-badge" class="whitespace-nowrap text-[11px] font-medium px-2.5 py-1 rounded-full bg-[#181d27] text-[#8b95a7] border border-[#252b38]">Đang tải...</span>
-          <div class="ox-theme-switcher" role="group" aria-label="Chọn giao diện hiển thị">
-            <button type="button" class="ox-theme-btn" data-theme-option="normal" aria-pressed="true" title="Giao diện Midnight Slate">Normal</button>
-            <button type="button" class="ox-theme-btn" data-theme-option="dark" aria-pressed="false" title="Giao diện True Obsidian">Dark</button>
-            <button type="button" class="ox-theme-btn" data-theme-option="light" aria-pressed="false" title="Giao diện Sáng">Light</button>
-          </div>
         </div>
         <div class="ox-profile-identity"><span class="truncate text-xs font-semibold">tranzduynghia</span><span class="text-[10px] text-rose-400">Admin</span></div>
         <form method="post" action="/auth/logout"><button type="submit" class="ox-profile-logout min-h-[38px]" title="Đăng xuất"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>Đăng xuất</button></form>
@@ -191,7 +183,7 @@
       <div id="toast" class="fixed bottom-3 right-3 fold:bottom-5 fold:right-5 z-50 hidden max-w-[min(24rem,calc(100%-1.5rem))] fold:max-w-sm px-4 py-3 rounded-xl text-sm [overflow-wrap:anywhere] shadow-2xl border"></div>
 
       
-      <main class="min-w-0 w-full max-w-7xl mx-auto p-2 sm:p-4 lg:p-6 space-y-4 sm:space-y-5">
+      <main class="min-w-0 w-full max-w-7xl mx-auto p-2 sm:p-4 lg:p-6 pb-20 space-y-4 sm:space-y-5">
         
 <section id="tab-status" class="tab-panel space-y-5">
   
@@ -203,8 +195,8 @@
     <div class="flex flex-wrap items-center gap-2">
       <div id="status-stepup-bar" class="flex min-w-0 flex-wrap items-center gap-2"></div>
       <div id="status-lockable-header-actions" class="flex flex-wrap items-center gap-2">
-        <label class="inline-flex items-center gap-2 text-xs text-[#8b95a7] mr-1 cursor-pointer select-none">
-          <input id="auto-refresh-toggle" type="checkbox" checked class="accent-rose-600" />
+        <label class="inline-flex items-start sm:items-center gap-2.5 text-xs text-[#8b95a7] mr-1 cursor-pointer select-none">
+          <input id="auto-refresh-toggle" type="checkbox" checked class="mt-0.5 sm:mt-0 shrink-0 accent-rose-600" />
           Tự làm mới (1s)
         </label>
         <button id="btn-check-gemini" type="button" class="btn-ghost">🔌 Kiểm tra Gemini API</button>
@@ -951,7 +943,7 @@
           <h4 class="text-sm font-semibold text-slate-100 select-none">Thông tin kết nối trực tiếp</h4>
           <div class="inline-flex items-center gap-1.5 rounded-full bg-slate-800/80 border border-slate-700/70 pl-2.5 pr-1 py-0.5 max-w-full min-w-0">
             <span class="text-[10px] text-slate-400 font-medium shrink-0 select-none">Origin:</span>
-            <code id="cf-origin-url" class="min-w-0 font-mono text-[11px] text-slate-200 break-words [overflow-wrap:anywhere] overflow-x-clip max-w-full select-all cursor-pointer"></code>
+            <code id="cf-origin-url" class="ox-url-badge inline-block max-w-full overflow-x-auto whitespace-nowrap align-middle px-2 py-0.5 text-xs font-mono rounded min-w-0 text-slate-200 select-all cursor-pointer"></code>
             <button
               type="button"
               id="btn-copy-cf-origin"
@@ -1000,7 +992,7 @@
             href="#"
             target="_blank"
             rel="noopener noreferrer"
-            class="block font-mono text-xs text-emerald-300 hover:text-emerald-200 underline break-words [overflow-wrap:anywhere] overflow-x-clip max-w-full"
+            class="ox-url-badge inline-block max-w-full overflow-x-auto whitespace-nowrap align-middle px-2 py-0.5 text-xs font-mono rounded text-emerald-300 hover:text-emerald-200 underline"
           >—</a>
         </div>
 
@@ -1009,7 +1001,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2 text-[10px]">
             <span class="text-slate-300 font-medium select-none">Outbound Proxy (WARP)</span>
             <div class="inline-flex flex-wrap items-center gap-1.5 max-w-full min-w-0">
-              <code id="cf-warp-endpoint" class="font-mono text-slate-400 break-words [overflow-wrap:anywhere] overflow-x-clip max-w-full select-all">socks5h://127.0.0.1:40000</code>
+              <code id="cf-warp-endpoint" class="ox-url-badge inline-block max-w-full overflow-x-auto whitespace-nowrap align-middle px-2 py-0.5 text-xs font-mono rounded text-slate-400 select-all">socks5h://127.0.0.1:40000</code>
               
               <button
                 type="button"
@@ -1041,9 +1033,9 @@
         </div>
 
         
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+        <div class="ox-tunnel-mode-grid grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
           
-          <div class="min-w-0 bg-slate-900/60 border border-slate-800/80 rounded-lg p-3 space-y-2">
+          <div class="min-w-0 bg-slate-900/60 border border-slate-800/80 rounded-lg p-3.5 sm:p-4 space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-1.5 select-none">
               <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-100">
                 <span class="w-1.5 h-1.5 rounded-full bg-amber-400/80 shrink-0"></span>
@@ -1057,14 +1049,14 @@
               Trỏ Public Hostname trên Cloudflare Zero Trust về đúng địa chỉ
               <code
                 id="cf-named-origin-code"
-                class="inline-block max-w-full break-words [overflow-wrap:anywhere] overflow-x-clip align-bottom px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700/70 font-mono text-[11px] text-slate-200 select-all cursor-pointer"
+                class="ox-url-badge inline-block max-w-full overflow-x-auto whitespace-nowrap align-middle px-2 py-0.5 text-xs font-mono rounded bg-slate-800/80 border border-slate-700/70 text-slate-200 select-all cursor-pointer"
               ></code>
               <span class="text-slate-400">(yêu cầu Tunnel Token).</span>
             </p>
           </div>
 
           
-          <div class="min-w-0 bg-slate-900/60 border border-slate-800/80 rounded-lg p-3 space-y-2">
+          <div class="min-w-0 bg-slate-900/60 border border-slate-800/80 rounded-lg p-3.5 sm:p-4 space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-1.5 select-none">
               <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-100">
                 <span class="w-1.5 h-1.5 rounded-full bg-sky-400/80 shrink-0"></span>
@@ -1077,7 +1069,7 @@
             <p class="text-xs text-slate-300 leading-relaxed select-none">
               Tự cấp tên miền tạm
               <code
-                class="inline-block max-w-full break-words [overflow-wrap:anywhere] overflow-x-clip align-bottom px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700/70 font-mono text-[11px] text-slate-200 select-all cursor-pointer"
+                class="ox-url-badge inline-block max-w-full overflow-x-auto whitespace-nowrap align-middle px-2 py-0.5 text-xs font-mono rounded bg-slate-800/80 border border-slate-700/70 text-slate-200 select-all cursor-pointer"
               >https://*.trycloudflare.com</code>
               <span class="text-slate-400">(URL thay đổi mỗi lần khởi động lại).</span>
             </p>
@@ -1198,13 +1190,13 @@
       </div>
 
       <div class="pt-2 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
-        <label class="flex items-center gap-2 cursor-pointer"><input id="ask-allow-file" type="checkbox" class="accent-rose-600" /> Cho phép đính kèm ảnh/PDF</label>
-        <label class="flex items-center gap-2 cursor-pointer"><input id="ask-allow-ocr" type="checkbox" class="accent-rose-600" /> Cho phép OCR</label>
-        <label class="flex items-center gap-2 cursor-pointer"><input id="ask-allow-web" type="checkbox" class="accent-rose-600" /> Cho phép tra cứu Web</label>
-        <label class="flex items-center gap-2 cursor-pointer"><input id="ask-allow-thinking" type="checkbox" class="accent-rose-600" /> Cho phép Thinking</label>
-        <label class="flex items-center gap-2 cursor-pointer"><input id="ask-default-web" type="checkbox" class="accent-rose-600" /> Mặc định bật Web Search</label>
-        <label class="flex items-center gap-2 cursor-pointer"><input id="ask-show-thoughts" type="checkbox" class="accent-rose-600" /> Hiện Embed tóm tắt suy nghĩ</label>
-        <label class="flex items-center gap-2 cursor-pointer"><input id="ask-show-sources" type="checkbox" class="accent-rose-600" /> Hiện link nguồn Google Search</label>
+        <label class="flex items-start sm:items-center gap-2.5 cursor-pointer"><input id="ask-allow-file" type="checkbox" class="mt-0.5 sm:mt-0 shrink-0 accent-rose-600" /> Cho phép đính kèm ảnh/PDF</label>
+        <label class="flex items-start sm:items-center gap-2.5 cursor-pointer"><input id="ask-allow-ocr" type="checkbox" class="mt-0.5 sm:mt-0 shrink-0 accent-rose-600" /> Cho phép OCR</label>
+        <label class="flex items-start sm:items-center gap-2.5 cursor-pointer"><input id="ask-allow-web" type="checkbox" class="mt-0.5 sm:mt-0 shrink-0 accent-rose-600" /> Cho phép tra cứu Web</label>
+        <label class="flex items-start sm:items-center gap-2.5 cursor-pointer"><input id="ask-allow-thinking" type="checkbox" class="mt-0.5 sm:mt-0 shrink-0 accent-rose-600" /> Cho phép Thinking</label>
+        <label class="flex items-start sm:items-center gap-2.5 cursor-pointer"><input id="ask-default-web" type="checkbox" class="mt-0.5 sm:mt-0 shrink-0 accent-rose-600" /> Mặc định bật Web Search</label>
+        <label class="flex items-start sm:items-center gap-2.5 cursor-pointer"><input id="ask-show-thoughts" type="checkbox" class="mt-0.5 sm:mt-0 shrink-0 accent-rose-600" /> Hiện Embed tóm tắt suy nghĩ</label>
+        <label class="flex items-start sm:items-center gap-2.5 cursor-pointer"><input id="ask-show-sources" type="checkbox" class="mt-0.5 sm:mt-0 shrink-0 accent-rose-600" /> Hiện link nguồn Google Search</label>
       </div>
     </div>
 
@@ -1278,8 +1270,8 @@
       <textarea id="inp-system-prompt" rows="7" class="inp font-sans leading-relaxed"></textarea>
     </div>
 
-    <label class="flex items-start gap-2 text-sm text-slate-300 cursor-pointer">
-      <input id="inp-append-date" type="checkbox" class="mt-0.5 shrink-0 accent-indigo-500" />
+    <label class="flex items-start sm:items-center gap-2.5 text-sm text-slate-300 cursor-pointer">
+      <input id="inp-append-date" type="checkbox" class="mt-0.5 sm:mt-0 shrink-0 accent-indigo-500" />
       <span>Tự động nối dòng <code>Hôm nay là dd/mm/YYYY.</code> vào cuối System Instruction</span>
     </label>
 
@@ -1346,8 +1338,8 @@
         <input id="mod-refresh-hours" type="number" step="0.5" min="0.25" class="inp" />
       </div>
       <div class="flex items-end pb-1.5">
-        <label class="inline-flex items-center gap-2 text-sm cursor-pointer">
-          <input id="mod-hide-pro" type="checkbox" class="accent-indigo-500" />
+        <label class="inline-flex items-start sm:items-center gap-2.5 text-sm cursor-pointer">
+          <input id="mod-hide-pro" type="checkbox" class="mt-0.5 sm:mt-0 shrink-0 accent-indigo-500" />
           Ẩn toàn bộ model hạng Pro
         </label>
       </div>
@@ -1379,11 +1371,11 @@
       <table class="w-full text-left text-xs border-collapse">
         <thead>
           <tr class="border-b border-slate-800 text-slate-400">
-            <th class="py-2 pr-3">Model ID</th>
-            <th class="py-2 pr-3">Tên hiển thị tùy chỉnh</th>
-            <th class="py-2 pr-3">Tag / Free</th>
-            <th class="py-2 pr-3 text-center">Ẩn khỏi /ask</th>
-            <th class="py-2 text-right">Chuỗi Auto</th>
+            <th class="py-2 pr-3 whitespace-nowrap">Model ID</th>
+            <th class="py-2 pr-3 whitespace-nowrap">Tên hiển thị tùy chỉnh</th>
+            <th class="py-2 pr-3 whitespace-nowrap">Tag / Free</th>
+            <th class="py-2 pr-3 text-center whitespace-nowrap">Ẩn khỏi /ask</th>
+            <th class="py-2 text-right whitespace-nowrap">Chuỗi Auto</th>
           </tr>
         </thead>
         <tbody id="models-tbody" class="divide-y divide-slate-800/70"></tbody>
@@ -1427,22 +1419,20 @@
 </section>
         
 <section id="tab-legal" class="tab-panel hidden min-w-0 max-w-full space-y-5">
-  <div class="flex flex-wrap items-center justify-between gap-3">
-    <div>
+  <div class="flex flex-wrap items-start justify-between gap-3">
+    <div class="min-w-0">
       <h2 class="text-lg font-semibold">Điều khoản &amp; Pháp lý (5-Page Legal CMS)</h2>
       <p class="text-xs text-[#8b95a7]">Soạn thảo Rich-Text cho 5 trang pháp lý công khai, nâng phiên bản ToS và quản lý danh sách chấp thuận</p>
-    </div>
-    <div class="flex flex-wrap items-center gap-2">
-      <div id="legal-stepup-bar" class="flex min-w-0 flex-wrap items-center gap-2"></div>
-      <div id="legal-lockable-header-actions" class="flex flex-wrap items-center gap-1.5">
-        <a href="/toslinks" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /toslinks</a>
-        <a href="/legal" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /legal</a>
-        <a href="/terms" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /terms</a>
-        <a href="/policies" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /policies</a>
-        <a href="/guidelines" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /guidelines</a>
-        <a href="/temp" target="_blank" rel="noopener noreferrer" class="btn-ghost text-xs">↗ /temp (Nháp)</a>
+      <div id="legal-lockable-header-actions" class="ml-0 pl-0 flex flex-wrap items-center gap-2 mt-3">
+        <a href="/toslinks" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg btn-ghost">↗ /toslinks</a>
+        <a href="/legal" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg btn-ghost">↗ /legal</a>
+        <a href="/terms" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg btn-ghost">↗ /terms</a>
+        <a href="/policies" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg btn-ghost">↗ /policies</a>
+        <a href="/guidelines" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg btn-ghost">↗ /guidelines</a>
+        <a href="/temp" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg btn-ghost">↗ /temp (Nháp)</a>
       </div>
     </div>
+    <div id="legal-stepup-bar" class="flex min-w-0 flex-wrap items-center gap-2"></div>
   </div>
 
   <div id="legal-lock-overlay" class="hidden"></div>
@@ -1721,11 +1711,11 @@
       <table class="w-full text-left text-xs border-collapse">
         <thead>
           <tr class="border-b border-[#1e232e] text-[#8b95a7]">
-            <th class="py-2.5 pr-3">Discord User ID</th>
-            <th class="py-2.5 pr-3">Tên hiển thị / Username</th>
-            <th class="py-2.5 pr-3">Phiên bản đã đồng ý</th>
-            <th class="py-2.5 pr-3">Nguồn</th>
-            <th class="py-2.5 pr-3 text-right">Thời gian đồng ý (HH:mm:ss DD/MM/YYYY)</th>
+            <th class="py-2.5 pr-3 whitespace-nowrap">Discord User ID</th>
+            <th class="py-2.5 pr-3 whitespace-nowrap">Tên hiển thị / Username</th>
+            <th class="py-2.5 pr-3 whitespace-nowrap">Phiên bản đã đồng ý</th>
+            <th class="py-2.5 pr-3 whitespace-nowrap">Nguồn</th>
+            <th class="py-2.5 pr-3 text-right whitespace-nowrap">Thời gian đồng ý (HH:mm:ss DD/MM/YYYY)</th>
             <th class="py-2.5 text-right whitespace-nowrap">Thao tác</th>
           </tr>
         </thead>
@@ -1784,10 +1774,10 @@
         <thead>
           <tr class="border-b border-[#1e232e] text-[#8b95a7]">
             <th class="py-2.5 pr-3 whitespace-nowrap">Thời gian</th>
-            <th class="py-2.5 pr-3">Người thực hiện</th>
-            <th class="py-2.5 pr-3">Chuyên mục</th>
-            <th class="py-2.5 pr-3">Tóm tắt</th>
-            <th class="py-2.5 pr-3 text-center">Trạng thái</th>
+            <th class="py-2.5 pr-3 whitespace-nowrap">Người thực hiện</th>
+            <th class="py-2.5 pr-3 whitespace-nowrap">Chuyên mục</th>
+            <th class="py-2.5 pr-3 whitespace-nowrap">Tóm tắt</th>
+            <th class="py-2.5 pr-3 text-center whitespace-nowrap">Trạng thái</th>
             <th class="py-2.5 text-right whitespace-nowrap">Thao tác</th>
           </tr>
         </thead>
@@ -1960,9 +1950,9 @@
           <table class="w-full text-left text-xs border-collapse">
             <thead>
               <tr class="ox-diff-thead">
-                <th class="py-2.5 px-3.5 font-medium w-[32%]">Tên cấu hình</th>
-                <th class="py-2.5 px-3.5 font-medium w-[34%]">Giá trị cũ (Before)</th>
-                <th class="py-2.5 px-3.5 font-medium w-[34%]">Giá trị mới (After)</th>
+                <th class="py-2.5 px-3.5 font-medium w-[32%] whitespace-nowrap">Tên cấu hình</th>
+                <th class="py-2.5 px-3.5 font-medium w-[34%] whitespace-nowrap">Giá trị cũ (Before)</th>
+                <th class="py-2.5 px-3.5 font-medium w-[34%] whitespace-nowrap">Giá trị mới (After)</th>
               </tr>
             </thead>
             <tbody id="confirm-save-tbody" class="ox-diff-tbody divide-y"></tbody>

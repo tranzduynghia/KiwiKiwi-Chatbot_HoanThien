@@ -2079,3 +2079,45 @@ body.spa-booting::after {
 .ox-main-wrapper :is(button, [role="button"]) { min-width: 0; white-space: normal; }
 .ox-main-wrapper .ox-icon-btn { white-space: nowrap; }
 .ox-body { overflow-x: clip; }
+
+/* Compact shared theme control and public legal document motion. */
+.ox-theme-toggle { height: 2rem; min-height: 2rem !important; white-space: nowrap !important; flex: none; border: 1px solid rgba(255, 255, 255, 0.1); background-color: rgba(255, 255, 255, 0.05); }
+.ox-theme-toggle:hover { background-color: rgba(255, 255, 255, 0.1); }
+.ox-theme-toggle:focus-visible { outline: 2px solid var(--border-strong); outline-offset: 2px; }
+html[data-theme="light"] .ox-theme-toggle { border-color: var(--border-subtle); background-color: var(--bg-elevated); }
+html[data-theme="light"] .ox-theme-toggle:hover { background-color: var(--bg-surface); }
+.ox-legal-topbar { height: 3.5rem !important; min-height: 3.5rem !important; padding-inline: 0 !important; }
+.ox-legal-document-transition { opacity: 1; transform: translateY(0); transition: opacity 150ms ease-out, transform 150ms ease-out; }
+.ox-legal-document-transition.is-transitioning { will-change: opacity, transform; }
+.ox-legal-document-transition.is-leaving { opacity: 0; transform: translateY(4px); }
+@media (prefers-reduced-motion: reduce) {
+  .ox-legal-document-transition { transition: none; }
+}
+
+/* Keep meaningful identifiers intact while allowing narrow badges to scroll. */
+.ox-main-wrapper .ox-url-badge { white-space: nowrap !important; overflow-wrap: normal !important; word-break: normal !important; overflow-x: auto !important; }
+.ox-main-wrapper table th { white-space: nowrap !important; overflow-wrap: normal !important; word-break: normal !important; }
+.ox-main-wrapper button.whitespace-nowrap { white-space: nowrap !important; }
+.ox-main-wrapper .ox-audit-section-badge.ox-audit-mobile-badge { white-space: nowrap; overflow-wrap: normal; word-break: normal; }
+.ox-main-wrapper main.pb-20 { padding-bottom: 5rem; }
+.ox-main-wrapper .ox-audit-mobile-details { display: none; }
+.ox-main-wrapper tr.ox-audit-mobile-row { display: none; }
+@media (min-width: 640px) {
+  .sm\:p-4 { padding: 1rem; }
+  .sm\:mt-0 { margin-top: 0; }
+}
+@media (min-width: 640px) and (max-width: 767px) {
+  #cf-tunnel-card .ox-tunnel-mode-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+}
+@media (max-width: 767px) {
+  #audit-tbody tr.ox-audit-desktop-row { display: none !important; }
+  #audit-tbody tr.ox-audit-mobile-row { display: block !important; padding: 0 !important; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-surface); }
+  #audit-tbody tr.ox-audit-mobile-row > td.ox-audit-mobile-details { display: block !important; padding: 0.7rem !important; border: 0 !important; }
+  #audit-tbody tr.ox-audit-mobile-row > td.ox-audit-mobile-details::before { content: none !important; }
+  #audit-tbody .ox-audit-mobile-card { min-width: 0; }
+  #audit-tbody .ox-audit-mobile-badges { flex-wrap: nowrap !important; overflow-x: auto !important; }
+  #audit-tbody .ox-audit-mobile-details button { min-height: 30px !important; }
+}
+.ox-body .ox-theme-toggle { color: var(--text-secondary); }
+.py-2\.5 { padding-block: 0.625rem; }
+.pb-20 { padding-bottom: 5rem; }

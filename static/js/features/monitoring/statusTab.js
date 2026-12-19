@@ -219,7 +219,7 @@ export function createStatusTabController({ onTunnelTelemetry } = {}) {
       if (headerBadge) {
         const badgeText = isOnline ? "● Online" : "● Offline";
         if (headerBadge.textContent !== badgeText) headerBadge.textContent = badgeText;
-        headerBadge.className = `text-[11px] font-medium px-2.5 py-1 rounded-full border transition-colors duration-300 ${
+        headerBadge.className = `text-[11px] font-medium px-2.5 py-1 rounded-full border transition-colors duration-300 whitespace-nowrap ${
           isOnline
             ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
             : "bg-rose-500/15 text-rose-300 border-rose-500/30"
@@ -229,8 +229,8 @@ export function createStatusTabController({ onTunnelTelemetry } = {}) {
       const stOnlineEl = document.getElementById("st-online");
       if (stOnlineEl) {
         const onlineHtml = isOnline
-          ? '<span class="text-emerald-400">Online</span>'
-          : '<span class="text-rose-400">Offline</span>';
+          ? '<span class="text-emerald-400 whitespace-nowrap">Online</span>'
+          : '<span class="text-rose-400 whitespace-nowrap">Offline</span>';
         if (stOnlineEl.innerHTML !== onlineHtml) stOnlineEl.innerHTML = onlineHtml;
       }
 

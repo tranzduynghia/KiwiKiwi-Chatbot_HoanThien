@@ -74,12 +74,12 @@ export function createDashboardSettingsTabController({
     const switchesHtml = LOCKABLE_SECTION_ITEMS.map((item) => {
       const checked = lockedSet.has(item.key) ? "checked" : "";
       return `
-        <label class="flex items-start justify-between gap-3 p-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-base)] cursor-pointer hover:border-[var(--border-strong)] transition-colors">
+        <label class="flex items-start sm:items-center justify-between gap-2.5 p-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-base)] cursor-pointer hover:border-[var(--border-strong)] transition-colors">
           <div class="min-w-0">
             <div class="text-xs font-semibold stepup-text-primary">${item.label}</div>
             <div class="text-[11px] stepup-text-muted mt-0.5">${item.desc}</div>
           </div>
-          <input type="checkbox" class="ds-lock-toggle w-4 h-4 accent-rose-500 shrink-0 mt-0.5" data-section-key="${item.key}" ${checked} ${disabledAttr} />
+          <input type="checkbox" class="ds-lock-toggle w-4 h-4 accent-rose-500 mt-0.5 sm:mt-0 shrink-0" data-section-key="${item.key}" ${checked} ${disabledAttr} />
         </label>
       `;
     }).join("");
@@ -123,9 +123,9 @@ export function createDashboardSettingsTabController({
               <label for="ds-presence-interval" class="block text-xs stepup-text-muted mb-1">Chu kỳ luân phiên (15–3600 giây)</label>
               <input id="ds-presence-interval" type="number" min="15" max="3600" step="1" value="${intervalSec}" class="inp font-mono" ${disabledAttr} />
             </div>
-            <label class="flex items-center justify-between gap-3 p-2.5 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-base)] cursor-pointer">
+            <label class="flex items-start sm:items-center justify-between gap-2.5 p-2.5 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-base)] cursor-pointer">
               <span class="text-xs stepup-text-primary">Bật luân phiên tự động (Auto-Rotate Presence)</span>
-              <input id="ds-presence-auto-rotate" type="checkbox" class="w-4 h-4 accent-rose-500" ${autoRotate ? "checked" : ""} ${disabledAttr} />
+              <input id="ds-presence-auto-rotate" type="checkbox" class="w-4 h-4 mt-0.5 sm:mt-0 shrink-0 accent-rose-500" ${autoRotate ? "checked" : ""} ${disabledAttr} />
             </label>
           </div>
         </div>

@@ -37,6 +37,10 @@ async def test_spa_shells_and_api_auth_boundaries(app_container, fake_db, fake_b
     assert public_tos.status_code == 200
     assert public_tos.json()["doc"]["body"]
     assert public_tos.json()["doc_key"] == "toslinks"
+    public_meta = client.get("/api/public/meta")
+    assert public_meta.status_code == 200
+    assert "bot_avatar_url" in public_meta.json()
+    assert "bot_display_name" in public_meta.json()
     assert client.get("/api/legal/public/terms").status_code == 200
     legal_shell = client.get("/terms")
     assert legal_shell.status_code == 200

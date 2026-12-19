@@ -53,6 +53,7 @@ def create_pages_router(
         return RedirectResponse(url="/dashboard" if user else "/login", status_code=302)
 
     @router.get("/api/public/branding")
+    @router.get("/api/public/meta")
     async def public_branding():
         bot = get_bot() if callable(get_bot) else None
         user = getattr(bot, "user", None) if bot is not None else None

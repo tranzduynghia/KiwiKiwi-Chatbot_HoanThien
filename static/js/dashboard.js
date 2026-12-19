@@ -20,6 +20,8 @@ import { createStatusTabController } from "./features/monitoring/statusTab.js";
 import { createPermissionsTabController } from "./features/permissions/permissionsTab.js";
 import { createSessionsTabController } from "./features/sessions/sessionsTab.js";
 
+initThemeSwitcher();
+
 document.addEventListener("submit", async (event) => {
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) return;
@@ -595,7 +597,6 @@ async function initDashboard() {
   } catch {
     // Không có chính sách mới: giữ khóa mặc định an toàn từ bootstrap.
   }
-  initThemeSwitcher();
   initCustomSelects();
   bindShellControls();
   observeResponsiveTables();
