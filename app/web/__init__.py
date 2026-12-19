@@ -1,1 +1,1 @@
-"""Lớp ứng dụng Web Dashboard (FastAPI + Jinja2 + tài nguyên tĩnh)."""
+"""Lớp ứng dụng Web Dashboard FastAPI và tài nguyên SPA tĩnh."""
