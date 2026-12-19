@@ -22,31 +22,28 @@
 </head>
 <body class="ox-body min-h-screen supports-[height:100dvh]:min-h-dvh flex flex-col">
   {# Thanh tiêu đề công khai gọn gàng kèm nút chuyển 3 giao diện Normal / Dark / Light #}
-  <header class="ox-topbar !h-auto !min-h-16 !px-0">
-    <div class="max-w-4xl w-full min-w-0 mx-auto flex flex-wrap items-center justify-between gap-x-2 gap-y-2 px-3 xs:px-4 fold:px-6 py-2">
+  <header class="ox-topbar ox-legal-topbar h-14 min-h-14 py-2.5">
+    <div class="max-w-5xl w-full min-w-0 mx-auto px-4 py-2.5 flex items-center justify-between gap-3">
       <a href="/legal" class="flex flex-[1_1_8rem] items-center gap-2 min-w-0">
-        {% if bot_avatar_url %}
         <img
-          src="{{ bot_avatar_url }}"
-          alt="{{ bot_display_name or 'KiwiKiwi' }}"
-          class="w-8 h-8 rounded-full object-cover border border-[var(--border-strong)] shrink-0"
+          id="legal-bot-avatar"
+          src=""
+          alt=""
+          class="w-8 h-8 rounded-lg object-cover shrink-0 hidden"
         />
-        {% else %}
-        <div class="ox-avatar-fallback" aria-hidden="true">{{ (bot_display_name or 'K')[0] | upper }}</div>
-        {% endif %}
+        <span id="legal-bot-avatar-fallback" class="w-8 h-8 rounded-lg shrink-0 inline-flex items-center justify-center bg-rose-600 text-white text-sm font-bold" aria-hidden="true">K</span>
         <div class="min-w-0">
           <div class="text-sm font-bold tracking-tight truncate">{{ bot_display_name or 'KiwiKiwi' }}</div>
           <div class="text-[10px] text-[var(--text-secondary)]">Trung tâm Pháp lý &amp; Điều khoản</div>
         </div>
       </a>
 
-      <div class="flex flex-wrap items-center gap-2.5 max-w-full">
-        <div class="ox-theme-switcher" role="group" aria-label="Chọn giao diện hiển thị">
-          <button type="button" class="ox-theme-btn" data-theme-option="normal" aria-pressed="true">Normal</button>
-          <button type="button" class="ox-theme-btn" data-theme-option="dark" aria-pressed="false">Dark</button>
-          <button type="button" class="ox-theme-btn" data-theme-option="light" aria-pressed="false">Light</button>
-        </div>
-        <a href="/login" class="btn-ghost text-xs hidden sm:inline-flex items-center">Dashboard</a>
+      <div class="flex items-center gap-2 shrink-0">
+        <a id="legal-dashboard-link" href="/dashboard" class="btn-ghost text-xs hidden">Dashboard</a>
+        <button type="button" data-theme-toggle class="ox-theme-toggle h-8 px-2.5 text-xs rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 inline-flex items-center gap-1.5 text-[var(--text-secondary)]" aria-label="Chuyển giao diện" title="Chuyển giao diện">
+          <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z"/></svg>
+          <span data-theme-label>Normal</span>
+        </button>
       </div>
     </div>
   </header>

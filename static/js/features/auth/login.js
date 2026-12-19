@@ -58,7 +58,7 @@ async function loadLoginShellState() {
       fetch("/api/public/bootstrap", { credentials: "same-origin", cache: "no-store" }),
       fetch("/api/me", { credentials: "same-origin", cache: "no-store" }),
       fetch("/api/legal/tos", { credentials: "same-origin", cache: "no-store" }),
-      fetch("/api/public/branding", { credentials: "same-origin", cache: "no-store" }),
+      fetch("/api/public/meta", { credentials: "same-origin", cache: "no-store" }),
     ]);
     const publicState = await publicResponse.json().catch(() => ({}));
     const legalState = await legalResponse.json().catch(() => ({}));
@@ -74,14 +74,28 @@ async function loadLoginShellState() {
     }
     const versionEl = document.getElementById("login-tos-version");
     if (versionEl && legalState.doc?.active_tos_version) versionEl.textContent = legalState.doc.active_tos_version;
-    if (publicState.discord_oauth_enabled) {
+    if (branding.discord_enabled === true || publicState.discord_oauth_enabled === true) {
       const oauthButton = document.getElementById("discord-oauth-disabled");
       if (oauthButton) {
         oauthButton.disabled = false;
-        oauthButton.classList.remove("cursor-not-allowed", "text-[#5e6778]");
-        oauthButton.classList.add("bg-[#5865F2]", "text-white", "hover:brightness-110");
+        oauthButton.classList.remove(
+          "cursor-not-allowed",
+          "text-[#5e6778]",
+          "bg-[#181d27]",
+          "border-[#1e232e]"
+        );
+        oauthButton.classList.add(
+          "bg-[#5865F2]",
+          "hover:bg-[#4752C4]",
+          "text-white",
+          "font-medium",
+          "cursor-pointer",
+          "transition-colors",
+          "duration-150"
+        );
         const label = document.getElementById("discord-oauth-label");
         if (label) label.textContent = "Đăng nhập với Discord";
+        document.getElementById("discord-oauth-hint")?.classList.add("hidden");
         oauthButton.addEventListener("click", () => window.location.assign("/auth/discord"));
       }
     }

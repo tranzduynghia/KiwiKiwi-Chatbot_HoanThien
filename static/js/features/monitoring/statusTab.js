@@ -535,6 +535,7 @@ export function createStatusTabController({ onTunnelTelemetry } = {}) {
             if (overlay) {
               overlay.classList.remove("hidden");
               overlay.classList.add("flex");
+              requestAnimationFrame(() => overlay.classList.add("is-open"));
             }
 
             const startedAt = Date.now();

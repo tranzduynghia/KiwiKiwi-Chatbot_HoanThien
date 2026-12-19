@@ -2121,3 +2121,101 @@ html[data-theme="light"] .ox-theme-toggle:hover { background-color: var(--bg-sur
 .ox-body .ox-theme-toggle { color: var(--text-secondary); }
 .py-2\.5 { padding-block: 0.625rem; }
 .pb-20 { padding-bottom: 5rem; }
+
+/* Compact login composition: preserve the established rose/slate theme and a steady 28rem measure. */
+.ox-login-page { gap: 0.75rem; padding-block: clamp(1.5rem, 4vh, 3rem); }
+.ox-login-width { width: calc(100% - 2rem); max-width: 28rem; margin-inline: auto; }
+.ox-login-card { padding: 1.5rem; border-radius: 1rem; box-shadow: 0 20px 48px rgba(2, 6, 23, 0.2); }
+@media (min-width: 640px) { .ox-login-card { padding: 2rem; } }
+#discord-oauth-disabled:not(:disabled) { background-color: #5865f2; border-color: transparent; color: #fff; cursor: pointer; transition: background-color 150ms ease-out; }
+#discord-oauth-disabled:not(:disabled):hover { background-color: #4752c4; }
+
+/* Three-zone dashboard header with a working details menu at every breakpoint. */
+.ox-dashboard-topbar { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.ox-dashboard-topbar .ox-topbar-leading { display: flex; flex: 0 0 auto; align-items: center; min-width: 0; gap: 0.5rem; }
+.ox-dashboard-topbar .ox-topbar-actions { display: flex; flex: 0 1 auto; align-items: center; min-width: 0; gap: 0.5rem; margin-left: auto; }
+.ox-dashboard-topbar .ox-topbar-cluster { display: flex; flex: 0 0 auto; align-items: center; gap: 0.375rem; margin-left: auto; margin-right: 0.5rem; }
+.ox-topbar-brand { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 0.4rem; color: var(--text-primary); font-size: 0.875rem; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; }
+.ox-topbar-brand-mark { display: inline-flex; width: 1.7rem; height: 1.7rem; align-items: center; justify-content: center; border-radius: 0.55rem; background: var(--accent-primary); color: #fff; font-size: 0.75rem; }
+.ox-topbar-brand-subtitle { color: var(--text-secondary); font-size: 0.7rem; font-weight: 500; }
+.ox-dashboard-search { display: none; }
+.ox-dashboard-topbar .ox-search-toggle { display: inline-flex; }
+.ox-dashboard-topbar.search-open .ox-dashboard-search { display: block; position: absolute; top: calc(100% + 0.35rem); left: 0.5rem; right: 0.5rem; z-index: 55; width: auto; max-width: none; padding: 0.25rem; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-surface); box-shadow: 0 12px 32px var(--modal-backdrop); }
+.ox-dashboard-topbar.search-open .ox-search-input { min-height: 40px; }
+.ox-dashboard-topbar .ox-theme-switcher-desktop { display: none; }
+.ox-dashboard-topbar .ox-theme-switcher-mobile { display: inline-flex; }
+.ox-dashboard-topbar .ox-profile-menu { display: block; position: relative; flex: 0 0 auto; min-width: 0; }
+.ox-dashboard-topbar .ox-profile-menu > summary { display: inline-flex; }
+.ox-dashboard-topbar .ox-profile-trigger { min-height: 38px; padding: 0.2rem 0.45rem; }
+.ox-dashboard-topbar .ox-profile-trigger .ox-avatar-fallback { width: 30px; height: 30px; min-width: 30px; }
+.ox-dashboard-topbar .ox-profile-name { display: block; max-width: 120px; }
+.ox-dashboard-topbar .ox-profile-content { display: none; position: absolute; top: calc(100% + 0.45rem); right: 0; z-index: 45; width: min(19rem, calc(100vw - 1rem)); padding: 0.75rem; flex-direction: column; align-items: stretch; gap: 0.65rem; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg-surface); box-shadow: 0 16px 40px var(--modal-backdrop); }
+.ox-dashboard-topbar .ox-profile-menu[open] .ox-profile-content { display: flex; }
+.ox-dashboard-topbar .ox-profile-statuses { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.ox-dashboard-topbar .ox-profile-identity { display: flex; min-width: 0; flex-direction: column; padding-bottom: 0.55rem; border-bottom: 1px solid var(--border-subtle); }
+.ox-dashboard-topbar .ox-profile-logout { width: 100%; min-height: 38px; justify-content: center; padding: 0.45rem 0.7rem; font-size: 0.75rem; }
+@media (min-width: 640px) {
+  .ox-dashboard-topbar .ox-topbar-cluster { gap: 0.5rem; margin-right: 1.5rem; }
+  .ox-dashboard-topbar .ox-profile-name { max-width: 200px; }
+  .ox-topbar-brand-subtitle { display: inline; }
+}
+@media (min-width: 768px) {
+  .ox-dashboard-topbar .ox-theme-switcher-desktop { display: inline-flex; }
+  .ox-dashboard-topbar .ox-theme-switcher-mobile { display: none; }
+}
+@media (max-width: 639px) {
+  .ox-dashboard-topbar { padding-inline: 0.5rem; }
+  .ox-dashboard-topbar .ox-topbar-leading,
+  .ox-dashboard-topbar .ox-topbar-actions { gap: 0.3rem; }
+  .ox-dashboard-topbar .ox-topbar-cluster { gap: 0.3rem; margin-right: 0.25rem; }
+  .ox-dashboard-topbar .ox-icon-btn { width: 36px; min-width: 36px; min-height: 38px; }
+  .ox-dashboard-topbar .ox-profile-trigger { gap: 0.35rem; padding-inline: 0.1rem; }
+  .ox-dashboard-topbar .ox-profile-name { max-width: 120px; }
+  .ox-topbar-brand-mark { display: none; }
+  .ox-topbar-brand-subtitle { display: none; }
+}
+@media (max-width: 400px) {
+  .ox-dashboard-topbar .ox-topbar-cluster .ox-icon-btn { width: 32px; min-width: 32px; }
+  .ox-dashboard-topbar .ox-profile-trigger .ox-avatar-fallback { width: 28px; height: 28px; min-width: 28px; }
+}
+@media (max-width: 360px) { .ox-dashboard-topbar .ox-profile-name { display: none; } }
+
+/* Keep dialogs crisp and compact; only record-detail readers keep their wider measure. */
+.ox-modal-backdrop,
+.stepup-modal-backdrop,
+#soft-restart-overlay { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+.ox-modal-backdrop { background-color: rgba(15, 23, 42, 0.5); transition: opacity 150ms ease-out; }
+.stepup-modal-backdrop,
+#soft-restart-overlay { background-color: rgba(15, 23, 42, 0.5); transition: opacity 150ms ease-out; }
+.ox-modal-panel,
+.stepup-modal-panel { width: min(28rem, calc(100vw - 2rem)); max-width: 28rem !important; max-height: 90vh; max-height: 90dvh; overflow-y: auto !important; overscroll-behavior: contain; border-radius: 1rem; transition-property: transform, opacity; transition-duration: 150ms; transition-timing-function: ease-out; }
+.stepup-modal-panel.ox-modal-enter { animation: none; }
+.ox-modal-panel { opacity: 0; transform: translate3d(0, 0.5rem, 0) scale(0.95); }
+.ox-modal-backdrop.is-open .ox-modal-panel { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+.stepup-modal-panel { opacity: 0; transform: translate3d(0, 0.5rem, 0) scale(0.95); }
+.stepup-modal-backdrop.is-open .stepup-modal-panel { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+.stepup-modal-backdrop.is-closing .stepup-modal-panel { opacity: 0; transform: translate3d(0, 0.5rem, 0) scale(0.95); }
+.ox-modal-backdrop,
+.stepup-modal-backdrop { padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left)); }
+#audit-detail-modal > .ox-modal-panel,
+#session-detail-modal > .ox-modal-panel { width: min(48rem, calc(100vw - 2rem)); max-width: 48rem !important; }
+#soft-restart-overlay { opacity: 0; transition: opacity 150ms ease-out; }
+#soft-restart-overlay.is-open { opacity: 1; }
+#soft-restart-overlay > .ox-status-dialog { width: min(28rem, calc(100vw - 2rem)); max-width: 28rem !important; min-width: 0; margin-inline: auto; box-sizing: border-box; border-radius: 1rem; padding: 1.5rem; box-shadow: 0 24px 56px rgba(2, 6, 23, 0.28); opacity: 0; transform: translate3d(0, 0.5rem, 0) scale(0.95); transition: transform 150ms ease-out, opacity 150ms ease-out; }
+#soft-restart-overlay.is-open > .ox-status-dialog { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+#auto-refresh-toggle { align-self: center; margin: 0; }
+.ox-body .btn-primary,
+.ox-body .btn-ghost { min-height: 38px; padding: 0.5rem 0.9rem; border-radius: 0.625rem; }
+.ox-main-wrapper .ox-url-badge { white-space: normal !important; overflow-x: visible !important; overflow-wrap: anywhere !important; word-break: break-all !important; }
+@media (prefers-reduced-motion: reduce) {
+  .ox-modal-backdrop,
+  .ox-modal-panel,
+  .stepup-modal-backdrop,
+  .stepup-modal-panel,
+  #soft-restart-overlay,
+  #soft-restart-overlay > .ox-status-dialog { transition: none !important; animation: none !important; }
+  .ox-modal-panel,
+  .stepup-modal-panel,
+  #soft-restart-overlay > .ox-status-dialog { transform: none; }
+  #soft-restart-overlay .animate-spin { animation: none !important; }
+}

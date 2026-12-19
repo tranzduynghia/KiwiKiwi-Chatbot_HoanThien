@@ -193,7 +193,7 @@ export function createSessionsTabController({ isStepUpUnlocked, onRequestUnlock 
     modalRoot.innerHTML = `
       <div
         id="session-detail-modal"
-        class="ox-modal-backdrop fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-950/55 backdrop-blur-[2px] transition-opacity duration-200 ease-out opacity-0 pointer-events-none"
+        class="ox-modal-backdrop fixed inset-0 z-50 hidden items-center justify-center p-4 bg-slate-900/50 transition-opacity duration-150 ease-out opacity-0 pointer-events-none"
         role="dialog"
         aria-modal="true"
         aria-labelledby="session-detail-title"

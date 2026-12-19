@@ -1,5 +1,5 @@
 /**
- * Tiện ích chuyển động đóng/mở đối xứng (200ms ease-out) dùng chung cho mọi hộp thoại Modal trên Dashboard:
+ * Tiện ích chuyển động đóng/mở đối xứng (150ms ease-out) dùng chung cho mọi hộp thoại Modal trên Dashboard:
  * - Lớp phủ nền (backdrop): chuyển mượt `opacity-0` <-> `opacity-100` kết hợp `.ox-modal-backdrop.is-open`
  * - Khung hộp thoại (panel): chuyển mượt `opacity-0 scale-95 translate-y-2` <-> `opacity-100 scale-100 translate-y-0`
  * - Khi đóng: gắn ngay `pointer-events-none`, gỡ `is-open`, chờ `transitionend` (kèm fallback 220ms) rồi mới gắn lại `hidden`
@@ -45,7 +45,7 @@ export function openModalAnimated(modal, panelEl = null) {
   const myToken = ++state.token;
 
   // Thiết lập trạng thái đóng ban đầu trước khi bỏ `hidden` để trình duyệt nội suy mượt sang trạng thái mở
-  modal.classList.add("ox-modal-backdrop", "transition-opacity", "duration-200", "ease-out", "opacity-0", "pointer-events-none");
+  modal.classList.add("ox-modal-backdrop", "transition-opacity", "duration-150", "ease-out", "opacity-0", "pointer-events-none");
   modal.classList.remove("is-open", "opacity-100", "hidden");
   modal.classList.add("flex");
 
@@ -53,8 +53,8 @@ export function openModalAnimated(modal, panelEl = null) {
     panel.classList.remove("ox-modal-enter", "opacity-100", "scale-100", "translate-y-0");
     panel.classList.add(
       "ox-modal-panel",
-      "transition-all",
-      "duration-200",
+      "transition-[transform,opacity]",
+      "duration-150",
       "ease-out",
       "opacity-0",
       "scale-95",

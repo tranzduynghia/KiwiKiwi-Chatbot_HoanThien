@@ -36,7 +36,7 @@ def create_pages_router(
     blacklist_repo: Optional[Any] = None,
 ) -> APIRouter:
     """Serve static SPA shells; page-specific state is fetched from JSON APIs."""
-    del templates, oauth_service, sync_coordinator
+    del templates, sync_coordinator
     del tunnel_origin_url, get_tunnel_running, get_bot_status, legal_service, blacklist_repo
     router = APIRouter(tags=["pages"])
 
@@ -54,7 +54,7 @@ def create_pages_router(
 
     @router.get("/api/public/branding")
     @router.get("/api/public/meta")
-    async def public_branding():
+    async def public_branding(request: Request):
         bot = get_bot() if callable(get_bot) else None
         user = getattr(bot, "user", None) if bot is not None else None
         avatar = getattr(user, "display_avatar", None) if user is not None else None
@@ -68,7 +68,11 @@ def create_pages_router(
             cached_url, cached_name = await usage_stats.get_cached_bot_branding()
             avatar_url = sanitize_https_url(cached_url) or avatar_url
             name = cached_name or name
-        return {"bot_avatar_url": avatar_url, "bot_display_name": name}
+        return {
+            "bot_avatar_url": avatar_url,
+            "bot_display_name": name,
+            "discord_enabled": oauth_service.is_enabled(request),
+        }
 
     @router.get("/login")
     async def login_page():

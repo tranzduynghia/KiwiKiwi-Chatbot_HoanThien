@@ -51,6 +51,14 @@ function loadBranding() {
     });
 }
 
+function loadDashboardAccess() {
+  const dashboardLink = document.getElementById("legal-dashboard-link");
+  if (!dashboardLink) return;
+  apiFetch("/api/me", { cache: "no-store", redirectOn401: false })
+    .then(() => dashboardLink.classList.remove("hidden"))
+    .catch(() => dashboardLink.classList.add("hidden"));
+}
+
 async function updateDocumentWithTransition(seq, render) {
   if (seq !== activeRequest) return;
   const panel = document.getElementById("legal-document");
@@ -220,4 +228,5 @@ document.querySelectorAll("[data-legal-route]").forEach((link) => {
   });
 });
 loadBranding();
+loadDashboardAccess();
 navigate();

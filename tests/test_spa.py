@@ -26,7 +26,7 @@ class TestClient(_RawTestClient):
 
 
 @pytest.mark.asyncio
-async def test_spa_shells_and_api_auth_boundaries(app_container, fake_db, fake_bot):
+async def test_spa_shells_and_api_auth_boundaries(app_container, fake_db, fake_bot, monkeypatch):
     await app_container.sync_coordinator.attach_db(fake_db)
     await app_container.legal_doc_repo.attach_db(fake_db)
     await app_container.session_repo.attach_db(fake_db)
@@ -41,6 +41,13 @@ async def test_spa_shells_and_api_auth_boundaries(app_container, fake_db, fake_b
     assert public_meta.status_code == 200
     assert "bot_avatar_url" in public_meta.json()
     assert "bot_display_name" in public_meta.json()
+    monkeypatch.setenv("DISCORD_CLIENT_ID", "test-client-id")
+    monkeypatch.delenv("DISCORD_CLIENT_SECRET", raising=False)
+    assert client.get("/api/public/bootstrap").json()["discord_oauth_enabled"] is False
+    assert client.get("/api/public/meta").json()["discord_enabled"] is False
+    monkeypatch.setenv("DISCORD_CLIENT_SECRET", "test-client-secret")
+    assert client.get("/api/public/bootstrap").json()["discord_oauth_enabled"] is True
+    assert client.get("/api/public/meta").json()["discord_enabled"] is True
     assert client.get("/api/legal/public/terms").status_code == 200
     legal_shell = client.get("/terms")
     assert legal_shell.status_code == 200
