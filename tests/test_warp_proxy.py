@@ -140,26 +140,29 @@ async def test_warp_proxy_routes_gemini_and_discord_with_graceful_fallback():
         assert warp_service.is_active is True
         assert created_clients[-1][0] == expected_proxy
         assert bot._active_outbound_proxy == expected_proxy
-        assert getattr(bot.http.connector, "_force_close", False) is True
+        assert getattr(bot.http.connector, "_force_close", False) is False
         # MongoDB Atlas vẫn giữ URI TLS trực tiếp, không bị sửa sang proxy
         assert container.db_manager.uri == settings.mongodb_uri
 
-        # Kiểm tra build_gemini_http_options: dùng httpx AsyncHTTPTransport + tắt keep-alive (max_keepalive_connections=0)
+        # Gemini giữ lại một pool ngắn hạn để tái sử dụng kết nối, tránh socket WARP quá cũ.
         import httpx
         from google import genai
 
         opts_warp = build_gemini_http_options(settings, proxy_url=expected_proxy)
         assert opts_warp is not None
         assert opts_warp.client_args["proxy"] == expected_proxy
-        assert opts_warp.client_args["limits"].max_keepalive_connections == 0
+        assert opts_warp.client_args["limits"].max_keepalive_connections > 0
         assert opts_warp.async_client_args["proxy"] == expected_proxy
-        assert opts_warp.async_client_args["limits"].max_keepalive_connections == 0
+        assert opts_warp.async_client_args["limits"].max_keepalive_connections > 0
         assert isinstance(opts_warp.async_client_args["transport"], httpx.AsyncHTTPTransport)
         real_client = genai.Client(api_key="test-key", http_options=opts_warp)
         assert real_client._api_client._use_aiohttp() is False
         await real_client.aio.aclose()
         real_client.close()
-        assert build_gemini_http_options(settings, proxy_url="") is None
+        opts_direct = build_gemini_http_options(settings, proxy_url="")
+        assert opts_direct is not None
+        assert opts_direct.async_client_args["proxy"] is None
+        assert opts_direct.async_client_args["limits"].max_keepalive_connections > 0
 
         # Tắt nóng WARP Outbound -> Gemini client & Discord lập tức chuyển về Direct (None)
         snap_off = await warp_service.set_enabled(False, force_probe=True)

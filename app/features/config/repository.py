@@ -145,6 +145,11 @@ class ConfigRepository:
         return 1 if self._pending_config is not None else 0
 
     @property
+    def pending_seq(self) -> int:
+        """Monotonic sequence identifying the latest staged config snapshot."""
+        return self._pending_seq
+
+    @property
     def current(self) -> dict[str, Any]:
         """Truy cập nhanh cấu hình hiện tại trong RAM (không gọi mạng)."""
         return self._config

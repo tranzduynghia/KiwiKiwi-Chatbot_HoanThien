@@ -216,7 +216,7 @@ def is_proxy_transport_error(exc: BaseException) -> bool:
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
         cls_name = type(cur).__name__.lower()
-        if any(tok in cls_name for tok in ("proxyerror", "connecterror", "connecttimeout", "clientproxyconnectionerror")):
+        if any(tok in cls_name for tok in ("proxyerror", "connecterror", "connecttimeout", "readtimeout", "clientproxyconnectionerror")):
             return True
         if isinstance(cur, (ConnectionRefusedError, BrokenPipeError)):
             return True

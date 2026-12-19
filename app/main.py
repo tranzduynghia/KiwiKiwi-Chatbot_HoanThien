@@ -53,6 +53,19 @@ from app.features.sessions.discord_lookup import DiscordUserLookupService
 from app.features.sessions.repository import SessionRepository
 
 
+class _GeminiAsyncHTTPTransport(httpx.AsyncHTTPTransport):
+    """Apply phase-specific limits even when google-genai supplies one request timeout."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        request.extensions["timeout"] = {
+            "connect": 4.0,
+            "read": 25.0,
+            "write": 10.0,
+            "pool": 3.0,
+        }
+        return await super().handle_async_request(request)
+
+
 @dataclass
 class AppContainer:
     """Tập hợp toàn bộ đối tượng runtime được khởi tạo và chia sẻ giữa Discord Bot và Web Dashboard."""
@@ -112,7 +125,7 @@ def build_gemini_http_options(
     *,
     proxy_url: Optional[str] = None,
 ) -> Optional[types.HttpOptions]:
-    """Tạo `types.HttpOptions` cho Google GenAI SDK hỗ trợ `GEMINI_API_VERSION` và proxy WARP (tắt keep-alive cũ, giữ phân giải DNS phía WARP)."""
+    """Create pooled HTTP options for Gemini, with bounded timeouts and no hidden SDK retries."""
     kwargs: dict[str, Any] = {}
     if settings.gemini_base_url:
         kwargs["base_url"] = settings.gemini_base_url
@@ -125,21 +138,33 @@ def build_gemini_http_options(
         if proxy_url is None
         else (proxy_url or "").strip()
     )
-    if effective_proxy:
-        # Tắt keep-alive pooling để không tái sử dụng socket hết hạn qua WARP NAT;
-        # truyền `transport` buộc google-genai dùng httpx AsyncClient (hỗ trợ socks5h:// + remote DNS) thay vì aiohttp mặc định.
-        no_keepalive_limits = httpx.Limits(max_keepalive_connections=0, keepalive_expiry=0.0)
-        async_transport = httpx.AsyncHTTPTransport(proxy=effective_proxy, limits=no_keepalive_limits)
-        kwargs["client_args"] = {
-            "proxy": effective_proxy,
-            "limits": no_keepalive_limits,
-        }
-        kwargs["async_client_args"] = {
-            "proxy": effective_proxy,
-            "limits": no_keepalive_limits,
-            "transport": async_transport,
-        }
-    return types.HttpOptions(**kwargs) if kwargs else None
+    # Keep a small pool warm between /ask calls. A short idle expiry avoids
+    # reusing sockets that have gone stale in the WARP/NAT path.
+    limits = httpx.Limits(
+        max_connections=40,
+        max_keepalive_connections=20,
+        keepalive_expiry=15.0,
+    )
+    timeout = httpx.Timeout(30.0, connect=4.0, read=25.0, write=10.0, pool=3.0)
+    async_transport = _GeminiAsyncHTTPTransport(
+        proxy=effective_proxy or None,
+        limits=limits,
+        retries=0,
+    )
+    kwargs["timeout"] = 30_000
+    kwargs["retry_options"] = types.HttpRetryOptions(attempts=1)
+    kwargs["client_args"] = {
+        "proxy": effective_proxy or None,
+        "limits": limits,
+        "timeout": timeout,
+    }
+    kwargs["async_client_args"] = {
+        "proxy": effective_proxy or None,
+        "limits": limits,
+        "timeout": timeout,
+        "transport": async_transport,
+    }
+    return types.HttpOptions(**kwargs)
 
 
 def _create_gemini_client(settings: AppSettings, proxy_url: str = "") -> Any:
@@ -273,6 +298,8 @@ def build_container(
     user_cooldowns = UserCooldownTracker()
 
     async def _on_gemini_proxy_error(exc: Exception) -> bool:
+        if not warp_service.is_active:
+            return False
         return await warp_service.fallback_to_direct(f"{type(exc).__name__}: {exc}")
 
     gemini_service = GeminiChatService(

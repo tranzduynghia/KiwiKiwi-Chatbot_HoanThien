@@ -58,6 +58,7 @@ class ConfigService:
         self._callbacks: list[Callable[[dict[str, Any]], None]] = []
         self._external_sync_hook: Optional[Callable[[], Awaitable[dict[str, Any]]]] = None
         self._update_lock = asyncio.Lock()
+        self._background_sync_task: Optional[asyncio.Task] = None
 
     def on_update(self, callback: Callable[[dict[str, Any]], None]) -> None:
         """Đăng ký hàm callback chạy mỗi khi cấu hình toàn cục được cập nhật."""
@@ -101,10 +102,17 @@ class ConfigService:
         client_changes: dict[str, dict[str, Any]] | None = None,
         record_audit: bool = True,
         confirm_tunnel_write: bool = False,
+        background_persist: bool = False,
     ) -> dict[str, Any]:
-        """Tunnel HTTP cần ACK trước khi công bố; những nhánh khác giữ write-behind."""
+        """Apply config to RAM; optionally persist and flush its audit record in the background."""
         async with self._update_lock:
-            current = await self.get_config_for_update()
+            if background_persist:
+                # Model preferences are a RAM-first setting. Avoid a forced Atlas
+                # read here so a dashboard selection is not held behind network I/O.
+                self._repository.require_tunnel_storage_readable()
+                current = copy.deepcopy(self._repository.current)
+            else:
+                current = await self.get_config_for_update()
             if callable(patch):
                 patch = patch(current)
             merged = deep_merge(current, patch)
@@ -141,9 +149,53 @@ class ConfigService:
                     flush=False,
                 )
 
+            if background_persist:
+                self.notify_callbacks()
+                self._schedule_background_sync()
+                return copy.deepcopy(self._repository.current)
+
             await self._sync.flush_pending()
             if not confirm_tunnel_write:
                 self._repository.require_pending_tunnel_storage_readable()
             self.notify_callbacks()
 
             return copy.deepcopy(merged if confirm_tunnel_write else self._repository.current)
+
+    def _schedule_background_sync(self) -> None:
+        """Start one bounded write-behind flush for a RAM-first dashboard update."""
+        if not self._sync.connected:
+            return
+        task = self._background_sync_task
+        if task is not None and not task.done():
+            return
+        scheduled_seq = self._repository.pending_seq
+        task = asyncio.create_task(self._sync.flush_pending())
+        self._background_sync_task = task
+
+        def _finished(done: asyncio.Task) -> None:
+            if self._background_sync_task is done:
+                self._background_sync_task = None
+            try:
+                done.result()
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                log.warning("Lỗi lưu cấu hình/audit nền lên MongoDB Atlas: %s", type(exc).__name__)
+                return
+            # A config edit can arrive while replace_one is in flight. The
+            # repository keeps that newer sequence pending, so flush it once the
+            # current write completes. The regular sync worker handles failures.
+            if (
+                self._repository.pending_count > 0
+                and self._repository.pending_seq != scheduled_seq
+                and self._sync.connected
+                and not self._sync.sync_status().get("last_flush_error")
+            ):
+                self._schedule_background_sync()
+
+        task.add_done_callback(_finished)
+
+    async def flush_background_updates(self) -> None:
+        """Wait for a scheduled RAM-first update before shutting down the database."""
+        while self._background_sync_task is not None:
+            await asyncio.gather(self._background_sync_task, return_exceptions=True)

@@ -273,7 +273,7 @@ def register_chat_commands(
             system_instruction = _build_system_instruction(cfg, ocr=ocr)
 
             errors: dict[str, str] = {}
-            deadline = time.monotonic() + 600.0
+            deadline = time.monotonic() + 90.0
             async with gemini_semaphore:
                 if is_auto:
                     resp, thinking_used, model_id, errors = await gemini_service.call_with_fallback(

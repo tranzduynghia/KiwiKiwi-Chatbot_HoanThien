@@ -58,9 +58,14 @@ class GeminiChatService:
         try:
             if level == "auto":
                 if version >= 3:
-                    configs.append(("auto", types.ThinkingConfig(include_thoughts=True)))
+                    # Keep the automatic UX while preventing default/high reasoning
+                    # budgets from stretching short turns such as greetings.
+                    configs.append(("auto", types.ThinkingConfig(
+                        thinking_level=types.ThinkingLevel.MINIMAL,
+                        include_thoughts=False,
+                    )))
                 elif version >= 2.5:
-                    configs.append(("auto", types.ThinkingConfig(thinking_budget=-1, include_thoughts=True)))
+                    configs.append(("auto", types.ThinkingConfig(thinking_budget=1024, include_thoughts=False)))
             elif level in ("low", "medium", "high", "xhigh") and (
                 level in overrides or version < 3 or level == "xhigh"
             ):
@@ -94,6 +99,7 @@ class GeminiChatService:
         acfg = self._config.ask_cfg()
         retries = max_retries if max_retries is not None else int(acfg.get("max_retries", 3))
         timeout = timeout_sec if timeout_sec is not None else float(acfg.get("gemini_timeout_seconds", 170.0))
+        timeout = min(timeout, 45.0)
 
         attempts: list[tuple[types.GenerateContentConfig, Optional[str]]] = []
         base_kwargs: dict[str, Any] = {"system_instruction": system}
@@ -132,6 +138,15 @@ class GeminiChatService:
                     if exc.code == 400 and idx < len(attempts) - 1:
                         log.info("400 với thinking config, thử lại không thinking: %s", exc.message)
                         break
+                    raise
+                except asyncio.TimeoutError as exc:
+                    if (
+                        not proxy_fallback_used
+                        and self._on_proxy_error is not None
+                        and bool(await self._on_proxy_error(exc))
+                    ):
+                        proxy_fallback_used = True
+                        continue
                     raise
                 except Exception as exc:
                     if is_transient_disconnect_error(exc) and disconnect_retry < len(self._disconnect_backoffs):

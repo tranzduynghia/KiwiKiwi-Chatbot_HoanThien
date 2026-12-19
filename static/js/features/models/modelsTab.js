@@ -14,6 +14,7 @@ export function createModelsTabController({ onRefreshAll }) {
   let autoChainState = [];
   let overridesState = {};
   let initialState = null;
+  let modelSaveInFlight = false;
 
   function splitCsv(raw) {
     return String(raw || "")
@@ -271,12 +272,33 @@ export function createModelsTabController({ onRefreshAll }) {
         before: initialState || {},
         after: nextState,
         onConfirm: async (changes) => {
-          await apiRequest("/api/config/models", {
+          if (modelSaveInFlight) return;
+          modelSaveInFlight = true;
+
+          // The form already contains the selected values. Commit that state
+          // locally and close the confirmation immediately; the server applies
+          // it to RAM before flushing MongoDB and Audit in the background.
+          initialState = structuredClone(nextState);
+          if (currentConfig) currentConfig = { ...currentConfig, models: structuredClone(nextState.models) };
+          showToast("Đã áp dụng cấu hình model; đang lưu nền...");
+
+          void apiRequest("/api/config/models", {
             method: "PUT",
             body: JSON.stringify({ ...nextState.models, changes }),
+          }).then((result) => {
+            if (result?.config && currentConfig) currentConfig = result.config;
+            if (result?.models_runtime) currentModelsRuntime = result.models_runtime;
+            showToast("✅ Đã áp dụng cấu hình Model Gemini; Atlas đang đồng bộ nền.");
+          }).catch(async (err) => {
+            showToast(err?.message || "Lưu cấu hình Model Gemini thất bại.", false);
+            try {
+              await onRefreshAll();
+            } catch {
+              // Keep the optimistic form visible if the dashboard refresh also fails.
+            }
+          }).finally(() => {
+            modelSaveInFlight = false;
           });
-          showToast("✅ Đã lưu cấu hình Model Gemini (áp dụng ngay)!");
-          await onRefreshAll();
         },
       });
     });
@@ -288,6 +310,7 @@ export function createModelsTabController({ onRefreshAll }) {
     autoChainState = [];
     overridesState = {};
     initialState = null;
+    modelSaveInFlight = false;
     const listBox = document.getElementById("auto-chain-list");
     const selectEl = document.getElementById("auto-chain-select");
     const tbody = document.getElementById("models-tbody");

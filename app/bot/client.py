@@ -26,7 +26,7 @@ log = logging.getLogger("gemini-bot")
 
 
 def _build_discord_proxy_kwargs(proxy_url: Optional[str]) -> dict[str, Any]:
-    """Chuyển đổi URL proxy (`socks5h://`, `socks5://`, `http://`) thành tham số phù hợp cho `discord.Client` kèm tắt keep-alive cũ."""
+    """Chuyển URL proxy thành tham số `discord.Client` với pool kết nối dùng lại."""
     raw = (proxy_url or "").strip()
     if not raw:
         return {}
@@ -52,7 +52,8 @@ def _build_discord_proxy_kwargs(proxy_url: Optional[str]) -> dict[str, Any]:
             connector = ProxyConnector.from_url(
                 normalized,
                 rdns=rdns,
-                force_close=True,
+                force_close=False,
+                keepalive_timeout=15.0,
                 enable_cleanup_closed=True,
             )
             return {"connector": connector, "proxy": None}
@@ -63,7 +64,11 @@ def _build_discord_proxy_kwargs(proxy_url: Optional[str]) -> dict[str, Any]:
     if has_running_loop:
         import aiohttp
 
-        result["connector"] = aiohttp.TCPConnector(force_close=True, enable_cleanup_closed=True)
+        result["connector"] = aiohttp.TCPConnector(
+            limit=100,
+            keepalive_timeout=15.0,
+            enable_cleanup_closed=True,
+        )
     return result
 
 
@@ -124,7 +129,7 @@ class AskBot(discord.Client):
         self._register_commands()
 
     async def _apply_discord_proxy(self, new_proxy: Optional[str]) -> None:
-        """Cập nhật nóng connector/proxy cho `discord.Client.http` với `force_close=True` chống socket keep-alive chết qua WARP NAT."""
+        """Cập nhật nóng connector/proxy cho `discord.Client.http` khi đổi tuyến Outbound."""
         self._active_outbound_proxy = new_proxy or None
         http_client = getattr(self, "http", None)
         if http_client is None:
@@ -137,7 +142,11 @@ class AskBot(discord.Client):
         elif not new_proxy:
             import aiohttp
 
-            http_client.connector = aiohttp.TCPConnector(limit=0, force_close=True, enable_cleanup_closed=True)
+            http_client.connector = aiohttp.TCPConnector(
+                limit=100,
+                keepalive_timeout=15.0,
+                enable_cleanup_closed=True,
+            )
 
     def register_all_commands(self) -> None:
         """Đăng ký toàn bộ slash commands (đọc động từ module hiện hành để hỗ trợ Hot-Reload) và trình bắt lỗi chung."""
@@ -447,5 +456,8 @@ class AskBot(discord.Client):
                 await asyncio.wait_for(self._web_task, timeout=5)
             except Exception:
                 pass
+        await self.container.config_service.flush_background_updates()
+        if self.container.sync_coordinator.connected and self.container.sync_coordinator.pending_count:
+            await self.container.sync_coordinator.flush_pending()
         await self.container.db_manager.close()
         await super().close()

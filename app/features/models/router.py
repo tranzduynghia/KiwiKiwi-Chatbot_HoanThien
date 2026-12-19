@@ -58,6 +58,7 @@ def create_models_router(
             section="models",
             summary="Cập nhật cấu hình Model Gemini",
             client_changes=payload.changes,
+            background_persist=True,
         )
         projected = await project_config_with_models(updated, request, auth_deps, model_registry.build_snapshot)
         return {
