@@ -226,7 +226,7 @@ class AdminConfigConsoleView(discord.ui.View):
         await interaction.response.edit_message(
             content=(
                 "⚠️ **Cảnh báo: Xác nhận Soft Restart Container (Làm sạch RAM)**\n"
-                "Bot và Web Dashboard sẽ ngắt kết nối khoảng 3–5 giây để Northflank khởi động lại container sạch RAM.\n"
+                "Bot và Web Dashboard sẽ ngắt kết nối khoảng 3–5 giây để khởi động lại container sạch RAM.\n"
                 "Nhấn nút bên dưới trong vòng 60 giây để xác nhận:"
             ),
             view=confirm_view,

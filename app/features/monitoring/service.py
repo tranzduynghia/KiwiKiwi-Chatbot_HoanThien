@@ -141,6 +141,15 @@ class MonitoringService:
                 "maintenance_mode": maintenance_mode,
             }
 
+        stats_snapshot = self._stats.to_dict()
+        raw_daily_models = stats_snapshot.get("daily_models")
+        if isinstance(raw_daily_models, dict):
+            display_daily_models: dict[str, int] = {}
+            for model_id, count in raw_daily_models.items():
+                display_name = self._models.display_name_for(model_id)
+                display_daily_models[display_name] = display_daily_models.get(display_name, 0) + int(count or 0)
+            stats_snapshot["daily_models"] = display_daily_models
+
         return {
             "bot": {
                 "online": bot_ready,
@@ -190,5 +199,5 @@ class MonitoringService:
                 "last_error": self._sessions.last_error or self._db.last_error,
                 "sync": self._sync.sync_status(),
             },
-            "stats": self._stats.to_dict(),
+            "stats": stats_snapshot,
         }

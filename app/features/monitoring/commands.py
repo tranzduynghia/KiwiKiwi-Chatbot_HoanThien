@@ -137,7 +137,10 @@ def register_monitoring_commands(
             )
         embed.add_field(name="🗄️ Phiên chat & lưu trữ", inline=False, value=db_text)
 
-        top_models = ", ".join(f"`{mid}` ×{cnt}" for mid, cnt in usage_stats.daily_models.most_common(4)) or "chưa có"
+        top_models = ", ".join(
+            f"`{model_registry.display_name_for(mid)}` ×{cnt}"
+            for mid, cnt in usage_stats.daily_models.most_common(4)
+        ) or "chưa có"
         rate = f"{usage_stats.ok / usage_stats.total * 100:.0f}%" if usage_stats.total else "—"
         feat_summary = " · ".join(f"{name}: {cnt}" for name, cnt in usage_stats.features.most_common()) or "—"
         last_err = (

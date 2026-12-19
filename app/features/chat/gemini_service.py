@@ -15,6 +15,7 @@ from app.core.warp_proxy import is_proxy_transport_error, is_transient_disconnec
 from app.features.config.repository import ConfigRepository
 from app.features.models.cooldown import ModelCooldownTracker
 from app.features.models.metadata import version_of
+from app.features.models.validators import normalize_model_id
 
 log = logging.getLogger("gemini-bot.chat")
 
@@ -89,6 +90,7 @@ class GeminiChatService:
         deadline: Optional[float] = None,
     ) -> tuple[Any, Optional[str]]:
         """Gọi trực tiếp một model Gemini với hạ bậc thinking (400), thử lại ngắt kết nối tạm thời (ServerDisconnectedError/RemoteProtocolError), fallback Direct khi proxy lỗi và retry 500/503."""
+        model = normalize_model_id(model)
         acfg = self._config.ask_cfg()
         retries = max_retries if max_retries is not None else int(acfg.get("max_retries", 3))
         timeout = timeout_sec if timeout_sec is not None else float(acfg.get("gemini_timeout_seconds", 170.0))
@@ -177,6 +179,7 @@ class GeminiChatService:
         """Thử tuần tự từng model sẵn sàng trong chuỗi Auto; tự động chuyển model kế tiếp khi gặp lỗi tạm thời."""
         if not chain:
             raise RuntimeError("Không có model nào trong chuỗi dự phòng.")
+        chain = list(dict.fromkeys(normalize_model_id(mid) for mid in chain))
         deadline = deadline if deadline is not None else time.monotonic() + 600.0
         max_retries = int(self._config.ask_cfg().get("max_retries", 3))
         errors: dict[str, str] = {}

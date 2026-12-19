@@ -267,7 +267,7 @@ def extract_google_font_families(sanitized_html: Optional[str]) -> list[str]:
 
 
 def build_google_fonts_stylesheet_urls(sanitized_html: Optional[str]) -> list[str]:
-    """Tạo URL `<link>` Google Fonts CSS2 nhẹ (served trực tiếp bởi Google CDN, 0 MB RAM Northflank)."""
+    """Tạo URL `<link>` Google Fonts CSS2 nhẹ (served trực tiếp bởi Google CDN, 0 MB RAM container)."""
     families = extract_google_font_families(sanitized_html)
     if not families:
         return []

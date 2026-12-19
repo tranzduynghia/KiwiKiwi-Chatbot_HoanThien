@@ -5,9 +5,13 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from starlette.requests import Request
 
+from app.features.models.router import create_models_router
 from app.features.models.cooldown import ModelCooldownTracker
 from app.features.models.metadata import default_badge_for, is_stable, tier_of, version_of
+from app.features.models.schemas import ModelsConfigPayload
+from app.features.models.validators import normalize_model_id, sanitize_models_config
 
 
 def test_model_metadata_helpers():
@@ -22,6 +26,106 @@ def test_model_metadata_helpers():
     assert default_badge_for("gemini-3.5-pro") == "💳"
     assert default_badge_for("gemini-3-flash-preview") == "🧪"
     assert default_badge_for("gemini-2.5-flash") == "🆓"
+
+
+def test_model_display_label_is_saved_as_api_id_and_separate_display_name():
+    """Model labels become safe API IDs while the original label stays in UI metadata."""
+    assert normalize_model_id("  Gemini 4 Helium  ") == "gemini-4-helium"
+    assert normalize_model_id("models/Gemini/4?Helium") == "gemini-4-helium"
+
+    clean = sanitize_models_config(
+        ModelsConfigPayload(
+            default_text_model="Gemini 4 Helium",
+            auto_model_chain=["Gemini 4 Helium", "gemini-2.5-flash"],
+            extra_models=["Gemini 4 Helium"],
+        )
+    )
+
+    assert clean["default_text_model"] == "gemini-4-helium"
+    assert clean["auto_model_chain"] == ["gemini-4-helium", "gemini-2.5-flash"]
+    assert clean["extra_models"] == ["gemini-4-helium"]
+    assert clean["overrides"]["gemini-4-helium"]["display_name"] == "Gemini 4 Helium"
+
+
+@pytest.mark.asyncio
+async def test_model_config_route_normalizes_display_label_before_saving(app_container):
+    class _AuthDeps:
+        def actor_label(self, _user):
+            return "admin", "user"
+
+        def actor_meta(self, _user):
+            return {}
+
+        def is_section_locked(self, _section):
+            return False
+
+        def inspect_step_up(self, *_args, **_kwargs):
+            return False, None, None
+
+        def require_section_unlocked(self, _section):
+            return lambda: {}
+
+        def require_admin_section_unlocked(self, _section):
+            return lambda: {}
+
+    router = create_models_router(
+        app_container.model_registry,
+        app_container.model_cooldowns,
+        app_container.config_service,
+        app_container.sync_coordinator,
+        _AuthDeps(),
+    )
+    endpoint = next(route.endpoint for route in router.routes if route.path == "/api/config/models")
+    request = Request({"type": "http", "method": "PUT", "path": "/api/config/models", "headers": []})
+
+    response = await endpoint(
+        ModelsConfigPayload(default_text_model="Gemini 4 Helium"),
+        request,
+        user={"username": "admin", "is_admin": True},
+    )
+
+    saved = app_container.config_repo.models_cfg()
+    assert saved["default_text_model"] == "gemini-4-helium"
+    assert saved["overrides"]["gemini-4-helium"]["display_name"] == "Gemini 4 Helium"
+    assert response["models_runtime"]["auto_chain"][0] == "gemini-4-helium"
+
+
+@pytest.mark.asyncio
+async def test_gemini_service_normalizes_display_label_before_generate_content(app_container):
+    """A display label passed through `/ask` reaches google-genai only as a safe ID."""
+    called_models: list[str] = []
+
+    async def generate_content(*, model, **_kwargs):
+        called_models.append(model)
+        return SimpleNamespace(text="ok")
+
+    app_container.gemini_service.set_client(
+        SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)))
+    )
+    _response, _thinking, used_model, _errors = await app_container.gemini_service.call_with_fallback(
+        ["Gemini 4 Helium"],
+        [],
+        system=None,
+        thinking_level=None,
+        web_search=False,
+    )
+
+    assert called_models == ["gemini-4-helium"]
+    assert used_model == "gemini-4-helium"
+
+
+@pytest.mark.asyncio
+async def test_usage_stats_snapshot_shows_model_display_name(app_container, fake_bot):
+    await app_container.config_service.update_config(
+        {"models": {"overrides": {"gemini-4-helium": {"display_name": "Gemini 4 Helium"}}}},
+        updated_by="admin",
+    )
+    app_container.usage_stats.record("gemini-4-helium", True, ["chat"])
+
+    snapshot = await app_container.monitoring_service.build_status_snapshot(fake_bot)
+
+    assert snapshot["stats"]["daily_models"] == {"Gemini 4 Helium": 1}
+    assert app_container.usage_stats.daily_models["gemini-4-helium"] == 1
 
 
 @pytest.mark.asyncio

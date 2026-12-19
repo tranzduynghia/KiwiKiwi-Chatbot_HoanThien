@@ -24,6 +24,7 @@ from app.features.chat.parser import ParsedResponse, explain_error, parse_respon
 from app.features.config.repository import ConfigRepository
 from app.features.models.cooldown import ModelCooldownTracker
 from app.features.models.registry import ModelRegistry
+from app.features.models.validators import normalize_model_id
 from app.features.monitoring.stats import UsageStats
 from app.features.sessions.history import history_to_contents
 from app.features.sessions.repository import SessionRepository
@@ -233,9 +234,14 @@ def register_chat_commands(
         try:
             # Chọn model hoặc chuỗi Auto
             is_auto = not model or model.strip().lower() == "auto"
-            if not is_auto and not model_registry.is_model_selectable(model.strip()):
-                raise UserError(f"Model `{model.strip()}` hiện đang bị ẩn hoặc không khả dụng.")
-            chain = model_registry.auto_chain() if is_auto else [model.strip()]
+            if not is_auto:
+                try:
+                    model_id = normalize_model_id(model)
+                except ValueError as exc:
+                    raise UserError("Model đã chọn không hợp lệ.") from exc
+                if not model_registry.is_model_selectable(model_id):
+                    raise UserError(f"Model `{model.strip()}` hiện đang bị ẩn hoặc không khả dụng.")
+            chain = model_registry.auto_chain() if is_auto else [model_id]
             model_id = chain[0]
 
             lock = user_locks.get(uid)

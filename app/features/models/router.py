@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.core.sync import WriteBehindSyncCoordinator
 from app.features.config.response import project_config_with_models, project_models_runtime
@@ -45,7 +45,10 @@ def create_models_router(
         request: Request,
         user: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("models")),
     ):
-        clean_models = sanitize_models_config(payload)
+        try:
+            clean_models = sanitize_models_config(payload)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         actor, actor_type = auth_deps.actor_label(user)
         updated = await config_service.update_config(
             {"models": clean_models},
