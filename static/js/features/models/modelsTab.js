@@ -6,7 +6,38 @@
 import { apiRequest, escapeHtml, showToast } from "../../core/api.js";
 import { confirmSaveChanges } from "../../core/confirmSave.js";
 
-const DEFAULT_FALLBACK_MODELS = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-4-hydrogen"];
+function normalizeLegacyHeliumId(value) {
+  const modelId = String(value || "").trim();
+  return modelId.toLowerCase() === "gemini-4-helium" ? "gemini-helium" : modelId;
+}
+
+function normalizeLegacyModelConfig(models = {}) {
+  const normalizeList = (values) => [...new Set((Array.isArray(values) ? values : []).map(normalizeLegacyHeliumId))];
+  const normalizePattern = (value) => {
+    const pattern = String(value || "");
+    const legacyPrefix = "gemini-4-helium";
+    return pattern.toLowerCase().startsWith(legacyPrefix)
+      ? `gemini-helium${pattern.slice(legacyPrefix.length)}`
+      : pattern;
+  };
+  const overrides = {};
+  for (const [rawId, value] of Object.entries(models.overrides || {})) {
+    const modelId = normalizeLegacyHeliumId(rawId);
+    const existing = overrides[modelId] || {};
+    overrides[modelId] = modelId === rawId ? { ...existing, ...value } : { ...value, ...existing };
+  }
+
+  return {
+    ...models,
+    default_text_model: normalizeLegacyHeliumId(models.default_text_model),
+    auto_last_model: normalizeLegacyHeliumId(models.auto_last_model),
+    auto_model_chain: normalizeList(models.auto_model_chain),
+    fallback_text: normalizeList(models.fallback_text),
+    extra_models: normalizeList(models.extra_models),
+    hidden_models: (Array.isArray(models.hidden_models) ? models.hidden_models : []).map(normalizePattern),
+    overrides,
+  };
+}
 
 export function createModelsTabController({ onRefreshAll }) {
   let currentConfig = null;
@@ -29,7 +60,7 @@ export function createModelsTabController({ onRefreshAll }) {
         default_text_model: document.getElementById("mod-default-text").value.trim(),
         auto_model_chain: [...autoChainState],
         auto_last_model: document.getElementById("mod-auto-last").value.trim(),
-        fallback_text: [...(currentConfig?.models?.fallback_text || DEFAULT_FALLBACK_MODELS)],
+        fallback_text: [...(currentConfig?.models?.fallback_text || [])],
         hidden_models: splitCsv(document.getElementById("mod-hidden-patterns").value),
         hide_pro_models: document.getElementById("mod-hide-pro").checked,
         extra_models: splitCsv(document.getElementById("mod-extra").value),
@@ -82,7 +113,7 @@ export function createModelsTabController({ onRefreshAll }) {
 
     selectEl.innerHTML =
       '<option value="">-- Chọn model từ danh sách --</option>' +
-      allModels.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.badge)} ${escapeHtml(item.id)}</option>`).join("");
+      allModels.map((item) => `<option value="${escapeHtml(item.id)}">${item.badge ? `${escapeHtml(item.badge)} ` : ""}${escapeHtml(item.display_name || item.id)}</option>`).join("");
 
     if (!autoChainState.length) {
       const effectiveChain = (currentModelsRuntime?.auto_chain || []).join(" → ");
@@ -130,19 +161,19 @@ export function createModelsTabController({ onRefreshAll }) {
           <tr data-model-id="${escapeHtml(item.id)}" class="ox-diff-row">
             <td class="py-2.5 pr-3">
               <div class="font-mono text-slate-100">${escapeHtml(item.id)}</div>
-              <div class="text-[11px] text-slate-500">Mặc định: ${escapeHtml(item.default_badge)} · ${escapeHtml(item.source)}</div>
             </td>
             <td class="py-2.5 pr-3">
               <input type="text" data-field="display_name" value="${escapeHtml(displayName)}" placeholder="${escapeHtml(item.api_display)}"
                 class="inp py-1.5 text-xs" />
             </td>
+            <td class="py-2.5 pr-3 text-slate-400">${escapeHtml((item.capabilities || []).join(", ") || "—")}</td>
             <td class="py-2.5 pr-3">
               <div class="flex gap-1">
                 <select data-field="tag_preset" class="inp py-1.5 text-xs min-w-[155px] w-auto">
-                  <option value="" ${!tag ? "selected" : ""}>Tự động (${escapeHtml(item.default_badge)})</option>
+                  <option value="" ${!tag ? "selected" : ""}>Không gắn nhãn</option>
                   <option value="🆓" ${tag === "🆓" ? "selected" : ""}>🆓 Free</option>
                   <option value="🧪" ${tag === "🧪" ? "selected" : ""}>🧪 Preview</option>
-                  <option value="💳" ${tag === "💳" ? "selected" : ""}>💳 Paid</option>
+                  <option value="💳" ${tag === "💳" ? "selected" : ""}>💳 Paid / Pro</option>
                   <option value="__custom" ${isCustomTag ? "selected" : ""}>Tùy chỉnh</option>
                 </select>
                 <input type="text" data-field="tag" value="${escapeHtml(tag)}" placeholder="Tag"
@@ -163,9 +194,9 @@ export function createModelsTabController({ onRefreshAll }) {
   }
 
   function fill(config, modelsRuntime) {
-    currentConfig = config;
+    currentConfig = { ...config, models: normalizeLegacyModelConfig(config.models || {}) };
     currentModelsRuntime = modelsRuntime;
-    const models = config.models || {};
+    const models = currentConfig.models;
     autoChainState = [...(models.auto_model_chain || [])];
     overridesState = JSON.parse(JSON.stringify(models.overrides || {}));
 
@@ -184,8 +215,12 @@ export function createModelsTabController({ onRefreshAll }) {
   async function refreshModelsFromApi() {
     try {
       showToast("Đang tải lại danh sách model từ Gemini API...");
-      await apiRequest("/api/models/refresh", { method: "POST" });
+      const result = await apiRequest("/api/models/refresh", { method: "POST" });
       await onRefreshAll();
+      if (!result?.ok) {
+        showToast("Không tải được catalog mới; đang dùng danh sách cache hoặc dự phòng.", false);
+        return;
+      }
       showToast("✅ Đã cập nhật danh sách model từ Gemini API!");
     } catch (err) {
       showToast(err.message, false);

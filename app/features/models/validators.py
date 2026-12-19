@@ -12,6 +12,7 @@ from app.features.models.schemas import ModelsConfigPayload
 # MongoDB's key rules: whitespace, slashes, query delimiters, and other URL
 # punctuation must never reach google-genai as part of the model parameter.
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+LEGACY_MODEL_ID_ALIASES = {"gemini-4-helium": "gemini-helium"}
 
 
 def normalize_model_id(value: Any) -> str:
@@ -23,7 +24,8 @@ def normalize_model_id(value: Any) -> str:
         raise ValueError("Model ID cannot be empty")
 
     if MODEL_ID_RE.fullmatch(raw) and ".." not in raw:
-        return raw.lower()
+        model_id = raw.lower()
+        return LEGACY_MODEL_ID_ALIASES.get(model_id, model_id)
 
     # Labels such as "Gemini 4 Helium" become "gemini-4-helium". All URL
     # delimiters are treated as separators, then the result is validated again.
@@ -32,7 +34,7 @@ def normalize_model_id(value: Any) -> str:
     model_id = re.sub(r"-+", "-", model_id)
     if not MODEL_ID_RE.fullmatch(model_id) or ".." in model_id:
         raise ValueError("Model ID cannot be normalized to a URL-safe Gemini model ID")
-    return model_id
+    return LEGACY_MODEL_ID_ALIASES.get(model_id, model_id)
 
 
 def _clean_model_value(raw: Any, display_names: dict[str, str]) -> str:

@@ -14,13 +14,30 @@ from app.features.config.validators import sanitize_thinking_budgets
 from app.core.warp_proxy import is_proxy_transport_error, is_transient_disconnect_error
 from app.features.config.repository import ConfigRepository
 from app.features.models.cooldown import ModelCooldownTracker
-from app.features.models.metadata import version_of
+from app.features.models.metadata import auto_thinking_level_for, version_of
 from app.features.models.validators import normalize_model_id
 
 log = logging.getLogger("gemini-bot.chat")
 
 # Độ trễ backoff (giây) cho tối đa 2 lần thử lại khi gặp lỗi ngắt kết nối tạm thời qua WARP NAT (ServerDisconnectedError / RemoteProtocolError)
 TRANSIENT_DISCONNECT_BACKOFFS: tuple[float, ...] = (0.4, 0.8)
+
+# These are the documented thinking levels for the model IDs used by the app.
+# Keep the fallback for other Gemini 3+ IDs conservative and clamp to levels
+# that are accepted across the current Gemini 3/4 families.
+_MODEL_THINKING_LEVELS: dict[str, tuple[str, ...]] = {
+    "gemini-helium": ("minimal", "low", "medium", "high", "xhigh"),
+    "gemini-4-neon": ("low", "medium", "high", "xhigh"),
+    "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+    "gemini-4-carbon": ("low", "medium", "high"),
+    "gemini-4-argon": ("low", "medium", "high"),
+    "gemini-3.8-flash": ("low", "medium", "high"),
+    "gemini-3.1-pro-preview": ("low", "medium", "high"),
+    "gemini-3.6-flash": ("minimal", "low", "medium", "high"),
+    "gemini-3.5-flash-lite": ("minimal", "low", "medium", "high"),
+    "gemini-3.1-flash-lite": ("minimal", "low", "medium", "high"),
+}
+_DEFAULT_GEMINI_3_LEVELS = ("low", "medium", "high")
 
 
 class GeminiChatService:
@@ -46,41 +63,65 @@ class GeminiChatService:
         self._gemini = gemini_client
 
     def build_thinking_configs(self, model_id: str, level: str) -> list[tuple[str, types.ThinkingConfig]]:
-        """Tạo danh sách ứng viên `ThinkingConfig` tương thích theo từng thế hệ model (2.5 so với 3+)."""
+        """Build one API-valid config, using levels on Gemini 3+ and budgets on 2.5 and older."""
+        model_id = normalize_model_id(model_id)
+        version = version_of(model_id)
+        if version >= 3 or model_id in _MODEL_THINKING_LEVELS:
+            supported = _MODEL_THINKING_LEVELS.get(model_id, _DEFAULT_GEMINI_3_LEVELS)
+            if level == "auto":
+                # Keep short /ask turns responsive even when a model's default
+                # reasoning depth is high.
+                selected = self._clamp_thinking_level(auto_thinking_level_for(model_id) or "low", supported)
+                used_level = "auto"
+                include_thoughts = False
+            else:
+                selected = self._clamp_thinking_level(level, supported)
+                used_level = selected
+                include_thoughts = True
+            try:
+                return [(used_level, types.ThinkingConfig(
+                    thinking_level=selected,
+                    include_thoughts=include_thoughts,
+                ))]
+            except Exception as exc:
+                log.warning("SDK không nhận thinking_level=%s: %s", selected, exc)
+                return []
+
+        # Models before Gemini 3 use Dashboard token budgets. Do not attach
+        # `thinking_budget` to Gemini 3/4 requests: newer APIs reject it.
+        if not 0 < version < 3:
+            return []
         budgets = sanitize_thinking_budgets(self._config.ask_cfg().get("thinking_budgets") or {})
         overrides = budgets["models"].get(model_id, {})
         effective = {tier: overrides.get(tier, budgets[tier]) for tier in ("low", "medium", "high")}
-        budget_val = overrides.get(level, budgets.get(level))
+        tier = level if level in ("low", "medium", "high", "xhigh") else "low"
+        budget_val = overrides.get(tier, budgets.get(tier))
         if budget_val is None:
-            budget_val = max(effective.values()) if level == "xhigh" else effective.get(level, 8192)
-        version = version_of(model_id)
-        configs: list[tuple[str, types.ThinkingConfig]] = []
+            budget_val = max(effective.values()) if tier == "xhigh" else effective.get(tier, 8192)
+        if tier == "xhigh":
+            budget_val = overrides.get("xhigh", budget_val)
         try:
-            if level == "auto":
-                if version >= 3:
-                    # Keep the automatic UX while preventing default/high reasoning
-                    # budgets from stretching short turns such as greetings.
-                    configs.append(("auto", types.ThinkingConfig(
-                        thinking_level=types.ThinkingLevel.MINIMAL,
-                        include_thoughts=False,
-                    )))
-                elif version >= 2.5:
-                    configs.append(("auto", types.ThinkingConfig(thinking_budget=1024, include_thoughts=False)))
-            elif level in ("low", "medium", "high", "xhigh") and (
-                level in overrides or version < 3 or level == "xhigh"
-            ):
-                configs.append((level, types.ThinkingConfig(thinking_budget=budget_val, include_thoughts=True)))
-            if level != "auto" and version >= 3:
-                for candidate_level in {"medium": ["medium", "high"], "xhigh": ["xhigh", "high"]}.get(level, [level]):
-                    try:
-                        configs.append(
-                            (candidate_level, types.ThinkingConfig(thinking_level=candidate_level, include_thoughts=True))
-                        )
-                    except Exception as exc:
-                        log.warning("SDK không nhận thinking_level=%s: %s", candidate_level, exc)
+            used_level = "auto" if level == "auto" else tier
+            return [(used_level, types.ThinkingConfig(
+                thinking_budget=budget_val,
+                include_thoughts=level != "auto",
+            ))]
         except Exception as exc:
             log.warning("Không tạo được ThinkingConfig: %s", exc)
-        return configs
+            return []
+
+    @staticmethod
+    def _clamp_thinking_level(level: str, supported: tuple[str, ...]) -> str:
+        """Clamp Dashboard /ask levels to one accepted by the target model."""
+        if level in supported:
+            return level
+        if level == "xhigh":
+            return "high" if "high" in supported else supported[-1]
+        if level == "minimal":
+            return "low" if "low" in supported else supported[0]
+        # Medium/high are always supported by the listed modern families. This
+        # fallback also keeps unexpected input away from INVALID_ARGUMENT.
+        return "low" if "low" in supported else supported[0]
 
     async def call_model(
         self,

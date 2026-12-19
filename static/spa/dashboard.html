@@ -1333,7 +1333,7 @@
       </div>
       <div>
         <label class="block text-xs text-slate-400 mb-1">Model bước cuối mặc định (Auto Last)</label>
-        <input id="mod-auto-last" type="text" placeholder="gemini-4-hydrogen" class="inp" />
+        <input id="mod-auto-last" type="text" placeholder="Model ID từ catalog" class="inp" />
       </div>
       <div>
         <label class="block text-xs text-slate-400 mb-1">Chu kỳ tải lại danh sách API (giờ)</label>
@@ -1350,11 +1350,11 @@
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <div>
         <label class="block text-xs text-slate-400 mb-1">Extra Models (thêm tay vào gợi ý, cách nhau dấu phẩy)</label>
-        <input id="mod-extra" type="text" placeholder="gemini-4-hydrogen" class="inp" />
+        <input id="mod-extra" type="text" placeholder="Model ID từ catalog" class="inp" />
       </div>
       <div>
         <label class="block text-xs text-slate-400 mb-1">Hidden Patterns (ẩn theo wildcard *, cách nhau dấu phẩy)</label>
-        <input id="mod-hidden-patterns" type="text" placeholder="gemini-2.5-pro, gemini-4-argon" class="inp" />
+        <input id="mod-hidden-patterns" type="text" placeholder="Model ID hoặc wildcard, phân tách bằng dấu phẩy" class="inp" />
       </div>
     </div>
   </div>
@@ -1375,7 +1375,8 @@
           <tr class="border-b border-slate-800 text-slate-400">
             <th class="py-2 pr-3 whitespace-nowrap">Model ID</th>
             <th class="py-2 pr-3 whitespace-nowrap">Tên hiển thị tùy chỉnh</th>
-            <th class="py-2 pr-3 whitespace-nowrap">Tag / Free</th>
+            <th class="py-2 pr-3 whitespace-nowrap">Capabilities</th>
+            <th class="py-2 pr-3 whitespace-nowrap">Tag / Nhãn</th>
             <th class="py-2 pr-3 text-center whitespace-nowrap">Ẩn khỏi /ask</th>
             <th class="py-2 text-right whitespace-nowrap">Chuỗi Auto</th>
           </tr>
@@ -2145,6 +2146,6 @@
 
   
   <script src="/static/vendor/quill/quill.js?v=2.0.3"></script>
-  <script type="module" src="/static/js/dashboard.js?v=spa-20261219-profile1"></script>
+  <script type="module" src="/static/js/dashboard.js?v=spa-20261219-model-catalog1"></script>
 </body>
 </html>

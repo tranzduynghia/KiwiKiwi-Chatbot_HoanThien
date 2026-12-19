@@ -13,8 +13,7 @@ from app.features.config.repository import ConfigRepository
 from app.features.models.cooldown import ModelCooldownTracker
 from app.features.models.metadata import (
     ModelInfo,
-    NON_CHAT_KEYWORDS,
-    default_badge_for,
+    format_model_display_name,
     is_stable,
     resolve_badge,
     resolve_display_name,
@@ -24,6 +23,7 @@ from app.features.models.metadata import (
 from app.features.models.validators import normalize_model_id
 
 log = logging.getLogger("gemini-bot.models")
+MODEL_CATALOG_TTL_SECONDS = 30 * 60
 
 
 def _try_normalize_model_id(value: Any) -> str:
@@ -59,38 +59,66 @@ class ModelRegistry:
         self.text: list[ModelInfo] = []
         self.updated_at: float = 0.0
         self.last_error: Optional[str] = None
+        self._updated_monotonic: float = 0.0
+        self._refresh_lock = asyncio.Lock()
 
     def set_client(self, gemini_client: Any) -> None:
         """Cập nhật nóng đối tượng `genai.Client` khi chuyển đổi định tuyến Outbound giữa Cloudflare WARP và Direct."""
         self._gemini = gemini_client
 
-    async def refresh(self) -> None:
-        """Tải danh sách model hỗ trợ `generateContent` trực tiếp từ Gemini API."""
-        discovered: list[ModelInfo] = []
-        try:
-            pager = await self._gemini.aio.models.list(config={"page_size": 100})
-            async for model in pager:
-                if "generateContent" not in (model.supported_actions or []):
-                    continue
-                try:
-                    model_id = normalize_model_id(model.name or "")
-                except ValueError:
-                    continue
-                lowered = model_id.lower()
-                if not model_id.startswith("gemini") or any(kw in lowered for kw in NON_CHAT_KEYWORDS):
-                    continue
-                discovered.append(ModelInfo(model_id, model.display_name or model_id, default_badge_for(model_id)))
-            discovered.sort(key=lambda info: (-version_of(info.id), info.id))
-            if discovered:
+    async def refresh(self, *, force: bool = False) -> bool:
+        """Fetch the Models API catalog, reusing the in-memory result for 30 minutes."""
+        if not force and self._catalog_is_fresh():
+            return True
+
+        async with self._refresh_lock:
+            if not force and self._catalog_is_fresh():
+                return True
+            discovered: list[ModelInfo] = []
+            try:
+                pager = await self._gemini.aio.models.list(config={"page_size": 100})
+                async for model in pager:
+                    capabilities = tuple(str(action) for action in (model.supported_actions or ()))
+                    if "generateContent" not in capabilities:
+                        continue
+                    try:
+                        # Models.list returns resource names such as `models/gemini-helium`.
+                        # Keep the API identifier, never the official display label, for API calls.
+                        model_id = normalize_model_id(model.name or "")
+                    except ValueError:
+                        continue
+                    display_name = str(getattr(model, "display_name", "") or "").strip()
+                    if not display_name:
+                        display_name = format_model_display_name(model_id)
+                    discovered.append(
+                        ModelInfo(model_id, display_name, capabilities=capabilities)
+                    )
+                discovered.sort(key=lambda info: (-version_of(info.id), info.id))
+                if not discovered:
+                    raise ValueError("Models API returned no models supporting generateContent")
                 self.text = discovered
                 self.updated_at = time.time()
+                self._updated_monotonic = time.monotonic()
                 self.last_error = None
-                log.info("Đã tải %d model chat", len(discovered))
-        except Exception as exc:
-            from app.core.security import redact_secrets
+                log.info("Loaded %d generateContent models", len(discovered))
+                return True
+            except Exception as exc:
+                from app.core.security import redact_secrets
 
-            self.last_error = redact_secrets(f"{type(exc).__name__}: {exc}", max_len=200)
-            log.warning("Không tải được danh sách model: %s", self.last_error)
+                self.last_error = redact_secrets(f"{type(exc).__name__}: {exc}", max_len=200)
+                log.warning("Could not load model catalog: %s", self.last_error)
+                return False
+
+    def _catalog_is_fresh(self) -> bool:
+        return bool(
+            self.text
+            and self._updated_monotonic
+            and time.monotonic() - self._updated_monotonic < MODEL_CATALOG_TTL_SECONDS
+        )
+
+    @property
+    def catalog_ttl_seconds(self) -> int:
+        return MODEL_CATALOG_TTL_SECONDS
 
     def badge_for(self, model_id: str) -> str:
         """Lấy nhãn badge hiệu lực của một model theo cấu hình hiện hành."""
@@ -156,22 +184,22 @@ class ModelRegistry:
         overrides = mcfg.get("overrides") or {}
         auto_chain_list = self.auto_chain()
 
-        base_map: dict[str, tuple[str, str]] = {}
+        base_map: dict[str, tuple[str, str, tuple[str, ...]]] = {}
         for model in self.text:
-            base_map[model.id] = (model.display, "api")
+            base_map[model.id] = (model.display, "api", model.capabilities)
         if not base_map:
             for mid in fallback_text:
-                base_map[mid] = (mid, "fallback")
+                base_map[mid] = (format_model_display_name(mid), "fallback", ())
         for mid in extra_models:
             if mid not in base_map:
-                base_map[mid] = (mid, "extra")
+                base_map[mid] = (format_model_display_name(mid), "extra", ())
         for configured_id in overrides:
             mid = _try_normalize_model_id(configured_id)
             if mid and mid not in base_map:
-                base_map[mid] = (mid, "override")
+                base_map[mid] = (format_model_display_name(mid), "override", ())
 
         output = []
-        for mid, (api_disp, source) in base_map.items():
+        for mid, (api_disp, source, capabilities) in base_map.items():
             override = self._model_override(mid)
             is_extra = mid in extra_models
             hidden_by_rule = self._config.is_model_hidden(mid) or (hide_pro and tier_of(mid) == "pro")
@@ -184,8 +212,8 @@ class ModelRegistry:
                 "id": mid,
                 "api_display": api_disp,
                 "display_name": self.display_name_for(mid, api_disp),
+                "capabilities": list(capabilities),
                 "badge": self.badge_for(mid),
-                "default_badge": default_badge_for(mid),
                 "source": source,
                 "is_extra": is_extra,
                 "tier": tier_of(mid) or "other",
@@ -224,7 +252,10 @@ class ModelRegistry:
         extra_models = _normalize_model_list(mcfg.get("extra_models") or [])
         fallback_text = _normalize_model_list(mcfg.get("fallback_text") or list(DEFAULT_FALLBACK_MODELS)) or list(DEFAULT_FALLBACK_MODELS)
 
-        base = self.text or [ModelInfo(mid, mid, default_badge_for(mid)) for mid in fallback_text]
+        base = self.text or [
+            ModelInfo(mid, format_model_display_name(mid))
+            for mid in fallback_text
+        ]
         output: list[ModelInfo] = []
         for model in base:
             override = self._model_override(model.id)
@@ -249,6 +280,14 @@ class ModelRegistry:
         """Tạo ảnh chụp trạng thái runtime danh sách model trả về cho Web Dashboard."""
         return {
             "all_models": self.all_known_models(),
+            "catalog": [
+                {
+                    "id": model.id,
+                    "display_name": model.display,
+                    "capabilities": list(model.capabilities),
+                }
+                for model in self.text
+            ],
             "auto_chain": self.auto_chain(),
             "updated_at": int(self.updated_at) if self.updated_at else None,
             "last_error": self.last_error,

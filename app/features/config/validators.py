@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.core.security import validate_cloudflare_tunnel_token
+from app.features.models.validators import normalize_model_id
 
 ALLOWED_THINKING_LEVELS = ("", "auto", "low", "medium", "high", "xhigh")
 
@@ -52,7 +53,16 @@ def sanitize_thinking_budgets(raw: Any) -> dict[str, Any]:
             raise ValueError("ID model trong ngân sách Thinking không hợp lệ.")
         cleaned = clean_tiers(tiers, model_id, per_model=True)
         if cleaned:
-            result["models"][model_id] = cleaned
+            try:
+                clean_model_id = normalize_model_id(model_id)
+            except ValueError:
+                clean_model_id = model_id
+            # Merge aliases, with explicitly canonical values taking priority.
+            existing = result["models"].get(clean_model_id, {})
+            result["models"][clean_model_id] = (
+                {**existing, **cleaned} if model_id == clean_model_id
+                else {**cleaned, **existing}
+            )
     return result
 
 

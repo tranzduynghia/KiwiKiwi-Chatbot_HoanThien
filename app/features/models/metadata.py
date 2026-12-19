@@ -5,19 +5,41 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
-NON_CHAT_KEYWORDS = (
-    "embedding", "aqa", "tts", "live", "audio", "imagen", "veo", "lyria",
-    "robotics", "computer-use", "gemma", "learnlm", "deep-research", "image",
-)
-
-
 @dataclass
 class ModelInfo:
     """Thông tin rút gọn của một model chat dùng cho danh sách gợi ý trên Discord."""
 
     id: str
     display: str
-    badge: str
+    badge: str = ""
+    capabilities: tuple[str, ...] = ()
+
+
+def format_model_display_name(model_id: str) -> str:
+    """Create a readable label when the Models API omits `display_name`."""
+    clean_id = str(model_id or "").strip()
+    if clean_id.lower().startswith("models/"):
+        clean_id = clean_id[7:]
+    if clean_id.lower().startswith("gemini-"):
+        return "Gemini " + clean_id[7:].replace("-", " ").replace("_", " ").title()
+    return clean_id.replace("-", " ").replace("_", " ").title() or "Gemini model"
+
+
+def auto_thinking_level_for(model_id: str) -> Optional[str]:
+    """Pick a fast automatic level that is supported by the known Gemini model IDs."""
+    lowered = model_id.lower()
+    if lowered == "gemini-4-helium":
+        lowered = "gemini-helium"
+    if lowered in {
+        "gemini-helium",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+    }:
+        return "minimal"
+    if version_of(lowered) >= 3:
+        return "low"
+    return None
 
 
 def version_of(model_id: str) -> float:
@@ -46,25 +68,15 @@ def is_stable(model_id: str) -> bool:
     return "preview" not in lowered and "exp" not in lowered
 
 
-def default_badge_for(model_id: str) -> str:
-    """Gợi ý nhãn mặc định (heuristic) khi chưa cấu hình tag riêng trên Dashboard."""
-    lowered = model_id.lower()
-    if "pro" in lowered and version_of(lowered) >= 3:
-        return "💳"
-    if "preview" in lowered or "exp" in lowered:
-        return "🧪"
-    return "🆓"
-
-
-def resolve_badge(model_id: str, override: dict[str, Any]) -> str:
-    """Ưu tiên tag/is_free cấu hình trên MongoDB Dashboard, fallback sang heuristic mặc định."""
+def resolve_badge(_model_id: str, override: dict[str, Any]) -> str:
+    """Return only a manually configured tag; model metadata has no billing tier."""
     if override.get("tag"):
         return str(override["tag"])
     if override.get("is_free") is True:
         return "🆓"
     if override.get("is_free") is False:
         return "💳"
-    return default_badge_for(model_id)
+    return ""
 
 
 def resolve_display_name(model_id: str, override: dict[str, Any], api_display: str = "") -> str:

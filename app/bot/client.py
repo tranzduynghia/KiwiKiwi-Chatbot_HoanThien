@@ -363,10 +363,11 @@ class AskBot(discord.Client):
             await tos_gate.check_message(message)
 
     async def model_refresher(self) -> None:
-        """Tác vụ nền định kỳ tải lại danh sách model từ Gemini API theo `model_refresh_hours`."""
+        """Refresh the live model catalog at the configured interval, capped by its 30-minute TTL."""
         while not self.is_closed():
             hours = max(0.25, float(self.container.config_repo.models_cfg().get("model_refresh_hours", 6.0)))
-            await asyncio.sleep(hours * 3600)
+            interval = min(hours * 3600, self.container.model_registry.catalog_ttl_seconds)
+            await asyncio.sleep(interval)
             await self.container.model_registry.refresh()
 
     async def config_sync_worker(self) -> None:

@@ -29,8 +29,11 @@ def create_models_router(
         request: Request,
         _user: dict[str, Any] = Depends(auth_deps.require_section_unlocked("models")),
     ):
-        await model_registry.refresh()
-        return {"ok": True, "models": await project_models_runtime(request, auth_deps, model_registry.build_snapshot)}
+        refreshed = await model_registry.refresh(force=True)
+        return {
+            "ok": refreshed,
+            "models": await project_models_runtime(request, auth_deps, model_registry.build_snapshot),
+        }
 
     @router.post("/api/models/clear-cooldowns")
     async def api_clear_cooldowns(

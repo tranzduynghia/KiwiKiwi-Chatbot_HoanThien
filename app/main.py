@@ -59,7 +59,7 @@ class _GeminiAsyncHTTPTransport(httpx.AsyncHTTPTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         request.extensions["timeout"] = {
             "connect": 4.0,
-            "read": 25.0,
+            "read": 20.0,
             "write": 10.0,
             "pool": 3.0,
         }
@@ -145,7 +145,7 @@ def build_gemini_http_options(
         max_keepalive_connections=20,
         keepalive_expiry=15.0,
     )
-    timeout = httpx.Timeout(30.0, connect=4.0, read=25.0, write=10.0, pool=3.0)
+    timeout = httpx.Timeout(30.0, connect=4.0, read=20.0, write=10.0, pool=3.0)
     async_transport = _GeminiAsyncHTTPTransport(
         proxy=effective_proxy or None,
         limits=limits,

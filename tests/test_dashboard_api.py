@@ -218,9 +218,9 @@ async def test_dashboard_end_to_end_routes_and_rbac(app_container, fake_db, fake
             },
         )
         assert models_res.status_code == 200
-        assert models_res.json()["models_runtime"]["auto_chain"][0] == "gemini-4-helium"
-        assert models_res.json()["config"]["models"]["default_text_model"] == "gemini-4-helium"
-        assert models_res.json()["config"]["models"]["overrides"]["gemini-4-helium"]["display_name"] == "Gemini 4 Helium"
+        assert models_res.json()["models_runtime"]["auto_chain"][0] == "gemini-helium"
+        assert models_res.json()["config"]["models"]["default_text_model"] == "gemini-helium"
+        assert models_res.json()["config"]["models"]["overrides"]["gemini-helium"]["display_name"] == "Gemini 4 Helium"
 
         assert client.post("/api/models/refresh").status_code == 200
         assert client.post("/api/models/clear-cooldowns").status_code == 200

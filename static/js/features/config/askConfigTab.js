@@ -9,6 +9,20 @@ const DEFAULT_BUDGET_MODEL = "__default__";
 const ELEMENT_MODEL_NAME = /(?:^|[^a-z])(hydrogen|helium|lithium)(?:$|[^a-z])/i;
 const BUDGET_TIERS = ["low", "medium", "high", "xhigh"];
 
+function normalizeThinkingBudgetProfiles(rawBudgets) {
+  const budgets = structuredClone(rawBudgets || {});
+  if (!budgets.models || typeof budgets.models !== "object" || Array.isArray(budgets.models)) return budgets;
+
+  const normalized = {};
+  for (const [rawId, profile] of Object.entries(budgets.models)) {
+    const modelId = rawId.toLowerCase() === "gemini-4-helium" ? "gemini-helium" : rawId;
+    const existing = normalized[modelId] || {};
+    normalized[modelId] = modelId === rawId ? { ...existing, ...profile } : { ...profile, ...existing };
+  }
+  budgets.models = normalized;
+  return budgets;
+}
+
 export function createAskConfigTabController({ onConfigSaved }) {
   let initialState = null;
   let thinkingBudgets = {};
@@ -166,7 +180,7 @@ export function createAskConfigTabController({ onConfigSaved }) {
   function fill(config, modelsRuntime) {
     const ask = config.ask || {};
     const session = config.session || {};
-    thinkingBudgets = structuredClone(ask.thinking_budgets || {});
+    thinkingBudgets = normalizeThinkingBudgetProfiles(ask.thinking_budgets);
     thinkingBudgets.low ??= 1024;
     thinkingBudgets.medium ??= 8192;
     thinkingBudgets.high ??= 24576;
