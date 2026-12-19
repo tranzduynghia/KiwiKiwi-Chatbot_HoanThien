@@ -52,6 +52,8 @@ async def test_spa_shells_and_api_auth_boundaries(app_container, fake_db, fake_b
     legal_shell = client.get("/terms")
     assert legal_shell.status_code == 200
     assert "/api/legal/tos" in legal_shell.text or "publicLegal.js" in legal_shell.text
+    assert 'id="legal-dashboard-link"' not in legal_shell.text
+    assert "data-theme-toggle" in legal_shell.text
     assert "<!--" not in legal_shell.text
     public_legal_js = (Path(__file__).resolve().parents[1] / "static/js/features/legal/publicLegal.js").read_text(encoding="utf-8")
     sanitizer_js = (Path(__file__).resolve().parents[1] / "static/js/core/sanitizeLegalHtml.js").read_text(encoding="utf-8")
@@ -68,8 +70,19 @@ async def test_spa_shells_and_api_auth_boundaries(app_container, fake_db, fake_b
     assert dashboard_shell.status_code == 200
     assert 'id="dashboard-bootstrap"' not in dashboard_shell.text
     assert "spa_admin" not in dashboard_shell.text
+    assert "tranzduynghia" not in dashboard_shell.text
+    assert "Đang tải..." in dashboard_shell.text
+    assert "Tài khoản" in dashboard_shell.text
+    assert "ox-topbar-brand" not in dashboard_shell.text
     assert DEFAULT_SYSTEM_PROMPT not in dashboard_shell.text
     assert "/static/js/dashboard.js" in dashboard_shell.text
+    dashboard_js = (Path(__file__).resolve().parents[1] / "static/js/dashboard.js").read_text(encoding="utf-8")
+    assert 'apiFetch("/api/me"' in dashboard_js
+    assert 'sanitizeHttpUrl(currentUser.avatar_url)' in dashboard_js
+    assert "tranzduynghia" not in dashboard_js
+    legacy_header = (Path(__file__).resolve().parents[1] / "templates/partials/header.html").read_text(encoding="utf-8")
+    assert "tranzduynghia" not in legacy_header
+    assert "user.username or 'Tài khoản'" in legacy_header
 
     bootstrap = client.get("/api/dashboard-bootstrap")
     assert bootstrap.status_code == 200

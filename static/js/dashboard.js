@@ -563,32 +563,9 @@ function observeResponsiveTables() {
 async function initDashboard() {
   document.getElementById("btn-stepup-discord")?.classList.toggle("hidden", !bootstrap.discordOauthEnabled);
   document.getElementById("stepup-discord-disabled")?.classList.toggle("hidden", bootstrap.discordOauthEnabled);
-  const currentUser = bootstrap.user || {};
-  const profile = document.querySelector(".ox-profile-trigger");
-  if (profile) {
-    const name = currentUser.display_name || currentUser.username || "tranzduynghia";
-    const avatarUrl = sanitizeHttpUrl(currentUser.avatar_url);
-    const nameEl = profile.querySelector(".ox-profile-name");
-    if (nameEl) nameEl.textContent = name;
-    profile.setAttribute("aria-label", `Hồ sơ ${name}`);
-    const avatar = profile.querySelector("img, .ox-avatar-fallback");
-    if (avatarUrl) {
-      const img = document.createElement("img");
-      img.src = avatarUrl;
-      img.alt = "";
-      img.className = "ox-avatar-fallback object-cover";
-      avatar?.replaceWith(img);
-    } else if (avatar) {
-      avatar.textContent = (name[0] || "A").toUpperCase();
-    }
-    const identity = document.querySelector(".ox-profile-identity");
-    if (identity) {
-      const identityName = identity.querySelector("span:first-child");
-      const identityRole = identity.querySelector("span:last-child");
-      if (identityName) identityName.textContent = name;
-      if (identityRole) identityRole.textContent = bootstrap.isAdmin ? "Admin" : "Operator";
-    }
-  }
+  apiFetch("/api/me", { cache: "no-store" })
+    .then((response) => updateDashboardProfile(response?.user || {}))
+    .catch(() => updateDashboardProfile({}));
   try {
     const policy = await apiRequest("/api/dashboard-security-policy", { cache: "no-store" });
     stepUp.setLockedSections(policy.locked_sections);
@@ -647,6 +624,39 @@ async function initDashboard() {
   loadConfig();
   startBackgroundPolling({ scheduleInitialGemini: true });
   initWebTosConsentGate();
+}
+
+function updateDashboardProfile(currentUser) {
+  const profile = document.querySelector(".ox-profile-trigger");
+  if (profile) {
+    const name = currentUser.display_name || currentUser.username || "Tài khoản";
+    const isAdmin = typeof currentUser.is_admin === "boolean" ? currentUser.is_admin : bootstrap.isAdmin;
+    const avatarUrl = sanitizeHttpUrl(currentUser.avatar_url);
+    const nameEl = profile.querySelector(".ox-profile-name");
+    if (nameEl) nameEl.textContent = name;
+    profile.setAttribute("aria-label", `Hồ sơ ${name}`);
+    const avatar = profile.querySelector("img, .ox-avatar-fallback");
+    if (avatarUrl) {
+      const img = document.createElement("img");
+      img.src = avatarUrl;
+      img.alt = "";
+      img.className = "ox-avatar-fallback object-cover";
+      avatar?.replaceWith(img);
+    } else if (avatar) {
+      avatar.textContent = (name[0] || "A").toUpperCase();
+    }
+    const identity = document.querySelector(".ox-profile-identity");
+    if (identity) {
+      const identityName = identity.querySelector("span:first-child");
+      const identityRole = identity.querySelector("span:last-child");
+      if (identityName) identityName.textContent = name;
+      if (identityRole) {
+        identityRole.textContent = isAdmin ? "Admin" : "Operator";
+        identityRole.classList.toggle("text-rose-400", isAdmin);
+        identityRole.classList.toggle("text-[#8b95a7]", !isAdmin);
+      }
+    }
+  }
 }
 
 initDashboard();

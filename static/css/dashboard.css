@@ -1987,23 +1987,11 @@ body.spa-booting::after {
 .ox-profile-logout { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.45rem 0.7rem; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-elevated); color: var(--text-primary); font-size: 0.75rem; }
 .ox-dashboard-topbar .ox-theme-switcher { display: inline-flex; }
 
-@media (min-width: 1024px) {
-  .ox-profile-menu { display: contents; }
-  .ox-profile-menu > summary { display: none; }
-  .ox-profile-content { display: contents; }
-  .ox-profile-logout { width: 38px; height: auto; min-height: 38px; justify-content: center; padding: 0; font-size: 0; }
-}
 @media (max-width: 1023px) {
   .ox-dashboard-search { display: none; }
   .ox-search-toggle { display: inline-flex; }
   .ox-dashboard-topbar.search-open .ox-dashboard-search { display: block; position: absolute; top: calc(100% + 0.35rem); left: 0.5rem; right: 0.5rem; z-index: 5; max-width: none; padding: 0.25rem; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-surface); box-shadow: 0 12px 32px var(--modal-backdrop); }
   .ox-dashboard-topbar.search-open .ox-search-input { min-height: 40px; }
-  .ox-profile-menu[open] .ox-profile-content { display: flex; }
-  .ox-profile-content { display: none; position: absolute; top: calc(100% + 0.45rem); right: 0; z-index: 45; width: min(19rem, calc(100vw - 1rem)); padding: 0.75rem; flex-direction: column; align-items: stretch; gap: 0.65rem; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg-surface); box-shadow: 0 16px 40px var(--modal-backdrop); }
-  .ox-profile-statuses { flex-wrap: wrap; }
-  .ox-profile-identity { display: flex; min-width: 0; flex-direction: column; padding-bottom: 0.55rem; border-bottom: 1px solid var(--border-subtle); }
-  .ox-profile-logout { justify-content: center; }
-  .ox-profile-chevron { display: none; }
 }
 @media (max-width: 639px) {
   .ox-dashboard-topbar { padding-inline: 0.5rem; }
@@ -2142,8 +2130,7 @@ html[data-theme="light"] .ox-theme-toggle:hover { background-color: var(--bg-sur
 .ox-dashboard-topbar .ox-search-toggle { display: inline-flex; }
 .ox-dashboard-topbar.search-open .ox-dashboard-search { display: block; position: absolute; top: calc(100% + 0.35rem); left: 0.5rem; right: 0.5rem; z-index: 55; width: auto; max-width: none; padding: 0.25rem; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-surface); box-shadow: 0 12px 32px var(--modal-backdrop); }
 .ox-dashboard-topbar.search-open .ox-search-input { min-height: 40px; }
-.ox-dashboard-topbar .ox-theme-switcher-desktop { display: none; }
-.ox-dashboard-topbar .ox-theme-switcher-mobile { display: inline-flex; }
+.ox-dashboard-topbar .ox-profile-content .ox-theme-switcher { align-self: flex-start; }
 .ox-dashboard-topbar .ox-profile-menu { display: block; position: relative; flex: 0 0 auto; min-width: 0; }
 .ox-dashboard-topbar .ox-profile-menu > summary { display: inline-flex; }
 .ox-dashboard-topbar .ox-profile-trigger { min-height: 38px; padding: 0.2rem 0.45rem; }
@@ -2155,13 +2142,8 @@ html[data-theme="light"] .ox-theme-toggle:hover { background-color: var(--bg-sur
 .ox-dashboard-topbar .ox-profile-identity { display: flex; min-width: 0; flex-direction: column; padding-bottom: 0.55rem; border-bottom: 1px solid var(--border-subtle); }
 .ox-dashboard-topbar .ox-profile-logout { width: 100%; min-height: 38px; justify-content: center; padding: 0.45rem 0.7rem; font-size: 0.75rem; }
 @media (min-width: 640px) {
-  .ox-dashboard-topbar .ox-topbar-cluster { gap: 0.5rem; margin-right: 1.5rem; }
+  .ox-dashboard-topbar .ox-topbar-cluster { gap: 0.5rem; margin-right: 0.5rem; }
   .ox-dashboard-topbar .ox-profile-name { max-width: 200px; }
-  .ox-topbar-brand-subtitle { display: inline; }
-}
-@media (min-width: 768px) {
-  .ox-dashboard-topbar .ox-theme-switcher-desktop { display: inline-flex; }
-  .ox-dashboard-topbar .ox-theme-switcher-mobile { display: none; }
 }
 @media (max-width: 639px) {
   .ox-dashboard-topbar { padding-inline: 0.5rem; }
@@ -2171,8 +2153,6 @@ html[data-theme="light"] .ox-theme-toggle:hover { background-color: var(--bg-sur
   .ox-dashboard-topbar .ox-icon-btn { width: 36px; min-width: 36px; min-height: 38px; }
   .ox-dashboard-topbar .ox-profile-trigger { gap: 0.35rem; padding-inline: 0.1rem; }
   .ox-dashboard-topbar .ox-profile-name { max-width: 120px; }
-  .ox-topbar-brand-mark { display: none; }
-  .ox-topbar-brand-subtitle { display: none; }
 }
 @media (max-width: 400px) {
   .ox-dashboard-topbar .ox-topbar-cluster .ox-icon-btn { width: 32px; min-width: 32px; }
