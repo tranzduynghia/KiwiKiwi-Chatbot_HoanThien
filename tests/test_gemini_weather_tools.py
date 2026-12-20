@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from google import genai
 from google.genai import types
 
 from app.features.chat import commands as chat_commands
-from app.features.chat.gemini_service import GeminiChatService
+from app.features.chat.gemini_service import GeminiChatService, _manual_tool_declarations
 from app.features.weather.errors import WeatherPayloadError, WeatherTransportError
 from app.features.weather.schemas import GeocodingCandidate
 
@@ -95,6 +98,42 @@ def _service(app_container, config=None, weather=None):
 def test_app_container_shares_weather_service_and_global_config_with_gemini(app_container):
     assert app_container.gemini_service._weather_service is app_container.weather_service
     assert app_container.gemini_service._weather_config is app_container.weather_config_repo
+
+
+def test_manual_tool_declarations_serialize_compatible_gemini_payload():
+    requests = []
+
+    def handle(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"candidates": []})
+
+    declarations = _manual_tool_declarations({"current": True, "forecast": True, "air_quality": True})
+    with httpx.Client(transport=httpx.MockTransport(handle)) as http_client:
+        with genai.Client(
+            api_key="test-key", vertexai=False, http_options=types.HttpOptions(httpx_client=http_client)
+        ) as client:
+            client.models.generate_content(
+                model="gemini-3.1-flash-lite",
+                contents="Weather in Paris?",
+                config=types.GenerateContentConfig(tools=[types.Tool(function_declarations=declarations)]),
+            )
+
+    (payload,) = requests
+    wire_declarations = {item["name"]: item for item in payload["tools"][0]["functionDeclarations"]}
+    assert set(wire_declarations) == {
+        "get_tos_policy_links", "resolve_location", "get_current_weather", "get_weather_forecast", "get_air_quality"
+    }
+    for declaration in wire_declarations.values():
+        parameters = declaration.get("parameters", {})
+        assert "additional_properties" not in parameters
+        assert "additionalProperties" not in parameters
+
+    assert "parameters" not in wire_declarations["get_tos_policy_links"]
+    assert wire_declarations["resolve_location"]["parameters"]["required"] == ["location"]
+    forecast = wire_declarations["get_weather_forecast"]["parameters"]
+    assert forecast["required"] == ["location_id"]
+    assert forecast["properties"]["days"]["minimum"] == 1
+    assert forecast["properties"]["days"]["maximum"] == 7
 
 
 @pytest.mark.asyncio

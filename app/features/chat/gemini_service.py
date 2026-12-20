@@ -99,12 +99,12 @@ class _ResponseWithToolHistory:
         return getattr(self._response, name)
 
 
-def _object_schema(properties: dict[str, types.Schema], required: tuple[str, ...] = ()) -> types.Schema:
+def _object_schema(properties: dict[str, types.Schema], required: tuple[str, ...]) -> types.Schema:
+    # Gemini rejects additional_properties in parameters; dispatch rejects unknown arguments locally.
     return types.Schema(
         type=types.Type.OBJECT,
         properties=properties,
         required=list(required),
-        additional_properties=False,
     )
 
 
@@ -115,7 +115,6 @@ def _manual_tool_declarations(weather_features: dict[str, bool]) -> list[types.F
         types.FunctionDeclaration(
             name="get_tos_policy_links",
             description="Return the current legal policy URLs exactly as configured by the application.",
-            parameters=_object_schema({}),
         )
     ]
     if any(weather_features.values()):
