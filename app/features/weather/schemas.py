@@ -24,6 +24,7 @@ class GeocodingCandidate:
     timezone: str | None
     country_code: str | None = None
     feature_code: str | None = None
+    population: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

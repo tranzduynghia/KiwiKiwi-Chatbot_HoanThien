@@ -151,18 +151,20 @@ class TimeService:
         except (WeatherError, TimeoutError):
             return Resolution(issue="geocoding_unavailable")
 
-    async def get_current_time(self, args: dict[str, Any], settings: dict[str, Any], turn: TimeTurn) -> dict[str, Any]:
+    async def get_current_time(
+        self, args: dict[str, Any], settings: dict[str, Any], turn: TimeTurn, *, verified: Place | None = None,
+    ) -> dict[str, Any]:
         default = settings["default_timezone"]
-        requested = args.get("places") or [default]
+        requested = [verified.label] if verified else args.get("places") or [default]
         all_zones = args.get("all_zones", False)
         territories = args.get("include_territories", all_zones)
-        reference = args.get("reference")
-        resolutions = await asyncio.gather(
+        reference = None if verified else args.get("reference")
+        resolutions = [Resolution(places=(verified,))] if verified else await asyncio.gather(
             *(self._resolve(text, all_zones, territories) for text in requested),
             *([self._resolve(reference, False, False)] if reference else []),
         )
         issues = []
-        reference_zone = default
+        reference_zone = verified.timezone if verified else default
         if reference:
             ref = resolutions.pop()
             if len(ref.places) != 1:

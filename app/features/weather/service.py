@@ -454,6 +454,8 @@ class WeatherService:
                         timezone=timezone_name,
                         country_code=country_code,
                         feature_code=_bounded_provider_text(raw.get("feature_code"), 16)[0],
+                        population=population if type(population := raw.get("population")) is int
+                        and 0 <= population <= 2_000_000_000 else None,
                     )
                 )
                 if len(normalized) == 10:

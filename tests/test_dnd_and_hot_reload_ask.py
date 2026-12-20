@@ -104,6 +104,9 @@ class _Gemini:
     def __init__(self) -> None:
         self.calls = 0
 
+    async def normalize_ask(self, *_a: Any, **_k: Any):
+        return None
+
     async def call_with_fallback(self, *_a: Any, **_k: Any):
         self.calls += 1
         raise RuntimeError("Gemini nổ bất ngờ")

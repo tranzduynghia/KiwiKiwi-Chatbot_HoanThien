@@ -5,6 +5,7 @@ import asyncio
 import io
 import logging
 import time
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Literal, Optional
 
@@ -18,6 +19,8 @@ from app.core.errors import UserError
 from app.core.settings import PACIFIC_TZ
 from app.core.utils import chunk_text, clean_title
 from app.features.chat.attachments import read_attachment
+from app.features.chat.ask_location_view import choose_ask_location
+from app.features.chat.ask_normalization import fallback_is_english
 from app.features.chat.cooldown import UserCooldownTracker
 from app.features.chat.gemini_service import GeminiChatService
 from app.features.chat.parser import ParsedResponse, explain_error, parse_response
@@ -45,7 +48,9 @@ LEGAL_POLICY_INSTRUCTION = (
 )
 
 
-def _build_system_instruction(cfg: dict[str, Any], *, ocr: bool, live_time: bool = False) -> str:
+def _build_system_instruction(
+    cfg: dict[str, Any], *, ocr: bool, live_time: bool = False, legal_tool: bool = True,
+) -> str:
     """Ghép System Instruction chính, ngày hiện tại và OCR Instruction theo cấu hình động."""
     system_prompt = cfg.get("system_prompt") or ""
     if not live_time and cfg.get("append_current_date", True):
@@ -55,7 +60,7 @@ def _build_system_instruction(cfg: dict[str, Any], *, ocr: bool, live_time: bool
     if ocr:
         ocr_instruction = cfg.get("ocr_instruction") or ""
         system = f"{ocr_instruction}\n\n{system}"
-    return f"{system.strip()}\n\n{LEGAL_POLICY_INSTRUCTION}".strip()
+    return f"{system.strip()}\n\n{LEGAL_POLICY_INSTRUCTION}".strip() if legal_tool else system.strip()
 
 
 def _response_triggered_legal_embed(response: Any) -> bool:
@@ -250,12 +255,17 @@ def register_chat_commands(
                 return
 
         try:
+            await interaction.response.defer(thinking=True)
+        except Exception:
+            log.exception("Không defer được /ask")
+            return
+        started = time.perf_counter()
+        deadline = time.monotonic() + 90.0
+        try:
             cfg = await config_repo.get_config()
         except Exception:
             log.exception("Không đọc được cấu hình /ask")
-            return await interaction.response.send_message(
-                "⚠️ Có lỗi khi xử lý lệnh, hãy thử lại.", ephemeral=True
-            )
+            return await _safe_followup(interaction, "⚠️ Có lỗi khi xử lý lệnh, hãy thử lại.")
         acfg = cfg.get("ask", {})
         scfg = cfg.get("session", {})
 
@@ -263,40 +273,28 @@ def register_chat_commands(
         user_cooldown = float(acfg.get("user_cooldown", 5.0))
         wait = user_cooldowns.remaining_seconds(uid, user_cooldown)
         if wait > 0:
-            return await interaction.response.send_message(
-                f"⏳ Chậm lại chút nhé, thử lại sau {wait:.0f}s.",
-                ephemeral=True,
-            )
+            return await _safe_followup(interaction, f"⏳ Chậm lại chút nhé, thử lại sau {wait:.0f}s.")
 
         # Kiểm tra các công tắc tính năng cấu hình trên Dashboard
         use_web = bool(acfg.get("default_web_search", False)) if web is None else bool(web)
         eff_thinking = thinking_level if thinking_level is not None else (acfg.get("default_thinking_level") or None)
 
         if file and not acfg.get("allow_file", True):
-            return await interaction.response.send_message("🚫 Tính năng đính kèm ảnh/PDF hiện đang tắt.", ephemeral=True)
+            return await _safe_followup(interaction, "🚫 Tính năng đính kèm ảnh/PDF hiện đang tắt.")
         if ocr and not acfg.get("allow_ocr", True):
-            return await interaction.response.send_message("🚫 Tính năng OCR hiện đang tắt.", ephemeral=True)
+            return await _safe_followup(interaction, "🚫 Tính năng OCR hiện đang tắt.")
         if ocr and not file:
-            return await interaction.response.send_message(
-                "❌ OCR cần đính kèm file ảnh/PDF vào option `file`.",
-                ephemeral=True,
-            )
+            return await _safe_followup(interaction, "❌ OCR cần đính kèm file ảnh/PDF vào option `file`.")
         if use_web and not acfg.get("allow_web_search", True):
             if web is True:
-                return await interaction.response.send_message("🚫 Tính năng tra cứu web hiện đang tắt.", ephemeral=True)
+                return await _safe_followup(interaction, "🚫 Tính năng tra cứu web hiện đang tắt.")
             use_web = False
         if eff_thinking and not acfg.get("allow_thinking", True):
             if thinking_level is not None:
-                return await interaction.response.send_message("🚫 Tính năng suy nghĩ sâu hiện đang tắt.", ephemeral=True)
+                return await _safe_followup(interaction, "🚫 Tính năng suy nghĩ sâu hiện đang tắt.")
             eff_thinking = None
 
         user_cooldowns.mark_used(uid)
-        try:
-            await interaction.response.defer(thinking=True)
-        except Exception:
-            log.exception("Không defer được /ask")
-            return
-        started = time.perf_counter()
         notes: list[str] = []
         features = ["chat"] + [
             name
@@ -305,6 +303,7 @@ def register_chat_commands(
         ]
         model_id = (model or "auto").strip() or "auto"
         lock = None
+        question = None
 
         try:
             # Chọn model hoặc chuỗi Auto
@@ -320,7 +319,7 @@ def register_chat_commands(
             model_id = chain[0]
 
             lock = user_locks.get(uid)
-            await lock.acquire()
+            await asyncio.wait_for(lock.acquire(), timeout=deadline - time.monotonic())
         except Exception as exc:
             log.exception("Lỗi khởi tạo /ask sau defer")
             await _safe_followup(interaction, explain_error(exc))
@@ -345,11 +344,37 @@ def register_chat_commands(
                 max_history_chars=int(scfg.get("max_history_chars", 24000)),
             )
             contents = history + [types.Content(role="user", parts=user_parts)]
-            system_instruction = _build_system_instruction(cfg, ocr=ocr, live_time=is_direct_time_request(prompt))
-
             errors: dict[str, str] = {}
-            deadline = time.monotonic() + 90.0
-            async with gemini_semaphore:
+            plan = None
+            request_id = getattr(interaction, "id", 0)
+            async with asyncio.timeout(deadline - time.monotonic()), gemini_semaphore:
+                question = await gemini_service.normalize_ask(prompt, deadline=deadline, request_id=request_id)
+            if question is not None:
+                if ocr:
+                    question = question.model_copy(update={"intent": "other", "legal_links": False})
+                plan = await gemini_service.plan_ask(question, deadline=deadline, request_id=request_id)
+                if plan.candidates or plan.zones:
+                    selection_timeout = min(40.0, deadline - time.monotonic() - 15.0)
+                    if selection_timeout <= 0:
+                        raise TimeoutError
+                    selected = await choose_ask_location(interaction, plan, timeout=selection_timeout)
+                    if selected is None:
+                        return
+                    if plan.zones:
+                        plan = replace(plan, timezone=plan.zones[selected], zones=())
+                    else:
+                        plan = await gemini_service.select_ask_location(plan, plan.candidates[selected], deadline=deadline)
+                if question.intent != "other":
+                    use_web = False
+                    features = [feature for feature in features if feature != "web"]
+            system_instruction = _build_system_instruction(
+                cfg, ocr=ocr, live_time=(question.intent in {"time", "both"} if question else is_direct_time_request(prompt)),
+                legal_tool=question is None,
+            )
+            plan_kwargs = {"ask_plan": plan} if plan is not None else {
+                "legacy_english": fallback_is_english(prompt, str(getattr(interaction, "locale", ""))),
+            }
+            async with asyncio.timeout(deadline - time.monotonic()), gemini_semaphore:
                 if is_auto:
                     resp, thinking_used, model_id, errors = await gemini_service.call_with_fallback(
                         chain,
@@ -358,6 +383,7 @@ def register_chat_commands(
                         thinking_level=eff_thinking,
                         web_search=use_web,
                         deadline=deadline,
+                        **plan_kwargs,
                     )
                 else:
                     try:
@@ -368,6 +394,7 @@ def register_chat_commands(
                             thinking_level=eff_thinking,
                             web_search=use_web,
                             deadline=deadline,
+                            **plan_kwargs,
                         )
                         model_cooldowns.clear_model(model_id)
                     except (genai_errors.APIError, asyncio.TimeoutError) as exc:
@@ -376,7 +403,7 @@ def register_chat_commands(
 
             parsed = parse_response(resp)
             time_embeds = build_time_embeds(getattr(resp, "time_results", ()) or ())
-            triggered_legal_embed = _response_triggered_legal_embed(resp)
+            triggered_legal_embed = bool(question and question.legal_links and question.intent == "other") or _response_triggered_legal_embed(resp)
             if triggered_legal_embed:
                 _ensure_tos_link_in_answer(parsed)
             if is_auto and model_id in chain:
@@ -391,8 +418,10 @@ def register_chat_commands(
             if not parsed.text:
                 if not time_embeds or parsed.blocked:
                     reason = f"bị chặn ({parsed.blocked})" if parsed.blocked else f"finish_reason={parsed.finish}"
-                    raise UserError(f"Model không trả về nội dung — {reason}. Hãy thử diễn đạt lại.")
-                parsed.text = "Mình đã tra cứu giờ hiện tại cho bạn."
+                    raise UserError(question.message("Model không trả về nội dung. Hãy thử diễn đạt lại.",
+                                                     "The model returned no answer. Please try rephrasing.") if question
+                                    else f"Model không trả về nội dung — {reason}. Hãy thử diễn đạt lại.")
+                parsed.text = question.message("Mình đã tra cứu giờ hiện tại cho bạn.", "I looked up the current time for you.") if question else "Mình đã tra cứu giờ hiện tại cho bạn."
 
             # Lưu lượt hội thoại kèm thông tin người dùng (username, avatar, vai trò server) vào MongoDB
             turns = 0
@@ -454,7 +483,11 @@ def register_chat_commands(
             if not isinstance(exc, UserError):
                 log.exception("Lỗi /ask")
             try:
-                message = explain_error(exc)
+                if question is not None and question.intent != "other" and not isinstance(exc, UserError):
+                    message = question.message("Không thể hoàn tất tra cứu lúc này. Bạn hãy thử lại nhé.",
+                                               "I couldn't complete the lookup. Please try again.")
+                else:
+                    message = explain_error(exc)
             except Exception:
                 message = "⚠️ Có lỗi khi xử lý lệnh, hãy thử lại."
             await _safe_followup(interaction, message)

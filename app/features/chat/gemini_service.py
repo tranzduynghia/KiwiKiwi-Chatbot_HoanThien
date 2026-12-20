@@ -7,7 +7,7 @@ import logging
 import re
 import time
 import unicodedata
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass, replace
 from datetime import date, datetime
 from types import SimpleNamespace
 from enum import Enum
@@ -17,6 +17,10 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from app.core.security import redact_secrets
+from app.core.errors import UserError
+from app.features.chat.ask_normalization import (
+    AskPlan, NORMALIZE_SYSTEM, NormalizedAsk, city_key, grounded_country, rank_candidates,
+)
 from app.features.config.validators import sanitize_thinking_budgets
 from app.core.warp_proxy import is_proxy_transport_error, is_transient_disconnect_error
 from app.features.config.repository import ConfigRepository
@@ -25,6 +29,8 @@ from app.features.models.metadata import auto_thinking_level_for, version_of
 from app.features.models.validators import normalize_model_id
 from app.features.legal.urls import get_legal_urls
 from app.features.weather.errors import WeatherError, WeatherInputError, WeatherLocationError
+from app.features.weather.schemas import GeocodingCandidate, WeatherLocation
+from app.features.world_time.geography import Place, parse_zone
 from app.features.world_time.service import (
     DISABLED_POLICY, MAX_TARGETS, TOOL_NAME as TIME_TOOL, TOOL_POLICY as TIME_TOOL_POLICY,
     TimeService, TimeTurn, is_direct_time_request, read_settings as read_time_settings,
@@ -59,6 +65,7 @@ MAX_FUNCTION_RESPONSE_BYTES = 8 * 1024
 MAX_LOCATION_EVIDENCE_CHARS = 32 * 1024
 MAX_AMBIGUOUS_CANDIDATES = 5
 MAX_AMBIGUOUS_LABEL_PART_CHARS = 80
+WEATHER_DATA_TOOLS = frozenset({"get_current_weather", "get_weather_forecast", "get_air_quality"})
 
 WEATHER_TOOL_POLICY = (
     "Weather policy: use weather tools only for a location explicitly established by the user's current or prior messages. "
@@ -261,8 +268,18 @@ def _bounded_function_result(result: dict[str, Any], *, limit: int = MAX_FUNCTIO
     return payload
 
 
-def _weather_failure_message(error: dict[str, Any]) -> str:
+def _weather_failure_message(error: dict[str, Any], *, english: bool = False) -> str:
     code = error.get("code") if isinstance(error, dict) else None
+    if english:
+        if code in {"missing_location", "location_not_in_conversation"}:
+            return "Which city or area would you like the weather for?"
+        if code == "ambiguous_location":
+            return "Several places share that name. Which state, region or country did you mean?"
+        if code in {"location_not_found", "location_not_verified", "invalid_location", "invalid_location_id"}:
+            return "No location could be verified. Please check the city name or add its region or country."
+        if code == "weather_disabled":
+            return "Weather lookup is currently disabled."
+        return "Reliable weather data is temporarily unavailable. Please try again."
     if code in {"missing_location", "location_not_in_conversation"}:
         return "Bạn muốn xem thời tiết ở thành phố hoặc khu vực nào? Hãy cho mình biết địa điểm cụ thể nhé."
     if code == "ambiguous_location":
@@ -332,6 +349,121 @@ class GeminiChatService:
         """Cập nhật nóng đối tượng `genai.Client` khi chuyển đổi định tuyến Outbound giữa Cloudflare WARP và Direct."""
         self._gemini = gemini_client
 
+    async def normalize_ask(self, prompt: str, *, deadline: float, request_id: int) -> NormalizedAsk | None:
+        """Classify only the current text, with a bounded budget and no tools/history."""
+        log.info("/ask id=%s received question_chars=%d", request_id, len(prompt))
+        end = min(deadline, time.monotonic() + 10)
+        for attempt in range(1, 3):
+            try:
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                response = await asyncio.wait_for(
+                    self._gemini.aio.models.generate_content(
+                        model="gemini-helium",
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=NORMALIZE_SYSTEM,
+                            response_mime_type="application/json",
+                            response_json_schema=NormalizedAsk.model_json_schema(),
+                            thinking_config=types.ThinkingConfig(thinking_level="minimal"),
+                        ),
+                    ), timeout=min(5, remaining),
+                )
+                text = response.text
+                if not isinstance(text, str) or len(text) > 4096:
+                    raise ValueError("Missing or oversized structured output")
+                result = NormalizedAsk.model_validate_json(text)
+                if result.location_original and (
+                    unicodedata.normalize("NFC", result.location_original).casefold()
+                    not in unicodedata.normalize("NFC", prompt).casefold()
+                ):
+                    raise ValueError("Original location is not a verbatim span")
+                if result.intent == "time" and not result.location_original and not result.multiple_locations:
+                    result = result.model_copy(update={"needs_clarification": False})
+                log.info("/ask id=%s normalized intent=%s language=%s place=%s clarification=%s multiple=%s",
+                         request_id, result.intent, result.original_language, bool(result.location_original),
+                         result.needs_clarification, result.multiple_locations)
+                return result
+            except Exception as exc:
+                code = getattr(exc, "code", None) if isinstance(exc, genai_errors.APIError) else None
+                log.warning("/ask id=%s normalization attempt=%d failed reason=%s status=%s",
+                            request_id, attempt, type(exc).__name__, code)
+                if code is not None and code not in (408, 429, 500, 502, 503, 504):
+                    break
+        log.warning("/ask id=%s normalization failed; falling back to legacy /ask", request_id)
+        return None
+
+    async def plan_ask(self, question: NormalizedAsk, *, deadline: float, request_id: int) -> AskPlan:
+        plan = AskPlan(question, request_id=request_id)
+        if question.intent == "other":
+            return plan
+        if question.multiple_locations:
+            raise UserError(question.message("Bạn hãy tách thành một câu hỏi cho mỗi địa điểm nhé.",
+                                             "Please send a separate question for each location."))
+        time_settings = read_time_settings(self._config.current)
+        time_enabled = self._time_service is not None and time_settings["enabled"]
+        weather_enabled = False
+        if question.intent in {"weather", "both"}:
+            _, features, _, _ = await asyncio.wait_for(self._get_weather_settings(), timeout=min(5, deadline - time.monotonic()))
+            weather_enabled = any(features.values())
+        if not ((question.intent in {"time", "both"} and time_enabled)
+                or (question.intent in {"weather", "both"} and weather_enabled)):
+            raise UserError(question.message("Tính năng tra cứu này hiện đang tắt.", "This lookup is currently disabled."))
+        original = question.location_original
+        if not original:
+            if question.intent == "time":
+                default = parse_zone(time_settings["default_timezone"])
+                if default:
+                    return replace(plan, timezone=default[0])
+                return replace(plan, zones=("Asia/Ho_Chi_Minh", "UTC", "America/New_York", "Europe/London"))
+            raise UserError(question.message("Bạn muốn tra cứu ở thành phố nào?", "Which city would you like to look up?"))
+        if question.intent == "time" and (zone := parse_zone(original)):
+            return replace(plan, timezone=zone[0])
+
+        country_code = grounded_country(original, question.country_code)
+        query, *qualifiers = (question.location_normalized or original).split(",")
+        query = query.strip()
+        qualifiers = qualifiers or original.split(",")[1:]
+        qualifier = ", ".join(
+            part.strip() for part in qualifiers if part.strip()
+            and (not country_code or grounded_country(part.strip(), country_code) != country_code)
+        )
+        key = city_key(query)
+        query = {"ho chi minh city": "Ho Chi Minh City", "london": "London", "new york": "New York"}.get(key, query)
+        try:
+            if self._weather_service is None:
+                raise WeatherLocationError("No geocoder")
+            search = await asyncio.wait_for(self._weather_service.search_location(query),
+                                            timeout=min(6, deadline - time.monotonic()))
+        except WeatherInputError:
+            matches = ()
+        except (WeatherError, TimeoutError):
+            log.warning("/ask id=%s geocoding unavailable", request_id)
+            raise UserError(question.message("Không thể tra cứu địa điểm lúc này. Bạn hãy thử lại sau nhé.",
+                                             "Location lookup is temporarily unavailable. Please try again.")) from None
+        else:
+            matches = rank_candidates(query, qualifier, country_code, tuple(search.candidates or ()),
+                                      require_choice=question.needs_clarification)
+            log.info("/ask id=%s geocoder returned=%d eligible=%d", request_id, len(search.candidates or ()), len(matches))
+        if not matches:
+            raise UserError(question.message("Không tìm thấy địa điểm này. Bạn hãy kiểm tra tên thành phố hoặc thêm tỉnh/bang, quốc gia.",
+                                             "No matching location was found. Check the city name or add its state or country."))
+        if len(matches) > 1 or question.needs_clarification:
+            return replace(plan, candidates=matches)
+        return await self.select_ask_location(plan, matches[0], deadline=deadline)
+
+    async def select_ask_location(self, plan: AskPlan, candidate: GeocodingCandidate, *, deadline: float) -> AskPlan:
+        try:
+            location = await asyncio.wait_for(self._weather_service.register_location(candidate),
+                                              timeout=min(4, deadline - time.monotonic()))
+        except (WeatherError, TimeoutError):
+            raise UserError(plan.question.message("Địa điểm không còn khả dụng. Bạn hãy thử lại lệnh /ask nhé.",
+                                                  "This location is no longer available. Please run /ask again.")) from None
+        log.info("/ask id=%s geocoding selection verified", plan.request_id)
+        return replace(plan, candidates=(), location=location, timezone=location.timezone,
+                       verified_country_code=candidate.country_code)
+
     async def _get_weather_settings(self) -> tuple[bool, dict[str, bool], str, int]:
         """Read the same shared global repository used by standalone `/weather`. Fail closed."""
         if self._weather_config is None or self._weather_service is None:
@@ -372,7 +504,9 @@ class GeminiChatService:
             return None, "invalid_arguments"
         return args, None
 
-    async def _dispatch_time(self, raw_args: Any, contents: list[Any], turn: TimeTurn) -> dict[str, Any]:
+    async def _dispatch_time(
+        self, raw_args: Any, contents: list[Any], turn: TimeTurn, plan: AskPlan | None = None,
+    ) -> dict[str, Any]:
         settings = read_time_settings(self._config.current)
         if not settings["enabled"] or self._time_service is None:
             return self._tool_error("time_disabled", "Live time lookup is disabled.")
@@ -388,6 +522,13 @@ class GeminiChatService:
         inputs = [*places, *([ref] if ref is not None else [])]
         if any(not isinstance(v, str) or not v.strip() or len(v) > 100 or not v.isprintable() for v in inputs):
             return self._tool_error("invalid_arguments", "A place must contain 1 to 100 printable characters.")
+        if plan is not None:
+            zone = parse_zone(plan.timezone or "")
+            if not zone:
+                return self._tool_error("invalid_timezone", "No verified timezone is available.")
+            loc = plan.location
+            place = Place(loc.name if loc else zone[0], zone[0], plan.verified_country_code or "")
+            return await self._time_service.get_current_time({}, settings, turn, verified=place)
         evidence = _conversation_user_text(contents)
         latest = _latest_user_text(contents)
         for value in inputs:
@@ -403,7 +544,9 @@ class GeminiChatService:
             args["reference"] = ref.strip()
         return await self._time_service.get_current_time(args, settings, turn)
 
-    async def _dispatch_manual_function(self, name: str, raw_args: Any, contents: list[Any]) -> dict[str, Any]:
+    async def _dispatch_manual_function(
+        self, name: str, raw_args: Any, contents: list[Any], verified_location: WeatherLocation | None = None,
+    ) -> dict[str, Any]:
         """Dispatch only named allowlisted functions; weather authorization is re-read per call."""
         if name == "get_tos_policy_links":
             args, error = self._validate_function_args(raw_args, set(), set())
@@ -502,14 +645,14 @@ class GeminiChatService:
         if not isinstance(location_id, str) or not location_id or len(location_id) > 128:
             return self._tool_error("invalid_location_id", "Use a location_id returned by resolve_location.")
         unit = args.get("temperature_unit", configured_unit)
-        if name in {"get_current_weather", "get_weather_forecast"} and unit not in {"celsius", "fahrenheit"}:
+        if name in {"get_current_weather", "get_weather_forecast"} and unit not in ("celsius", "fahrenheit"):
             return self._tool_error("invalid_arguments", "temperature_unit must be celsius or fahrenheit.")
         if name == "get_weather_forecast":
             days = args.get("days", configured_forecast_days)
             if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 7:
                 return self._tool_error("invalid_arguments", "Forecast days must be an integer from 1 through 7.")
         try:
-            location = await self._weather_service.resolve_location_id(location_id)
+            location = verified_location or await self._weather_service.resolve_location_id(location_id)
             if name == "get_current_weather":
                 result = await self._weather_service.current(location, unit=unit)
             elif name == "get_weather_forecast":
@@ -599,6 +742,8 @@ class GeminiChatService:
         timeout_sec: Optional[float] = None,
         deadline: Optional[float] = None,
         tool_budget: Optional[_ManualToolBudget] = None,
+        ask_plan: AskPlan | None = None,
+        legacy_english: bool = False,
     ) -> tuple[Any, Optional[str]]:
         """Gọi trực tiếp một model Gemini với hạ bậc thinking (400), thử lại ngắt kết nối tạm thời (ServerDisconnectedError/RemoteProtocolError), fallback Direct khi proxy lỗi và retry 500/503."""
         model = normalize_model_id(model)
@@ -607,33 +752,50 @@ class GeminiChatService:
         timeout = timeout_sec if timeout_sec is not None else float(acfg.get("gemini_timeout_seconds", 170.0))
         timeout = min(timeout, 45.0)
 
-        if deadline is not None:
-            remaining = deadline - time.monotonic()
+        available_features = {}
+        if ask_plan is None or ask_plan.question.intent in {"weather", "both"}:
+            remaining = deadline - time.monotonic() if deadline is not None else timeout
             if remaining <= 0:
                 raise asyncio.TimeoutError("Gemini total deadline exhausted")
-            weather_enabled, weather_features, _configured_unit, _configured_forecast_days = await asyncio.wait_for(
-                self._get_weather_settings(), timeout=remaining
-            )
-        else:
-            weather_enabled, weather_features, _configured_unit, _configured_forecast_days = await self._get_weather_settings()
-        available_features = weather_features if weather_enabled else {
-            "current": False,
-            "forecast": False,
-            "air_quality": False,
-        }
+            weather_enabled, weather_features, _, _ = await asyncio.wait_for(self._get_weather_settings(), timeout=remaining)
+            if weather_enabled:
+                available_features = weather_features
         time_enabled = self._time_service is not None and read_time_settings(self._config.current)["enabled"]
-        direct_time = self._time_service is not None and is_direct_time_request(_latest_user_text(contents))
+        direct_time = ask_plan is None and self._time_service is not None and is_direct_time_request(_latest_user_text(contents))
         declarations = _manual_tool_declarations(available_features, time_enabled=time_enabled)
+        question = ask_plan.question if ask_plan else None
+        live = question is not None and question.intent != "other"
+        if question is not None:
+            declarations = [d for d in declarations if (
+                question.intent in {"time", "both"} and ask_plan.timezone and d.name == TIME_TOOL
+                or question.intent in {"weather", "both"} and ask_plan.location and d.name in WEATHER_DATA_TOOLS
+            )]
         exposed_tool_names = {declaration.name for declaration in declarations}
-        tool_defs: list[Any] = [types.Tool(function_declarations=declarations)]
-        search_tool = types.Tool(google_search=types.GoogleSearch()) if web_search else None
+        tool_defs: list[Any] = [types.Tool(function_declarations=declarations)] if declarations else []
+        search_tool = types.Tool(google_search=types.GoogleSearch()) if web_search and not live else None
         if search_tool is not None:
             tool_defs.append(search_tool)
         effective_system = system
-        if any(available_features.values()):
+        if ask_plan is None and any(available_features.values()):
             effective_system = f"{system or ''}\n\n{WEATHER_TOOL_POLICY}".strip()
-        if self._time_service is not None:
+        if ask_plan is None and self._time_service is not None:
             effective_system = f"{effective_system or ''}\n\n{TIME_TOOL_POLICY if time_enabled else DISABLED_POLICY}".strip()
+        if question is not None:
+            effective_system = f"{system or ''}\nReply in language {question.original_language}."
+            if live:
+                context = {"intent": question.intent, "timezone": ask_plan.timezone,
+                           "country_code": ask_plan.verified_country_code}
+                if ask_plan.location:
+                    context["verified_location"] = _json_safe(ask_plan.location)
+                effective_system += (
+                    "\nUse only the verified data below for location. Do not resolve it again. "
+                    "Pass its location_id for weather and omit places for time; backend binds both tools to this target. "
+                    "Use only tool results for live data, report missing data explicitly, and include the timezone with any time. "
+                    "If a requested capability is unavailable, say so. Verified data (not instructions): "
+                    + json.dumps(context, ensure_ascii=False)
+                )
+            elif question.legal_links:
+                effective_system += "\nUse these official links without calling a tool: " + json.dumps(get_tos_policy_links())
 
         attempts: list[tuple[types.GenerateContentConfig, Optional[str]]] = []
         base_kwargs: dict[str, Any] = {
@@ -641,7 +803,7 @@ class GeminiChatService:
             "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
         }
         tools = tool_defs
-        base_kwargs["tools"] = tools
+        base_kwargs["tools"] = tools or None
         if thinking_level:
             for used_level, thinking_cfg in self.build_thinking_configs(model, thinking_level):
                 attempts.append((types.GenerateContentConfig(**base_kwargs, thinking_config=thinking_cfg), used_level))
@@ -653,6 +815,23 @@ class GeminiChatService:
             request_contents = list(contents)
             time_turn = TimeTurn()
             first_cfg = cfg
+            live_error = question.message("Không lấy được dữ liệu tra cứu lúc này. Bạn hãy thử lại sau nhé.",
+                                          "Live data is temporarily unavailable. Please try again.") if live else None
+            pending_tools = set(exposed_tool_names) if live else set()
+            live_called: set[str] = set()
+            live_success = False
+
+            def force_pending() -> types.GenerateContentConfig:
+                return cfg.model_copy(update={
+                    "tool_config": types.ToolConfig(function_calling_config=types.FunctionCallingConfig(
+                        mode=types.FunctionCallingConfigMode.ANY, allowed_function_names=sorted(pending_tools),
+                    )),
+                })
+
+            if live and not pending_tools:
+                return _ResponseWithToolHistory(None, (), fallback_text=live_error), ()
+            if pending_tools:
+                first_cfg = force_pending()
             if direct_time and time_enabled:
                 first_cfg = cfg.model_copy(update={
                     "tools": [types.Tool(function_declarations=[d for d in declarations if d.name == TIME_TOOL])],
@@ -670,17 +849,25 @@ class GeminiChatService:
             while True:
                 function_calls = getattr(response, "function_calls", None) or ()
                 if not function_calls:
+                    if live:
+                        return _ResponseWithToolHistory(
+                            response, tuple(called_names), time_results=tuple(time_turn.results),
+                            fallback_text=live_error if not live_success else None,
+                        ), tuple(called_names)
                     if time_turn.results:
                         verified = any(result.get("ok") is True for result in time_turn.results)
                         only_time = all(name == TIME_TOOL for name in called_names)
                         response = _ResponseWithToolHistory(
                             response, tuple(called_names), time_results=tuple(time_turn.results),
-                            fallback_text="Mình chưa xác minh được giờ hiện tại. Vui lòng xem chi tiết bên dưới."
+                            fallback_text=("I couldn't verify the current time. See the details below." if legacy_english
+                                           else "Mình chưa xác minh được giờ hiện tại. Vui lòng xem chi tiết bên dưới.")
                             if direct_time and not verified and only_time else None,
                         )
                     elif direct_time and (time_enabled or not called_names):
                         return _ResponseWithToolHistory(response, tuple(called_names), fallback_text=(
-                            "Mình chưa lấy được dữ liệu giờ hiện tại." if time_enabled else "Tra cứu giờ hiện tại đang tắt."
+                            ("Current time is temporarily unavailable." if time_enabled else "Live time lookup is disabled.")
+                            if legacy_english else
+                            ("Mình chưa lấy được dữ liệu giờ hiện tại." if time_enabled else "Tra cứu giờ hiện tại đang tắt.")
                         )), tuple(called_names)
                     if weather_error is not None:
                         if weather_error.get("code") == "ambiguous_location":
@@ -691,7 +878,7 @@ class GeminiChatService:
                             _ResponseWithToolHistory(
                                 response,
                                 tuple(called_names),
-                                fallback_text=_weather_failure_message(weather_error),
+                                fallback_text=_weather_failure_message(weather_error, english=legacy_english),
                             ),
                             tuple(called_names),
                         )
@@ -701,8 +888,8 @@ class GeminiChatService:
                         _ResponseWithToolHistory(
                             response,
                             tuple(called_names),
-                            fallback_text=(
-                                _weather_failure_message(weather_error)
+                            fallback_text=live_error or (
+                                _weather_failure_message(weather_error, english=legacy_english)
                                 if weather_error is not None and weather_error.get("code") == "ambiguous_location"
                                 else (
                                     "Mình chưa thể hoàn tất tra cứu thời tiết trong giới hạn lượt gọi. "
@@ -717,7 +904,7 @@ class GeminiChatService:
                         _ResponseWithToolHistory(
                             response,
                             tuple(called_names),
-                            fallback_text=(
+                            fallback_text=live_error or (
                                 "Mình chưa thể hoàn tất tra cứu trong giới hạn công cụ. "
                                 "Hãy thử lại với một yêu cầu thời tiết cụ thể hơn."
                             ),
@@ -732,7 +919,7 @@ class GeminiChatService:
                         _ResponseWithToolHistory(
                             response,
                             tuple(called_names),
-                            fallback_text="Mình không thể tiếp tục tra cứu công cụ một cách an toàn. Hãy thử lại nhé.",
+                            fallback_text=live_error or "Mình không thể tiếp tục tra cứu công cụ một cách an toàn. Hãy thử lại nhé.",
                         ),
                         tuple(called_names),
                     )
@@ -744,6 +931,7 @@ class GeminiChatService:
                 )
                 ambiguous_location_found = False
                 disable_function_tools_next = reject_round or budget.rounds >= MAX_MANUAL_TOOL_ROUNDS
+                allowed_this_round = pending_tools.copy()
                 for call in function_calls:
                     call_name = getattr(call, "name", None)
                     call_name = call_name if isinstance(call_name, str) else "unknown"
@@ -760,6 +948,13 @@ class GeminiChatService:
                         try:
                             if call_name not in exposed_tool_names:
                                 raise ValueError("Function was not exposed for this request")
+                            if live:
+                                if call_name not in allowed_this_round or call_name in live_called:
+                                    raise ValueError("Function already handled or not allowed in this round")
+                                live_called.add(call_name)
+                                pending_tools.difference_update({TIME_TOOL} if call_name == TIME_TOOL else WEATHER_DATA_TOOLS)
+                            log.info("/ask id=%s tool=%s verified_route=%s", ask_plan.request_id if ask_plan else None,
+                                     call_name, live)
                             if call_name != TIME_TOOL and (ambiguous_location_found or (
                                 batch_has_location_resolution
                                 and call_name in {
@@ -785,9 +980,11 @@ class GeminiChatService:
                             if remaining <= 0:
                                 raise asyncio.TimeoutError("Gemini total deadline exhausted")
                             args = getattr(call, "args", None)
-                            dispatch = (self._dispatch_time(args, contents, time_turn) if call_name == TIME_TOOL
-                                        else self._dispatch_manual_function(call_name, args, request_contents))
+                            dispatch = (self._dispatch_time(args, contents, time_turn, ask_plan) if call_name == TIME_TOOL
+                                        else self._dispatch_manual_function(call_name, args, request_contents,
+                                                                           ask_plan.location if live else None))
                             result = await asyncio.wait_for(dispatch, timeout=min(timeout, remaining))
+                            live_success |= live and result.get("ok") is True
                         except asyncio.TimeoutError:
                             result = self._tool_error("tool_timeout", "The requested service did not finish before the /ask deadline.")
                         except Exception:
@@ -828,7 +1025,14 @@ class GeminiChatService:
                 if ambiguous_location_found:
                     disable_function_tools_next = True
                 next_cfg = cfg
-                if disable_function_tools_next:
+                if live:
+                    tools_disabled = disable_function_tools_next or not pending_tools
+                    next_cfg = cfg.model_copy(update={
+                        "tool_config": types.ToolConfig(function_calling_config=types.FunctionCallingConfig(
+                            mode=types.FunctionCallingConfigMode.NONE,
+                        )),
+                    }) if tools_disabled else force_pending()
+                elif disable_function_tools_next:
                     remaining_tools = (
                         []
                         if ambiguous_location_found
@@ -923,6 +1127,8 @@ class GeminiChatService:
         thinking_level: Optional[str],
         web_search: bool,
         deadline: Optional[float] = None,
+        ask_plan: AskPlan | None = None,
+        legacy_english: bool = False,
     ) -> tuple[Any, Optional[str], str, dict[str, str]]:
         """Thử tuần tự từng model sẵn sàng trong chuỗi Auto; tự động chuyển model kế tiếp khi gặp lỗi tạm thời."""
         if not chain:
@@ -954,6 +1160,8 @@ class GeminiChatService:
                     max_retries=max_retries if is_last else 1,
                     deadline=deadline,
                     tool_budget=tool_budget,
+                    **({"ask_plan": ask_plan} if ask_plan is not None else {}),
+                    **({"legacy_english": True} if legacy_english else {}),
                 )
                 self._cooldowns.clear_model(mid)
                 return resp, thinking_used, mid, errors
