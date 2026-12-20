@@ -376,6 +376,7 @@ class WarpProxyService:
         probe_timeout: float = 0.25,
         connect_poll_timeout: float = 7.0,
         connect_poll_interval: float = 0.5,
+        connect_attempt_timeout: float = 60.0,
         cli_timeout: float = 25.0,
         verify_trace_on_start: bool = True,
         log_path: Optional[str] = None,
@@ -408,6 +409,7 @@ class WarpProxyService:
         self._probe_timeout = max(0.05, float(probe_timeout))
         self._connect_poll_timeout = max(0.2, float(connect_poll_timeout))
         self._connect_poll_interval = max(0.02, float(connect_poll_interval))
+        self._connect_attempt_timeout = max(1.0, float(connect_attempt_timeout))
         self._cli_timeout = max(0.5, float(cli_timeout))
         self._verify_trace_on_start = bool(verify_trace_on_start)
         self._log_path = log_path or ""
@@ -420,7 +422,7 @@ class WarpProxyService:
         self._enabled: bool = bool(enabled)
         self._connected: bool = False
         self._probed_once: bool = False
-        self._applied_proxy_url: Optional[str] = None
+        self._applied_proxy_url: Optional[str] = self.proxy_url if (self.explicit_proxy_url and self._enabled) else None
         self._ram_mb: Optional[float] = None
         self._pid: Optional[int] = None
         self._last_checked_mono: float = 0.0
@@ -605,6 +607,14 @@ class WarpProxyService:
             except Exception:
                 pass
             return 124, f"wgcf {args[0] if args else ''} quá hạn thời gian"
+        except asyncio.CancelledError:
+            try:
+                if getattr(proc, "returncode", None) is None:
+                    proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+            raise
         except Exception as exc:
             return 1, sanitize_warp_diagnostic(f"{type(exc).__name__}: {exc}")
 
@@ -783,8 +793,7 @@ class WarpProxyService:
                 self._set_loopback_port(port)
             self._enabled = True
 
-            # In containers, docker-entrypoint owns warp-svc and warp-cli setup.
-            # The app only adopts the local SOCKS5 listener and routes traffic to it.
+            # If an external WARP service manages the tunnel, adopt its local SOCKS5 listener.
             if self._find_binary("warp-cli") and self._find_binary("warp-svc"):
                 return await self._adopt_external_proxy_locked()
 
@@ -793,6 +802,13 @@ class WarpProxyService:
                 if already_up:
                     self._connected = True
                     self._mark_checked()
+                    if self._verify_trace_on_start:
+                        trace = await self._verify_trace_locked()
+                        if not trace.get("warp_ok"):
+                            self._connected = False
+                            self._set_diagnostic("trace_failed", trace.get("error") or "Trace chưa xác nhận warp=on")
+                            await self._apply_route_hooks(None)
+                            return self.status_snapshot()
                     self._set_diagnostic("connected", None)
                     await self._apply_route_hooks(self.proxy_url)
                     return self.status_snapshot()
@@ -844,12 +860,16 @@ class WarpProxyService:
 
             self._connected = True
             self._mark_checked()
-            self._set_diagnostic("connected", None)
-            await self._apply_route_hooks(self.proxy_url)
             if self._verify_trace_on_start:
                 trace = await self._verify_trace_locked()
                 if not trace.get("warp_ok"):
                     log.warning("wireproxy đã lắng nghe nhưng cdn-cgi/trace chưa xác nhận warp=on (%s).", trace.get("error") or trace.get("warp"))
+                    self._connected = False
+                    self._set_diagnostic("trace_failed", trace.get("error") or "Trace chưa xác nhận warp=on")
+                    await self._apply_route_hooks(None)
+                    return self.status_snapshot()
+            self._set_diagnostic("connected", None)
+            await self._apply_route_hooks(self.proxy_url)
             return self.status_snapshot()
 
     async def _adopt_external_proxy_locked(self) -> dict[str, Any]:
@@ -1017,18 +1037,41 @@ class WarpProxyService:
         *,
         interval_seconds: float = 60.0,
     ) -> None:
-        """Tác vụ nền định kỳ kiểm tra và tự khôi phục định tuyến WARP khi cổng loopback phục hồi."""
+        """Khởi động WARP nền với timeout, thử lại khi lỗi và tiếp tục theo dõi kết nối."""
         interval = max(1.0, float(interval_seconds))
         try:
             while not is_closed():
-                await asyncio.sleep(interval)
-                if is_closed():
-                    break
-                if self._enabled and not self._connected:
+                if self._enabled and not self.explicit_proxy_url:
                     try:
-                        await self.refresh_status(force=True)
+                        if self._connected:
+                            snapshot = await self.refresh_status(force=True)
+                        else:
+                            snapshot = await asyncio.wait_for(
+                                self.start_and_connect(),
+                                timeout=self._connect_attempt_timeout,
+                            )
+                        if not snapshot.get("connected"):
+                            diagnostic = snapshot.get("diagnostic") or snapshot.get("diagnostic_code") or "unavailable"
+                            log.warning(
+                                "WARP proxy chưa sẵn sàng (%s); ứng dụng tiếp tục qua Direct và sẽ thử lại trong %.0f giây.",
+                                diagnostic,
+                                interval,
+                            )
+                    except asyncio.TimeoutError:
+                        await self.fallback_to_direct("WARP connection attempt timed out")
+                        log.warning(
+                            "WARP connection attempt exceeded %.0f seconds; ứng dụng tiếp tục qua Direct và sẽ thử lại trong %.0f giây.",
+                            self._connect_attempt_timeout,
+                            interval,
+                        )
                     except Exception as exc:
-                        log.debug("Lỗi kiểm tra khôi phục WARP định kỳ: %s", type(exc).__name__)
+                        await self.fallback_to_direct(f"{type(exc).__name__}: {exc}")
+                        log.warning(
+                            "WARP startup/recovery attempt failed (%s); ứng dụng tiếp tục qua Direct và sẽ thử lại trong %.0f giây.",
+                            sanitize_warp_diagnostic(f"{type(exc).__name__}: {exc}") or type(exc).__name__,
+                            interval,
+                        )
+                await asyncio.sleep(interval)
         except asyncio.CancelledError:
             return
 

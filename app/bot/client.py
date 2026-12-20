@@ -312,13 +312,15 @@ class AskBot(discord.Client):
         await self.init_database()  # Kết nối MongoDB + nạp cấu hình động trước khi sync & chạy
 
         tunnel_cfg = self.container.config_repo.tunnel_cfg()
-        if getattr(self.container, "warp_proxy", None) is not None:
+        warp_proxy = getattr(self.container, "warp_proxy", None)
+        if warp_proxy is not None:
             warp_enabled = bool(tunnel_cfg.get("warp_outbound_enabled", settings.warp_outbound_enabled))
-            if warp_enabled:
-                # Khởi động/xác minh WARP nền không chặn quá trình đăng nhập Discord Gateway
-                self.loop.create_task(self.container.warp_proxy.start_and_connect())
-            else:
-                await self.container.warp_proxy.set_enabled(False, force_probe=False)
+            if not warp_enabled:
+                await warp_proxy.set_enabled(False, force_probe=False)
+            if hasattr(warp_proxy, "run_recovery_loop"):
+                self._warp_recovery_task = self.loop.create_task(
+                    warp_proxy.run_recovery_loop(self.is_closed, interval_seconds=60.0)
+                )
         if tunnel_cfg.get("cf_tunnel_enabled"):
             await self.container.cloudflare_tunnel.apply_config(tunnel_cfg)
 
@@ -333,10 +335,6 @@ class AskBot(discord.Client):
         self._memory_watchdog_task = self.loop.create_task(
             self.container.memory_watchdog.run_forever(self.is_closed)
         )
-        if getattr(self.container, "warp_proxy", None) is not None and hasattr(self.container.warp_proxy, "run_recovery_loop"):
-            self._warp_recovery_task = self.loop.create_task(
-                self.container.warp_proxy.run_recovery_loop(self.is_closed, interval_seconds=60.0)
-            )
 
         synced: list[app_commands.AppCommand] = []
         try:
