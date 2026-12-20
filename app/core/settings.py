@@ -247,6 +247,7 @@ def build_default_config() -> dict[str, Any]:
             "show_sources": True,
         },
         "weather": build_default_weather_config(),
+        "time_integration": {"enabled": True, "default_timezone": "Asia/Ho_Chi_Minh", "provider": "system"},
         "session": {
             "session_idle_hours": parse_float_env("SESSION_IDLE_HOURS", 2.0),
             "max_history_messages": max(2, parse_int_env("MAX_HISTORY_MESSAGES", 20)),

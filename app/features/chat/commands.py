@@ -30,6 +30,8 @@ from app.features.sessions.history import history_to_contents
 from app.features.sessions.repository import SessionRepository
 from app.features.legal.defaults import LEGAL_DOC_LABELS
 from app.features.legal.urls import get_legal_urls
+from app.features.world_time.presentation import build_time_embeds
+from app.features.world_time.service import is_direct_time_request
 
 log = logging.getLogger("gemini-bot.chat")
 NO_MENTIONS = discord.AllowedMentions.none()
@@ -43,10 +45,10 @@ LEGAL_POLICY_INSTRUCTION = (
 )
 
 
-def _build_system_instruction(cfg: dict[str, Any], *, ocr: bool) -> str:
+def _build_system_instruction(cfg: dict[str, Any], *, ocr: bool, live_time: bool = False) -> str:
     """Ghép System Instruction chính, ngày hiện tại và OCR Instruction theo cấu hình động."""
     system_prompt = cfg.get("system_prompt") or ""
-    if cfg.get("append_current_date", True):
+    if not live_time and cfg.get("append_current_date", True):
         system = f"{system_prompt}\nHôm nay là {datetime.now(PACIFIC_TZ):%d/%m/%Y}."
     else:
         system = system_prompt
@@ -158,6 +160,7 @@ async def _send_reply(
     tail: str,
     acfg: dict[str, Any],
     triggered_legal_embed: bool = False,
+    time_embeds: list[discord.Embed] | None = None,
 ) -> None:
     """Gửi Embed suy nghĩ (nếu có) và chia đoạn văn bản trả lời (hoặc xuất file `answer.md` nếu quá dài)."""
     if parsed.thoughts and acfg.get("show_thoughts_embed", True):
@@ -191,6 +194,8 @@ async def _send_reply(
         if legal_embed is not None:
             send_kwargs["embed"] = legal_embed
         await interaction.followup.send(**send_kwargs)
+    for embed in time_embeds or ():
+        await interaction.followup.send(embed=embed, allowed_mentions=NO_MENTIONS)
 
 
 async def _safe_followup(interaction: discord.Interaction, message: str) -> None:
@@ -340,7 +345,7 @@ def register_chat_commands(
                 max_history_chars=int(scfg.get("max_history_chars", 24000)),
             )
             contents = history + [types.Content(role="user", parts=user_parts)]
-            system_instruction = _build_system_instruction(cfg, ocr=ocr)
+            system_instruction = _build_system_instruction(cfg, ocr=ocr, live_time=is_direct_time_request(prompt))
 
             errors: dict[str, str] = {}
             deadline = time.monotonic() + 90.0
@@ -370,6 +375,7 @@ def register_chat_commands(
                         raise
 
             parsed = parse_response(resp)
+            time_embeds = build_time_embeds(getattr(resp, "time_results", ()) or ())
             triggered_legal_embed = _response_triggered_legal_embed(resp)
             if triggered_legal_embed:
                 _ensure_tos_link_in_answer(parsed)
@@ -383,8 +389,10 @@ def register_chat_commands(
                 notes.append(f"Model `{model_id}` không có mức `{eff_thinking}`, đã dùng mức `{thinking_used}`")
 
             if not parsed.text:
-                reason = f"bị chặn ({parsed.blocked})" if parsed.blocked else f"finish_reason={parsed.finish}"
-                raise UserError(f"Model không trả về nội dung — {reason}. Hãy thử diễn đạt lại.")
+                if not time_embeds or parsed.blocked:
+                    reason = f"bị chặn ({parsed.blocked})" if parsed.blocked else f"finish_reason={parsed.finish}"
+                    raise UserError(f"Model không trả về nội dung — {reason}. Hãy thử diễn đạt lại.")
+                parsed.text = "Mình đã tra cứu giờ hiện tại cho bạn."
 
             # Lưu lượt hội thoại kèm thông tin người dùng (username, avatar, vai trò server) vào MongoDB
             turns = 0
@@ -432,6 +440,7 @@ def register_chat_commands(
                 tail=tail,
                 acfg=acfg,
                 triggered_legal_embed=triggered_legal_embed,
+                time_embeds=time_embeds,
             )
             usage_stats.record(model_id, True, features)
 

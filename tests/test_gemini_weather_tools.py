@@ -156,7 +156,7 @@ async def test_weather_declarations_follow_global_and_category_toggles_and_searc
 
     declarations = [declaration for tool in captured[0].tools for declaration in (tool.function_declarations or [])]
     names = {declaration.name for declaration in declarations}
-    assert names == {"get_tos_policy_links", "resolve_location", "get_weather_forecast"}
+    assert names == {"get_tos_policy_links", "resolve_location", "get_weather_forecast", "get_current_time"}
     forecast_declaration = next(declaration for declaration in declarations if declaration.name == "get_weather_forecast")
     assert forecast_declaration.parameters.required == ["location_id"]
     assert any(tool.google_search is not None for tool in captured[0].tools)
@@ -173,8 +173,9 @@ async def test_weather_declarations_follow_global_and_category_toggles_and_searc
         for tool in captured[1].tools
         for declaration in (tool.function_declarations or [])
     }
-    assert disabled_names == {"get_tos_policy_links"}
-    assert captured[1].system_instruction == "unchanged"
+    assert disabled_names == {"get_tos_policy_links", "get_current_time"}
+    assert captured[1].system_instruction.startswith("unchanged")
+    assert "Weather policy" not in captured[1].system_instruction
 
 
 @pytest.mark.asyncio

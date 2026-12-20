@@ -23,145 +23,11 @@ function normalizeThinkingBudgetProfiles(rawBudgets) {
   return budgets;
 }
 
-export function createAskConfigTabController({ onConfigSaved, isAdmin = false }) {
+export function createAskConfigTabController({ onConfigSaved }) {
   let initialState = null;
   let thinkingBudgets = {};
   let modelsReady = false;
   let modelCatalog = new Map();
-  let weatherInitialState = null;
-  let weatherProjection = null;
-  let weatherCandidates = new Map();
-  let stagedDefaultLocationId = null;
-  let stagedLocationLabel = "";
-  let weatherLocationTouched = false;
-  let weatherRequestSequence = 0;
-
-  function weatherLocationLabel(location) {
-    if (!location || typeof location !== "object") return "";
-    return [location.name, location.admin, location.country].filter((part) => typeof part === "string" && part.trim()).join(" · ");
-  }
-
-  function weatherReadFormState() {
-    const baseLocation = weatherLocationLabel(weatherProjection?.default_location);
-    return {
-      enabled: document.getElementById("weather-ask-enabled").checked,
-      features: {
-        current: document.getElementById("weather-feature-current").checked,
-        forecast: document.getElementById("weather-feature-forecast").checked,
-        air_quality: document.getElementById("weather-feature-air-quality").checked,
-      },
-      language: document.getElementById("weather-language").value,
-      unit: document.getElementById("weather-unit").value,
-      forecast_days: Number(document.getElementById("weather-forecast-days").value),
-      fallback_city: document.getElementById("weather-fallback-city").value,
-      default_location_label: weatherLocationTouched
-        ? stagedLocationLabel
-        : baseLocation,
-    };
-  }
-
-  function renderWeatherProjection(weather) {
-    weatherProjection = weather || {};
-    document.getElementById("weather-ask-enabled").checked = weatherProjection.enabled !== false;
-    document.getElementById("weather-feature-current").checked = weatherProjection.features?.current !== false;
-    document.getElementById("weather-feature-forecast").checked = weatherProjection.features?.forecast !== false;
-    document.getElementById("weather-feature-air-quality").checked = weatherProjection.features?.air_quality !== false;
-    document.getElementById("weather-language").value = weatherProjection.language || "follow_user";
-    document.getElementById("weather-unit").value = weatherProjection.unit || "celsius";
-    document.getElementById("weather-forecast-days").value = String(weatherProjection.forecast_days || 3);
-    document.getElementById("weather-fallback-city").value = weatherProjection.fallback_city || "ho_chi_minh";
-    stagedDefaultLocationId = null;
-    stagedLocationLabel = "";
-    weatherLocationTouched = false;
-    renderWeatherLocation();
-    const ttl = weatherProjection.ttl_seconds || {};
-    const minutes = (seconds) => Number.isFinite(Number(seconds)) ? `${Math.round(Number(seconds) / 60)} min` : "—";
-    const askStatus = weatherProjection.status?.ask_policy === "disabled" ? "ASK tool policy: tắt" : "ASK tool policy: bật";
-    const locationStatus = weatherProjection.status?.default_location === "configured" ? "đã đặt mặc định toàn cục" : "chưa đặt địa điểm mặc định";
-    document.getElementById("weather-readonly-info").textContent =
-      `${askStatus} · ${locationStatus} · Cache: hiện tại ${minutes(ttl.current)}, dự báo ${minutes(ttl.forecast)}, AQI ${minutes(ttl.air_quality)} · vị trí đã xác minh ${minutes(ttl.verified_location)} · lựa chọn tìm kiếm ${minutes(ttl.search_selection)}.`;
-    weatherInitialState = weatherReadFormState();
-  }
-
-  function renderWeatherLocation() {
-    const display = document.getElementById("weather-default-location-display");
-    const region = document.getElementById("weather-default-location-region");
-    if (weatherLocationTouched) {
-      display.textContent = stagedLocationLabel || "Chưa đặt · dùng thành phố dự phòng";
-      region.textContent = stagedLocationLabel ? "Lựa chọn mới · sẽ áp dụng sau khi lưu" : "Đã yêu cầu xóa mặc định toàn cục";
-      return;
-    }
-    const location = weatherProjection?.default_location;
-    display.textContent = weatherLocationLabel(location) || "Chưa đặt · dùng thành phố dự phòng";
-    region.textContent = location ? `Múi giờ: ${location.timezone || "được xác minh từ kết quả địa điểm"}` : "";
-  }
-
-  function setWeatherStatus(message, kind = "info") {
-    const status = document.getElementById("weather-config-status");
-    status.textContent = message;
-    status.className = `text-xs ${kind === "error" ? "text-rose-300" : kind === "success" ? "text-emerald-300" : "text-slate-400"}`;
-  }
-
-  async function loadWeatherConfig() {
-    if (!isAdmin) {
-      document.getElementById("weather-config-fields").disabled = true;
-      setWeatherStatus("Weather Integration chỉ dành cho Admin.", "info");
-      return;
-    }
-    const sequence = ++weatherRequestSequence;
-    const fields = document.getElementById("weather-config-fields");
-    fields.disabled = true;
-    setWeatherStatus("Đang tải cấu hình Weather Integration…");
-    try {
-      const result = await apiRequest("/api/config/weather", { method: "GET" });
-      if (sequence !== weatherRequestSequence) return;
-      renderWeatherProjection(result.weather || {});
-      fields.disabled = false;
-      setWeatherStatus("Đã tải cấu hình mặc định toàn cục.", "success");
-    } catch (err) {
-      if (sequence !== weatherRequestSequence) return;
-      fields.disabled = true;
-      setWeatherStatus(`Không tải được cấu hình thời tiết: ${err.message}`, "error");
-    }
-  }
-
-  function renderWeatherCandidates(candidates) {
-    weatherCandidates = new Map(candidates.map((candidate) => [candidate.candidate_id, candidate]));
-    const select = document.getElementById("weather-location-results");
-    const options = [new Option(candidates.length ? "Chọn địa điểm đã xác minh…" : "Không tìm thấy địa điểm phù hợp", "")];
-    for (const candidate of candidates) {
-      const label = [candidate.name, candidate.admin, candidate.country].filter(Boolean).join(" · ");
-      options.push(new Option(label, candidate.candidate_id));
-    }
-    select.replaceChildren(...options);
-    document.getElementById("btn-weather-location-select").disabled = true;
-    document.getElementById("weather-location-candidate-detail").textContent = candidates.length
-      ? `${candidates.length} kết quả tối đa; kết quả được giữ tạm để xác minh khi lưu.`
-      : "Thử tên thành phố hoặc mã bưu chính khác.";
-  }
-
-  function buildWeatherPatch(nextState) {
-    const patch = {};
-    if (!weatherInitialState || nextState.enabled !== weatherInitialState.enabled) patch.enabled = nextState.enabled;
-    const featureChanges = {};
-    for (const key of ["current", "forecast", "air_quality"]) {
-      if (!weatherInitialState || nextState.features[key] !== weatherInitialState.features[key]) {
-        featureChanges[key] = nextState.features[key];
-      }
-    }
-    if (Object.keys(featureChanges).length) patch.features = featureChanges;
-    for (const key of ["language", "unit", "forecast_days", "fallback_city"]) {
-      if (!weatherInitialState || nextState[key] !== weatherInitialState[key]) patch[key] = nextState[key];
-    }
-    if (weatherLocationTouched) patch.default_location_id = stagedDefaultLocationId;
-    return patch;
-  }
-
-  function weatherHasUnsavedChanges() {
-    if (!weatherInitialState) return false;
-    return weatherLocationTouched || JSON.stringify(weatherReadFormState()) !== JSON.stringify(weatherInitialState);
-  }
-
   function selectedBudgetModel() {
     const modelId = document.getElementById("ask-tb-model-select").value;
     const model = modelCatalog.get(modelId);
@@ -360,7 +226,6 @@ export function createAskConfigTabController({ onConfigSaved, isAdmin = false })
     document.getElementById("sess-ram-limit").value = session.ram_limit_mb ?? "";
 
     initialState = readFormState();
-    if (!weatherHasUnsavedChanges()) void loadWeatherConfig();
   }
 
   function bindEvents() {
@@ -371,7 +236,6 @@ export function createAskConfigTabController({ onConfigSaved, isAdmin = false })
       const visible = isTabVisible();
       if (visible && !wasVisible) {
         syncModelsFromDashboard();
-        if (!weatherHasUnsavedChanges()) void loadWeatherConfig();
       }
       wasVisible = visible;
     });
@@ -427,135 +291,6 @@ export function createAskConfigTabController({ onConfigSaved, isAdmin = false })
       });
     });
 
-    document.getElementById("btn-weather-location-search").addEventListener("click", async () => {
-      const queryInput = document.getElementById("weather-location-query");
-      const query = queryInput.value.trim();
-      if (!query) {
-        setWeatherStatus("Nhập tên thành phố hoặc mã bưu chính để tìm.", "error");
-        queryInput.focus();
-        return;
-      }
-      const button = document.getElementById("btn-weather-location-search");
-      button.disabled = true;
-      button.textContent = "Đang tìm…";
-      setWeatherStatus("Đang tìm địa điểm qua dịch vụ xác minh dùng chung…");
-      try {
-        const result = await apiRequest("/api/config/weather/location-search", {
-          method: "POST",
-          body: JSON.stringify({ query }),
-        });
-        renderWeatherCandidates(Array.isArray(result.candidates) ? result.candidates.slice(0, 10) : []);
-        setWeatherStatus("Tìm kiếm hoàn tất. Chọn một kết quả để đặt mặc định.", "success");
-      } catch (err) {
-        renderWeatherCandidates([]);
-        setWeatherStatus(`Không tìm được địa điểm: ${err.message}`, "error");
-      } finally {
-        button.disabled = false;
-        button.textContent = "Tìm địa điểm";
-      }
-    });
-
-    document.getElementById("weather-location-query").addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        document.getElementById("btn-weather-location-search").click();
-      }
-    });
-
-    document.getElementById("weather-location-results").addEventListener("change", (event) => {
-      const candidate = weatherCandidates.get(event.target.value);
-      document.getElementById("btn-weather-location-select").disabled = !candidate;
-      document.getElementById("weather-location-candidate-detail").textContent = candidate
-        ? [candidate.name, candidate.admin, candidate.country].filter(Boolean).join(" · ")
-        : "";
-    });
-
-    document.getElementById("btn-weather-location-select").addEventListener("click", () => {
-      const candidateId = document.getElementById("weather-location-results").value;
-      const candidate = weatherCandidates.get(candidateId);
-      if (!candidate) return;
-      const button = document.getElementById("btn-weather-location-select");
-      button.disabled = true;
-      setWeatherStatus("Đang xác minh lựa chọn địa điểm…");
-      apiRequest("/api/config/weather/location-resolve", {
-        method: "POST",
-        body: JSON.stringify({ candidate_id: candidateId }),
-      }).then((result) => {
-        const location = result.location || {};
-        if (typeof location.location_id !== "string" || !location.location_id) {
-          throw new Error("Máy chủ không trả về mã địa điểm đã xác minh.");
-        }
-        stagedDefaultLocationId = location.location_id;
-        stagedLocationLabel = [location.name, location.admin, location.country].filter(Boolean).join(" · ");
-        weatherLocationTouched = true;
-        renderWeatherLocation();
-        setWeatherStatus("Địa điểm đã được máy chủ xác minh; bấm lưu để áp dụng.", "success");
-      }).catch((err) => {
-        setWeatherStatus(`Không xác minh được địa điểm: ${err.message}`, "error");
-      }).finally(() => {
-        button.disabled = !document.getElementById("weather-location-results").value;
-      });
-    });
-
-    document.getElementById("btn-weather-location-clear").addEventListener("click", () => {
-      stagedDefaultLocationId = null;
-      stagedLocationLabel = "";
-      weatherLocationTouched = true;
-      renderWeatherLocation();
-      setWeatherStatus("Đã đánh dấu xóa mặc định địa điểm; thay đổi chưa được lưu.");
-    });
-
-    document.getElementById("btn-save-weather").addEventListener("click", async () => {
-      const after = weatherReadFormState();
-      const patch = buildWeatherPatch(after);
-      if (!Object.keys(patch).length) {
-        setWeatherStatus("Không có thay đổi Weather Integration để lưu.", "info");
-        return;
-      }
-      const before = weatherInitialState || {};
-      const saveButton = document.getElementById("btn-save-weather");
-      const fields = document.getElementById("weather-config-fields");
-      await confirmSaveChanges({
-        title: "Xác nhận lưu Weather Integration",
-        subtitle: "Chỉ cập nhật chính sách thời tiết /ask và mặc định toàn cục; không thay đổi cấu hình /ask hoặc phiên chat.",
-        before,
-        after,
-        labels: {
-          enabled: "Cho phép /ask dùng công cụ thời tiết",
-          "features.current": "Thời tiết hiện tại khả dụng trong /ask",
-          "features.forecast": "Dự báo khả dụng trong /ask",
-          "features.air_quality": "AQI khả dụng trong /ask",
-          language: "Ngôn ngữ thời tiết mặc định",
-          unit: "Đơn vị nhiệt độ mặc định",
-          forecast_days: "Số ngày dự báo mặc định",
-          fallback_city: "Thành phố dự phòng toàn cục",
-          default_location_label: "Địa điểm mặc định toàn cục",
-        },
-        customWarnings: ["Cập nhật yêu cầu Admin và Step-up Auth, kể cả khi mục /ask không bị khóa động."],
-        onConfirm: async () => {
-          saveButton.disabled = true;
-          fields.disabled = true;
-          setWeatherStatus("Đang lưu Weather Integration…");
-          try {
-            const result = await apiRequest("/api/config/weather", {
-              method: "PUT",
-              body: JSON.stringify(patch),
-            });
-            renderWeatherProjection(result.weather || {});
-            setWeatherStatus("Đã lưu chính sách Weather toàn cục.", "success");
-            showToast("✅ Đã lưu cấu hình Weather Integration.");
-          } catch (err) {
-            setWeatherStatus(err.code === "STEP_UP_REQUIRED"
-              ? "Cần xác thực Step-up Auth trước khi lưu. Sau khi xác thực, bấm lưu lại."
-              : `Không lưu được Weather Integration: ${err.message}`, "error");
-            showToast(`Không lưu được Weather Integration: ${err.message}`, false);
-          } finally {
-            fields.disabled = false;
-            saveButton.disabled = false;
-          }
-        },
-      });
-    });
   }
 
   function clearSensitiveData() {
@@ -563,17 +298,6 @@ export function createAskConfigTabController({ onConfigSaved, isAdmin = false })
     thinkingBudgets = {};
     modelsReady = false;
     applyModels([]);
-    weatherRequestSequence += 1;
-    weatherProjection = null;
-    weatherInitialState = null;
-    weatherCandidates.clear();
-    stagedDefaultLocationId = null;
-    stagedLocationLabel = "";
-    weatherLocationTouched = false;
-    const weatherFields = document.getElementById("weather-config-fields");
-    if (weatherFields) weatherFields.disabled = true;
-    const weatherStatus = document.getElementById("weather-config-status");
-    if (weatherStatus) weatherStatus.textContent = "Weather Integration đã bị xóa khỏi bộ nhớ tạm khi mục /ask bị khóa.";
     const form = document.getElementById("form-ask");
     if (form && typeof form.reset === "function") {
       form.reset();

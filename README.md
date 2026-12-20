@@ -27,6 +27,7 @@ Bot Discord dùng Google Gemini, đi kèm Web Dashboard quản trị bằng Fast
 ### Discord Bot
 
 - `/ask`: hỏi Gemini với prompt, chọn model hoặc dùng chuỗi model tự động, bật Google Search, mức Thinking và gửi ảnh/PDF. OCR là chế độ riêng cho tệp đính kèm; tệp được kiểm tra kích thước, MIME và chữ ký nội dung trước khi gửi đến Gemini.
+- [Time Integration trong /ask](docs/TIME_INTEGRATION.md:1): tra giờ và ngày thực tế, so sánh nhiều múi giờ và quản lý mặc định toàn cục từ Dashboard.
 - Model được khám phá từ Gemini Models API, có thể cấu hình tên/tag, ẩn model, model bổ sung và thứ tự fallback. Danh mục runtime được cache và làm mới định kỳ; model lỗi có cooldown.
 - Lịch sử trò chuyện theo người dùng được lưu trong MongoDB khi bật lưu trữ. `/session` xem phiên hiện tại; `/refresh` lưu trữ phiên hiện tại và bắt đầu phiên mới.
 - `/status` hiển thị trạng thái và thống kê theo quyền Discord. `/config` dành cho Admin để thao tác vòng đời như nạp lại lệnh hoặc soft restart.

@@ -27,7 +27,7 @@ Không có kết quả nào ở đây chứng nhận full pytest suite pass ho�
 | [`app/features/weather/commands.py`](../app/features/weather/commands.py:623) | Đăng ký `/weather` và group `/weatherconfig`; location do người dùng chọn được geocode rồi mới cấp ID nội bộ. |
 | [`app/features/chat/gemini_service.py`](../app/features/chat/gemini_service.py:107) | Khai báo allowlist function cho Gemini; dispatcher kiểm tra feature policy, chứng cứ location trong lời người dùng và opaque ID trước khi gọi service. |
 | [`app/features/config/router.py`](../app/features/config/router.py:142) | Các API Weather cho Dashboard; projection được redacted và không nhận scope guild. |
-| [`static/spa/dashboard.html`](../static/spa/dashboard.html:1244) và [`static/js/features/config/askConfigTab.js`](../static/js/features/config/askConfigTab.js:105) | Giao diện Weather Integration trong phần cấu hình `/ask`: tải cấu hình, tìm/chọn địa điểm đã xác minh và lưu global policy. |
+| [`static/spa/dashboard.html`](../static/spa/dashboard.html:1244) và [`static/js/features/config/weatherConfig.js`](../static/js/features/config/weatherConfig.js:10) | Giao diện Weather Integration trong phần cấu hình `/ask`: tải cấu hình, tìm/chọn địa điểm đã xác minh và lưu mặc định toàn cục. |
 | [`app/bot/client.py`](../app/bot/client.py:286) | Hook đăng ký lệnh Discord bằng các dependency từ container; [`close()`](../app/bot/client.py:544) đóng HTTP client khi bot shutdown. |
 
 ### Luồng dữ liệu
@@ -47,7 +47,9 @@ Không có kết quả nào ở đây chứng nhận full pytest suite pass ho�
 - [`view`](../app/features/weather/commands.py:664): `current`, `forecast` hoặc `both`; mặc định là `both` theo declaration của command.
 - [`unit`](../app/features/weather/commands.py:665): `celsius` hoặc `fahrenheit`; nếu bỏ trống, dùng guild override rồi global default.
 
-Khi yêu cầu current, command còn thử lấy air quality để đưa vào embed nếu endpoint trả dữ liệu. Nếu không truyền `location`, thứ tự vị trí là guild location đã lưu, global default location đã lưu trong Dashboard, rồi global fallback city. Fallback mặc định là TP. Hồ Chí Minh; Admin có thể chọn TP. Hồ Chí Minh hoặc Hà Nội trong global config. Đây là behavior riêng của command; **không áp dụng cho location của `/ask`**.
+Kết quả `/weather` hiển thị công khai trong kênh. Bộ chọn địa điểm trùng tên, thông báo lỗi và phản hồi `/weatherconfig` chỉ hiển thị cho người gọi. Bản tin hiện tại nhóm riêng điều kiện, chất lượng không khí (nếu có dữ liệu) và giờ mặt trời; mỗi ngày dự báo có một mục riêng.
+
+Nếu không truyền `location`, thứ tự vị trí là địa điểm đã đặt cho server, địa điểm mặc định toàn cục trong Dashboard, rồi thành phố dự phòng. Fallback mặc định là TP. Hồ Chí Minh; Admin có thể đổi sang Hà Nội. Thứ tự này **không áp dụng cho địa điểm trong `/ask`**.
 
 ### [`/weatherconfig`](../app/features/weather/commands.py:778)
 
@@ -69,6 +71,8 @@ Trong Dashboard, mở **Cấu hình [`/ask`](../app/features/chat/commands.py:22
 - Bật/tắt weather tools trong `/ask` và bật riêng current, forecast, air quality.
 - Ngôn ngữ mặc định, nhiệt độ, số ngày forecast, global fallback city.
 - Global default location cho `/weather` (có thể xóa để trở lại fallback city).
+
+Quản trị viên có thể xem cấu hình ngay khi mở tab. Chọn **Xác thực để chỉnh sửa** trước khi thay đổi hoặc tìm địa điểm. Chọn một kết quả tìm kiếm chỉ xác minh địa điểm; bấm **Lưu Weather Integration** để áp dụng.
 
 **Phạm vi quan trọng:** Dashboard chỉ lưu global defaults/policy. Không có mapping từ Dashboard user sang Discord guild hoặc giao diện chọn guild; router từ chối query parameter `guild_id`. Repository có các trường override guild cho location, language, unit và forecast-days, nhưng `/weatherconfig` hiện chỉ có lệnh đặt location và language. Không có setter guild cho unit hoặc forecast-days trong slash commands. Lệnh [`/weather`](../app/features/weather/commands.py:686) vẫn cho phép chọn unit riêng theo từng request. Global toggle của `/ask` không tắt lệnh standalone `/weather`.
 

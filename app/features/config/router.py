@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from app.core.sync import WriteBehindSyncCoordinator
 from app.features.auth.dependencies import AccessDeniedError, StepUpRequiredError
 from app.features.config.schemas import (
+    TimeIntegrationPayload,
     WeatherConfigPayload,
     WeatherLocationResolvePayload,
     WeatherLocationSearchPayload,
@@ -42,6 +43,8 @@ from app.features.weather.service import (
     DEFAULT_LOCATION_TTL_SECONDS,
     FORECAST_CACHE_TTL_SECONDS,
 )
+from app.features.world_time.geography import available_zone_choices, parse_zone
+from app.features.world_time.service import read_settings as read_time_settings
 
 WEATHER_CANDIDATE_TTL_SECONDS = 10 * 60
 WEATHER_CANDIDATE_MAX_ENTRIES = 80
@@ -138,6 +141,44 @@ def create_config_router(
         if entry is None:
             raise HTTPException(status_code=400, detail="Lựa chọn địa điểm đã hết hạn hoặc không hợp lệ. Hãy tìm lại.")
         return entry[1]
+
+    @router.get("/api/config/time")
+    async def api_get_time_config(
+        request: Request,
+        response: Response,
+        _admin: dict[str, Any] = Depends(auth_deps.require_admin),
+    ):
+        if "guild_id" in request.query_params:
+            raise HTTPException(status_code=400, detail="Time Integration chỉ có cấu hình toàn cục.")
+        response.headers["Cache-Control"] = "no-store"
+        return {"ok": True, "scope": "global", "time": read_time_settings(await config_service.get_config()),
+                "timezones": available_zone_choices()}
+
+    @router.put("/api/config/time")
+    async def api_update_time_config(
+        payload: TimeIntegrationPayload,
+        request: Request,
+        response: Response,
+        admin: dict[str, Any] = Depends(auth_deps.require_admin_step_up),
+    ):
+        if "guild_id" in request.query_params:
+            raise HTTPException(status_code=400, detail="Time Integration chỉ có cấu hình toàn cục.")
+        patch = payload.model_dump(exclude_unset=True)
+        if not patch or any(value is None for value in patch.values()):
+            raise HTTPException(status_code=400, detail="Hãy gửi ít nhất một giá trị cấu hình hợp lệ.")
+        if "default_timezone" in patch:
+            zone = parse_zone(patch["default_timezone"])
+            if zone is None:
+                raise HTTPException(status_code=400, detail="Múi giờ không hợp lệ. Hãy nhập mã IANA, UTC hoặc UTC+05:30.")
+            patch["default_timezone"] = zone[0]
+        actor, actor_type = auth_deps.actor_label(admin)
+        updated = await config_service.update_config(
+            {"time_integration": patch}, updated_by=actor, actor_type=actor_type,
+            actor_meta=auth_deps.actor_meta(admin), section="ask", summary="Cập nhật Time Integration toàn cục",
+        )
+        response.headers["Cache-Control"] = "no-store"
+        persisted = sync_coordinator.connected and not sync_coordinator.sync_status()["pending_config"]
+        return {"ok": True, "scope": "global", "time": read_time_settings(updated), "persisted": persisted}
 
     @router.get("/api/config/weather")
     async def api_get_weather_config(

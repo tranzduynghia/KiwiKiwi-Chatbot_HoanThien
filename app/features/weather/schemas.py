@@ -23,6 +23,7 @@ class GeocodingCandidate:
     longitude: float
     timezone: str | None
     country_code: str | None = None
+    feature_code: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -399,8 +399,8 @@ export function createStepUpController({
     modalCloseTimer = setTimeout(onDone, 180);
   }
 
-  function openModal(targetTab, { errorMessage = "", afterUnlock = null } = {}) {
-    if (!isSectionLocked(targetTab)) {
+  function openModal(targetTab, { errorMessage = "", afterUnlock = null, force = false } = {}) {
+    if (!force && !isSectionLocked(targetTab)) {
       if (typeof afterUnlock === "function") afterUnlock();
       return;
     }

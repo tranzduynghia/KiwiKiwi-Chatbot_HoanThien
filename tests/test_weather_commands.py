@@ -190,6 +190,14 @@ def _interaction(
     administrator: bool = False,
     locale: str = "vi",
 ) -> Any:
+    original_calls = []
+
+    async def edit_original_response(**kwargs):
+        original_calls.append(("edit", kwargs))
+
+    async def delete_original_response():
+        original_calls.append(("delete", {}))
+
     return SimpleNamespace(
         user=SimpleNamespace(
             id=user_id,
@@ -202,6 +210,9 @@ def _interaction(
         extras={},
         response=_Response(),
         followup=_Followup(),
+        original_calls=original_calls,
+        edit_original_response=edit_original_response,
+        delete_original_response=delete_original_response,
         data={},
         message=None,
     )
@@ -239,13 +250,13 @@ def _candidate(
 
 @pytest.mark.asyncio
 async def test_register_weather_commands_and_weather_defers_then_uses_verified_explicit_location():
-    candidate = _candidate()
+    candidate = _candidate(admin="Ho Chi Minh City (HCMC)")
     service = _Service((candidate,))
     repository = _Repository()
 
     class _Gate:
         async def check_interaction(self, interaction: Any) -> bool:
-            assert interaction.response.is_done()
+            assert not interaction.response.is_done()
             return True
 
     tree, weather, group = _commands(service, repository, maintenance_gate=_Gate())
@@ -257,16 +268,22 @@ async def test_register_weather_commands_and_weather_defers_then_uses_verified_e
     interaction = _interaction()
     await weather.callback(interaction, location="Ho Chi Minh", view="current", unit="fahrenheit")
 
-    assert interaction.response.calls[0] == ("defer", {"thinking": True, "ephemeral": True})
+    assert interaction.response.calls[0] == ("defer", {"thinking": True, "ephemeral": False})
     assert service.searches == ["Ho Chi Minh"]
     assert service.registered == [candidate]
     assert service.current_calls[0][0] is service.air_calls[0]
     assert service.current_calls[0][1] == "fahrenheit"
-    assert len(interaction.followup.calls) == 1
-    embed = interaction.followup.calls[0]["embed"]
+    assert not interaction.followup.calls
+    [(action, result)] = interaction.original_calls
+    assert action == "edit"
+    embed = result["embed"]
     assert "Thời tiết hiện tại" in embed.title
-    assert {field.name for field in embed.fields} >= {"Nhiệt độ", "US AQI", "PM2.5"}
-    mentions = interaction.followup.calls[0]["allowed_mentions"]
+    assert embed.title.endswith("Ho Chi Minh City, Vietnam")
+    assert all(not field.inline for field in embed.fields)
+    assert "🌡️ Nhiệt độ:" in embed.fields[0].value
+    assert "\n💧 Độ ẩm:" in embed.fields[0].value
+    assert "US AQI:" in embed.fields[1].value and "\nPM2.5:" in embed.fields[1].value
+    mentions = result["allowed_mentions"]
     assert mentions.everyone is False and mentions.users is False and mentions.roles is False
 
 
@@ -344,7 +361,8 @@ async def test_weather_location_priority_is_guild_then_global_default_then_canon
     await weather.callback(dm_interaction, location=None, view="forecast", unit=None)
     assert service.searches == ["Ho Chi Minh City"]
     assert len(service.forecast_calls) == 1
-    assert dm_interaction.followup.calls[0]["ephemeral"] is True
+    assert dm_interaction.response.calls[0][1]["ephemeral"] is False
+    assert "Dự báo" in dm_interaction.original_calls[0][1]["embed"].title
 
 
 @pytest.mark.asyncio
@@ -363,17 +381,47 @@ async def test_ambiguous_weather_candidate_selection_is_ephemeral_and_uses_selec
     selection = prompt["view"]
     assert isinstance(selection, LocationSelectionView)
     assert prompt["ephemeral"] is True
+    assert [action for action, _ in interaction.original_calls] == ["edit", "delete"]
     assert [option.value for option in selection.children[0].options] == ["0", "1"]
     assert service.current_calls == []
 
     selected_interaction = _interaction()
     selected_interaction.data = {"values": ["1"]}
     await selection._select_candidate(selected_interaction)
-    assert selected_interaction.response.calls[0][0] == "defer"
+    assert selected_interaction.response.calls[0] == ("defer", {"thinking": False, "ephemeral": False})
     assert service.registered == [candidates[1]]
     assert len(service.current_calls) == 1
     assert service.current_calls[0][0].longitude == -93.29
-    assert selected_interaction.followup.calls
+    assert selected_interaction.followup.calls[0]["ephemeral"] is False
+
+
+@pytest.mark.asyncio
+async def test_weather_both_posts_forecast_publicly_but_keeps_errors_private():
+    service = _Service((_candidate(),))
+    _tree, weather, _group = _commands(service, _Repository())
+    interaction = _interaction()
+    await weather.callback(interaction, location="Ho Chi Minh City", view="both", unit=None)
+    assert "Thời tiết hiện tại" in interaction.original_calls[0][1]["embed"].title
+    [forecast] = interaction.followup.calls
+    assert forecast["ephemeral"] is False
+    [day] = forecast["embed"].fields
+    assert "☁️ 19/12" in day.name and not day.inline
+    assert "Thấp / cao" in day.value and "\n🌧️ Khả năng mưa: 40% · Lượng mưa: 2.0 mm" in day.value
+
+    async def fail_forecast(*args, **kwargs):
+        raise RuntimeError("provider-internal-detail")
+
+    service.forecast = fail_forecast
+    partial = _interaction()
+    await weather.callback(partial, location="Ho Chi Minh City", view="both", unit=None)
+    assert "embed" in partial.original_calls[0][1]
+    [error] = partial.followup.calls
+    assert error["ephemeral"] is True and "provider-internal-detail" not in error["content"]
+
+    failed = _interaction()
+    await weather.callback(failed, location="Ho Chi Minh City", view="forecast", unit=None)
+    assert [action for action, _ in failed.original_calls] == ["edit", "delete"]
+    assert failed.followup.calls[0]["ephemeral"] is True
 
 
 @pytest.mark.asyncio

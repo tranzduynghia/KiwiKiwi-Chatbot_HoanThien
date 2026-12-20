@@ -14,6 +14,8 @@ import { createDashboardSettingsTabController } from "./features/config/dashboar
 import { createPresenceCardController } from "./features/config/presenceCard.js";
 import { createPromptConfigTabController } from "./features/config/promptConfigTab.js";
 import { createTunnelCardController } from "./features/config/tunnelCard.js";
+import { createWeatherConfigController } from "./features/config/weatherConfig.js";
+import { createTimeConfigController } from "./features/config/timeConfig.js";
 import { createLegalCmsTabController, initWebTosConsentGate } from "./features/legal/legalCmsTab.js";
 import { createModelsTabController } from "./features/models/modelsTab.js";
 import { createStatusTabController } from "./features/monitoring/statusTab.js";
@@ -63,6 +65,7 @@ const TAB_ALIASES = {
   permissions: "perms",
   session: "sessions",
   security: "dashboard-settings",
+  weather: "ask",
 };
 
 function normalizeTabName(rawTab) {
@@ -83,6 +86,13 @@ let tunnelCard;
 let permissionsTab;
 let sessionsTab;
 let dashboardSettingsTab;
+let weatherConfig;
+let timeConfig;
+
+function loadAskIntegrations() {
+  weatherConfig?.load();
+  timeConfig?.load();
+}
 
 const statusTab = createStatusTabController({
   onTunnelTelemetry: (telemetry) => {
@@ -102,6 +112,8 @@ const stepUp = createStepUpController({
   lockedSections: Array.isArray(bootstrap.lockedSections) ? bootstrap.lockedSections : ["perms", "sessions", "temp"],
   getActiveTab: () => (activeTab === "legal" && legalCmsTab.isTempActive() ? "temp" : activeTab),
   onLockAll: () => {
+    weatherConfig?.syncAccess();
+    timeConfig?.syncAccess();
     if (permissionsTab && stepUp.isSectionLocked("perms")) permissionsTab.destroyAndLock();
     if (sessionsTab && stepUp.isSectionLocked("sessions")) sessionsTab.destroyAndLock();
     if (legalCmsTab && stepUp.isSectionLocked("temp")) legalCmsTab.lockTempIfActive();
@@ -109,6 +121,8 @@ const stepUp = createStepUpController({
     syncDynamicSectionLocks({ clearOnLock: true });
   },
   onUnlockedTab: (tab, afterUnlock) => {
+    weatherConfig?.syncAccess();
+    timeConfig?.syncAccess();
     syncDynamicSectionLocks({ clearOnLock: false });
     if (tab === "perms") {
       permissionsTab.loadPermissions();
@@ -132,6 +146,10 @@ const stepUp = createStepUpController({
       auditTab.loadAuditLogs({ silent: false });
     } else if (tab === "prompt" || tab === "ask" || tab === "models") {
       loadConfig();
+      if (tab === "ask") {
+        loadAskIntegrations();
+        if (typeof afterUnlock === "function") afterUnlock();
+      }
     } else if (tab === "status") {
       statusTab.loadStatus(false, { silent: false });
       loadConfig();
@@ -217,7 +235,11 @@ function syncDynamicSectionLocks({ clearOnLock = false } = {}) {
 
     if (shouldLock && clearOnLock) {
       if (key === "prompt" && promptConfigTab) promptConfigTab.clearSensitiveData();
-      if (key === "ask" && askConfigTab) askConfigTab.clearSensitiveData();
+      if (key === "ask" && askConfigTab) {
+        askConfigTab.clearSensitiveData();
+        weatherConfig?.clear();
+        timeConfig?.clear();
+      }
       if (key === "models" && modelsTab) modelsTab.clearSensitiveData();
       if (key === "audit" && auditTab) auditTab.clearSensitiveData();
     }
@@ -253,7 +275,16 @@ async function refreshAll() {
 
 askConfigTab = createAskConfigTabController({
   onConfigSaved: loadConfig,
-  isAdmin: Boolean(bootstrap.isAdmin),
+});
+weatherConfig = createWeatherConfigController({
+  isAdmin: bootstrap.isAdmin,
+  isUnlocked: () => stepUp.isUnlocked(),
+  requestUnlock: (afterUnlock) => stepUp.openModal("ask", { force: true, afterUnlock }),
+});
+timeConfig = createTimeConfigController({
+  isAdmin: bootstrap.isAdmin,
+  isUnlocked: () => stepUp.isUnlocked(),
+  requestUnlock: (afterUnlock) => stepUp.openModal("ask", { force: true, afterUnlock }),
 });
 presenceCard = createPresenceCardController({ onConfigSaved: loadConfig });
 tunnelCard = createTunnelCardController({
@@ -326,6 +357,7 @@ function activateTab(
       auditTab.loadAuditLogs({ silent: false });
     } else if (safeTab === "prompt" || safeTab === "ask" || safeTab === "models") {
       loadConfig();
+      if (safeTab === "ask") loadAskIntegrations();
     } else if (safeTab === "status") {
       statusTab.loadStatus(false, { silent: false });
     }
@@ -333,7 +365,9 @@ function activateTab(
   }
 
   if (skipAutoLoad) return;
-  if (safeTab === "perms") {
+  if (safeTab === "ask") {
+    loadAskIntegrations();
+  } else if (safeTab === "perms") {
     permissionsTab.loadPermissions();
   } else if (safeTab === "sessions") {
     if (typeof afterUnlock === "function") afterUnlock();
@@ -605,12 +639,15 @@ async function initDashboard() {
     activateTab(initialTab, { skipAutoLoad: true, suppressModal: true, updateHash: initialTab !== rawInitialHash });
     const unlockedNow = await stepUp.syncStatusFromServer(syncTargetTab);
     if (unlockedNow) {
+      if (initialTab === "ask") loadAskIntegrations();
       showToast("Đã xác thực thành công qua Discord.", true);
     } else if (stepUp.isSectionLocked(syncTargetTab)) {
       stepUp.openModal(syncTargetTab);
+    } else if (initialTab === "ask") {
+      loadAskIntegrations();
     }
   } else if (callbackOutcome.status === "error") {
-    const target = stepUp.isSectionLocked(initialTab) ? initialTab : "perms";
+    const target = initialTab === "ask" || stepUp.isSectionLocked(initialTab) ? initialTab : "perms";
     showToast(callbackOutcome.errorMessage, false);
     activateTab(target, { updateHash: target !== rawInitialHash, stepUpError: callbackOutcome.errorMessage });
   } else {

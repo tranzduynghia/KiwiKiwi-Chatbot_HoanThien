@@ -380,10 +380,12 @@ class WeatherService:
             while len(self._verified_candidates) > self._verified_candidate_max_entries:
                 self._verified_candidates.popitem(last=False)
 
-    async def search_location(self, query: str) -> LocationSearchResult:
+    async def search_location(self, query: str, *, language: str = "en") -> LocationSearchResult:
         """Search city names or postcodes through the fixed geocoding endpoint only."""
         normalized_query = _normalize_query(query)
-        cache_key = normalized_query.casefold()
+        if language not in {"en", "vi"}:
+            raise WeatherInputError("Unsupported geocoding language.")
+        cache_key = f"{language}:{normalized_query.casefold()}"
         cached = await self._geocoding_cache.get(cache_key)
         if cached is not None:
             await self._remember_candidates(cached.candidates)
@@ -391,7 +393,7 @@ class WeatherService:
 
         payload = await self._request_json(
             GEOCODING_URL,
-            {"name": normalized_query, "count": 10, "language": "en", "format": "json"},
+            {"name": normalized_query, "count": 10, "language": language, "format": "json"},
         )
         if "results" not in payload:
             raise WeatherPayloadError("Geocoding response omitted the results field.")
@@ -451,6 +453,7 @@ class WeatherService:
                         longitude=longitude,
                         timezone=timezone_name,
                         country_code=country_code,
+                        feature_code=_bounded_provider_text(raw.get("feature_code"), 16)[0],
                     )
                 )
                 if len(normalized) == 10:

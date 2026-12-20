@@ -1254,6 +1254,8 @@
       </div>
 
       <p id="weather-config-status" class="text-xs text-slate-400" role="status" aria-live="polite">Đang tải cấu hình thời tiết…</p>
+      <button id="btn-weather-retry" type="button" class="btn-ghost hidden">Thử tải lại</button>
+      <button id="btn-weather-unlock" type="button" class="btn-ghost hidden">Xác thực để chỉnh sửa</button>
 
       <fieldset id="weather-config-fields" class="min-w-0 space-y-4" disabled>
         <legend class="sr-only">Chính sách tích hợp Weather cho /ask và mặc định toàn cục /weather</legend>
@@ -1296,7 +1298,7 @@
 
             <div class="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/40 px-3 py-2.5">
               <div class="min-w-0">
-                <span class="block text-[10px] uppercase tracking-wide text-slate-500">Địa điểm đang áp dụng</span>
+                <span class="block text-[10px] uppercase tracking-wide text-slate-500">Địa điểm mặc định</span>
                 <span id="weather-default-location-display" class="mt-0.5 block break-words text-xs font-medium text-slate-200">Chưa đặt · dùng thành phố dự phòng</span>
                 <span id="weather-default-location-region" class="mt-0.5 block break-words text-[10px] text-slate-500"></span>
               </div>
@@ -1359,6 +1361,34 @@
           <p id="weather-readonly-info" class="min-w-0 text-[10px] leading-relaxed text-slate-500">Trạng thái và thời hạn cache sẽ hiển thị sau khi tải.</p>
           <button id="btn-save-weather" type="button" class="btn-primary shrink-0">Lưu Weather Integration</button>
         </div>
+      </fieldset>
+    </section>
+    <section id="ask-time-config" class="card min-w-0 space-y-4" aria-labelledby="time-config-title">
+      <div>
+        <h3 id="time-config-title" class="text-sm font-semibold">Time Integration</h3>
+        <p class="text-xs text-slate-400">Cấu hình toàn cục cho /ask trên mọi máy chủ Discord. Không có cấu hình riêng theo máy chủ.</p>
+      </div>
+      <p id="time-config-status" class="text-xs text-slate-400" role="status" aria-live="polite">Đang chờ tải cấu hình.</p>
+      <button id="btn-time-retry" type="button" class="btn-ghost hidden">Tải lại</button>
+      <button id="btn-time-unlock" type="button" class="btn-ghost hidden">Xác thực để chỉnh sửa</button>
+      <fieldset id="time-config-fields" class="min-w-0 space-y-4" disabled>
+        <label class="flex items-center gap-2 text-sm">
+          <input id="time-ask-enabled" type="checkbox" class="h-4 w-4 shrink-0 accent-sky-500"> Bật tra cứu giờ hiện tại trong /ask
+        </label>
+        <div class="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+          <label class="block min-w-0 text-xs" for="time-default-timezone">Múi giờ mặc định
+            <input id="time-default-timezone" class="inp mt-1" list="time-timezone-options" maxlength="64" placeholder="Asia/Ho_Chi_Minh" spellcheck="false" autocomplete="off">
+            <datalist id="time-timezone-options"></datalist>
+          </label>
+          <label class="block min-w-0 text-xs" for="time-provider">Nguồn thời gian
+            <select id="time-provider" class="inp mt-1">
+              <option value="system">Đồng hồ máy chủ (khuyến nghị)</option>
+              <option value="timeapi">TimeAPI.io (dự phòng bằng đồng hồ máy chủ)</option>
+            </select>
+          </label>
+        </div>
+        <p class="text-xs text-slate-400">Múi giờ mặc định được dùng khi người hỏi không nêu địa điểm và làm mốc so sánh ngày. Có thể nhập UTC hoặc độ lệch như UTC+05:30.</p>
+        <button id="btn-save-time" type="button" class="btn-primary">Lưu Time Integration</button>
       </fieldset>
     </section>
   </div>
@@ -2268,6 +2298,6 @@
 
   
   <script src="/static/vendor/quill/quill.js?v=2.0.3"></script>
-  <script type="module" src="/static/js/dashboard.js?v=spa-20261219-weather1"></script>
+  <script type="module" src="/static/js/dashboard.js?v=spa-20261220-time"></script>
 </body>
 </html>

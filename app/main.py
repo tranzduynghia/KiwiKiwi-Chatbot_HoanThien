@@ -53,6 +53,8 @@ from app.features.sessions.discord_lookup import DiscordUserLookupService
 from app.features.sessions.repository import SessionRepository
 from app.features.weather.repository import WeatherConfigRepository
 from app.features.weather.service import WeatherService
+from app.features.world_time.geography import Geography
+from app.features.world_time.service import TimeService
 
 
 class _GeminiAsyncHTTPTransport(httpx.AsyncHTTPTransport):
@@ -332,6 +334,10 @@ def build_container(
         model_cooldowns,
         weather_service=weather_service,
         weather_config_repo=weather_config_repo,
+        time_service=TimeService(
+            Geography(weather_service.search_location, lambda query: weather_service.search_location(query, language="vi")),
+            weather_http_client,
+        ),
         on_proxy_error=_on_gemini_proxy_error,
     )
 

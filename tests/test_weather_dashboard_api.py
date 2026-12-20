@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.features.weather.schemas import GeocodingCandidate, LocationSearchResult
 from app.web.app import create_dashboard_app
+from app.web.pages import ASSET_VERSION
 
 
 PASSWORD = "WeatherAdmin123!"
@@ -95,13 +96,20 @@ async def test_weather_put_requires_unconditional_step_up_validates_audits_and_p
 
         updated = client.put(
             "/api/config/weather",
-            json={"enabled": False, "features": {"current": False}},
+            json={
+                "enabled": False, "features": {"current": False}, "language": "en",
+                "unit": "fahrenheit", "forecast_days": 7, "fallback_city": "hanoi",
+            },
             headers=headers,
         )
         assert updated.status_code == 200
         result = updated.json()["weather"]
         assert result["enabled"] is False
         assert result["features"] == {"current": False, "forecast": True, "air_quality": True}
+        assert (result["language"], result["unit"], result["forecast_days"], result["fallback_city"]) == (
+            "en", "fahrenheit", 7, "hanoi",
+        )
+        assert client.get("/api/config/weather").json()["weather"] == result
         assert "latitude" not in repr(result)
 
         current = await app_container.config_service.get_config()
@@ -115,6 +123,11 @@ async def test_weather_put_requires_unconditional_step_up_validates_audits_and_p
             headers=headers,
         )
         assert invalid_scope.status_code == 422
+        reenabled = client.put("/api/config/weather", json={"enabled": True}, headers=headers)
+        assert reenabled.status_code == 200
+        assert client.get("/api/config/weather").json()["weather"] == {**result, "enabled": True, "status": {
+            **result["status"], "ask_policy": "enabled",
+        }}
 
 
 @pytest.mark.asyncio
@@ -196,6 +209,7 @@ async def test_weather_location_search_and_selection_only_persist_verified_candi
             "country": "Vietnam",
             "timezone": "Asia/Ho_Chi_Minh",
         }
+        assert client.get("/api/config/weather").json()["weather"]["default_location"] == saved.json()["weather"]["default_location"]
 
         forged_coordinates = client.put(
             "/api/config/weather",
@@ -215,11 +229,15 @@ async def test_weather_location_search_and_selection_only_persist_verified_candi
             headers=headers,
         )
         assert query_scope.status_code == 400
+        cleared = client.put("/api/config/weather", json={"default_location_id": None}, headers=headers)
+        assert cleared.status_code == 200
+        assert client.get("/api/config/weather").json()["weather"]["default_location"] is None
 
 
 def test_weather_integration_fields_are_in_runtime_spa_and_controller():
     spa = Path("static/spa/dashboard.html").read_text(encoding="utf-8")
-    controller = Path("static/js/features/config/askConfigTab.js").read_text(encoding="utf-8")
+    dashboard = Path("static/js/dashboard.js").read_text(encoding="utf-8")
+    controller = Path("static/js/features/config/weatherConfig.js").read_text(encoding="utf-8")
     assert 'id="ask-weather-config"' in spa
     for field in (
         "weather-ask-enabled",
@@ -234,8 +252,21 @@ def test_weather_integration_fields_are_in_runtime_spa_and_controller():
         "weather-fallback-city",
     ):
         assert f'id="{field}"' in spa
-    assert "/api/config/weather/location-search" in controller
+    assert 'from "./features/config/weatherConfig.js"' in dashboard
+    assert "weatherConfig?.load()" in dashboard
+    assert "${ENDPOINT}/location-search" in controller
     assert '"/api/config/weather"' in controller
     assert "default_location_id" in controller
-    assert "/api/config/weather/location-resolve" in controller
+    assert "${ENDPOINT}/location-resolve" in controller
     assert "/weatherconfig" in spa
+
+
+def test_weather_modules_are_served_with_runtime_versioning(app_container, fake_bot):
+    with TestClient(create_dashboard_app(app_container, get_bot=lambda: fake_bot)) as client:
+        dashboard = client.get(f"/static/js/dashboard.js?v={ASSET_VERSION}")
+        assert dashboard.status_code == 200
+        assert f'./features/config/weatherConfig.js?v={ASSET_VERSION}' in dashboard.text
+        weather = client.get(f"/static/js/features/config/weatherConfig.js?v={ASSET_VERSION}")
+        assert weather.status_code == 200
+        assert "javascript" in weather.headers["content-type"]
+        assert f'../../core/api.js?v={ASSET_VERSION}' in weather.text

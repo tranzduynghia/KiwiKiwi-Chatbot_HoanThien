@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, StrictBool, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 
 class AskConfigPayload(BaseModel):
@@ -82,6 +82,15 @@ class WeatherFeaturePatch(BaseModel):
 
     class Config:
         extra = "forbid"
+
+
+class TimeIntegrationPayload(BaseModel):
+    """Only these global Time Integration settings may be edited."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool | None = None
+    default_timezone: StrictStr | None = Field(default=None, min_length=1, max_length=64)
+    provider: Literal["system", "timeapi"] | None = None
 
 
 class WeatherConfigPayload(BaseModel):

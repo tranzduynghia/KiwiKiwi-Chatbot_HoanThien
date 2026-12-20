@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import unicodedata
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Literal, Optional
@@ -18,7 +19,6 @@ from app.features.weather.schemas import (
     GeocodingCandidate,
     TemperatureUnit,
     WeatherCurrent,
-    WeatherDay,
     WeatherForecast,
     WeatherLocation,
 )
@@ -77,8 +77,17 @@ def _text(value: Any, *, limit: int = 180) -> str:
 
 
 def _location_label(name: str, admin: str | None, country: str | None) -> str:
-    parts = [_text(part, limit=80) for part in (name, admin, country) if part]
-    return ", ".join(part for part in parts if part)[:240]
+    parts: list[str] = []
+    seen: set[str] = set()
+    for part in (name, admin, country):
+        if not part:
+            continue
+        # A geocoder may return the city again as the region, with an acronym.
+        key = _normalize_city_name(re.sub(r"\s*\([^()]*\)\s*$", "", part))
+        if key and key not in seen:
+            seen.add(key)
+            parts.append(_text(part, limit=72))
+    return ", ".join(parts)
 
 
 def _locale(interaction: discord.Interaction, guild_language: Any, global_language: Any) -> Locale:
@@ -110,21 +119,19 @@ def _number(value: float | None, suffix: str = "", *, digits: int = 1) -> str | 
 
 def _cap_embed_text(embed: discord.Embed) -> discord.Embed:
     """Bound every text component and keep the embed's aggregate text conservative."""
-    title = _text(embed.title or "", limit=256)
-    description = _text(embed.description or "", limit=1024)
+    # Builders escape provider text before composition; preserve authored line breaks.
+    title = (embed.title or "")[:256]
+    description = (embed.description or "")[:1024]
     remaining = max(0, MAX_EMBED_TEXT_CHARS - len(title) - len(description))
     fields: list[tuple[str, str, bool]] = []
     for field in embed.fields:
         if remaining < 2:
             break
-        name = _text(field.name, limit=min(256, remaining - 1)) or "—"
-        if len(name) >= remaining:
-            name = name[: remaining - 1]
+        name = field.name[:min(256, remaining - 1)] or "—"
         remaining -= len(name)
         if remaining < 1:
             break
-        value = _text(field.value, limit=min(1024, remaining)) or "—"
-        value = value[:remaining]
+        value = field.value[:min(1024, remaining)] or "—"
         fields.append((name, value, field.inline))
         remaining -= len(value)
 
@@ -137,7 +144,7 @@ def _cap_embed_text(embed: discord.Embed) -> discord.Embed:
     return embed
 
 
-def _local_time(value: datetime | None, timezone_name: str | None = None) -> str | None:
+def _local_time(value: datetime | None, timezone_name: str | None = None, *, clock_only: bool = False) -> str | None:
     if value is None or value.tzinfo is None:
         return None
     # WeatherService returns destination-local, timezone-aware datetimes. Do not
@@ -147,7 +154,7 @@ def _local_time(value: datetime | None, timezone_name: str | None = None) -> str
             value = value.astimezone(ZoneInfo(timezone_name))
         except (ZoneInfoNotFoundError, ValueError, TypeError):
             return None
-    return value.strftime("%d/%m/%Y %H:%M %Z")
+    return value.strftime("%H:%M" if clock_only else "%d/%m/%Y · %H:%M %Z")
 
 
 def _aqi_label(value: float | None, locale: Locale) -> str | None:
@@ -174,6 +181,12 @@ def _condition(code: int | None, description: str | None, locale: Locale) -> str
     return description
 
 
+def _add_metrics(embed: discord.Embed, title: str, metrics: list[tuple[str, str | None]]) -> None:
+    lines = [f"{label}: {value}" for label, value in metrics if value is not None]
+    if lines:
+        embed.add_field(name=title, value="\n".join(lines), inline=False)
+
+
 def _build_current_embed(
     location: WeatherLocation,
     current: WeatherCurrent,
@@ -187,64 +200,36 @@ def _build_current_embed(
         title=f"{title} · {location_name}"[:256],
         color=0x4F83CC,
     )
-    condition_description = _condition(current.weather_code, current.weather_description, locale)
-    if condition_description:
-        condition = _text(condition_description, limit=300)
-        embed.description = f"{current.weather_emoji or ''} {condition}".strip()[:1024]
+    vi = locale == "vi"
+    description = _text(_condition(current.weather_code, current.weather_description, locale), limit=160)
+    summary = []
+    if description:
+        summary.append(f"{_text(current.weather_emoji, limit=12) or '🌤️'} {'Trạng thái' if vi else 'Conditions'}: {description}")
+    if time := _local_time(current.time, current.timezone):
+        summary.append(f"{'Giờ địa phương' if vi else 'Local time'}: {time}")
+    embed.description = "\n".join(summary) or None
 
-    labels = {
-        "vi": {
-            "time": "Thời gian tại địa phương",
-            "temperature": "Nhiệt độ",
-            "feels": "Cảm giác như",
-            "humidity": "Độ ẩm",
-            "wind": "Gió",
-            "uv": "Chỉ số UV",
-            "aqi": "US AQI",
-            "sunrise": "Bình minh",
-            "sunset": "Hoàng hôn",
-            "precip": "Lượng mưa",
-            "pressure": "Áp suất",
-            "pm25": "PM2.5",
-            "pm10": "PM10",
-            "ozone": "Ozone",
-        },
-        "en": {
-            "time": "Destination local time",
-            "temperature": "Temperature",
-            "feels": "Feels like",
-            "humidity": "Humidity",
-            "wind": "Wind",
-            "uv": "UV index",
-            "aqi": "US AQI",
-            "sunrise": "Sunrise",
-            "sunset": "Sunset",
-            "precip": "Precipitation",
-            "pressure": "Pressure",
-            "pm25": "PM2.5",
-            "pm10": "PM10",
-            "ozone": "Ozone",
-        },
-    }[locale]
-    values: list[tuple[str, str | None]] = [
-        (labels["time"], _local_time(current.time, current.timezone)),
-        (labels["temperature"], _number(current.temperature, unit_label)),
-        (labels["feels"], _number(current.apparent_temperature, unit_label)),
-        (labels["humidity"], _number(current.humidity, "%", digits=0)),
-        (labels["wind"], _number(current.wind_speed, " km/h")),
-        (labels["uv"], _number(current.uv_index)),
-        (labels["aqi"], _aqi_label(air.us_aqi, locale) if air else None),
-        (labels["sunrise"], _local_time(current.sunrise, current.timezone)),
-        (labels["sunset"], _local_time(current.sunset, current.timezone)),
-        (labels["precip"], _number(current.precipitation, " mm")),
-        (labels["pressure"], _number(current.pressure, " hPa")),
-        (labels["pm25"], _number(air.pm2_5, " µg/m³") if air else None),
-        (labels["pm10"], _number(air.pm10, " µg/m³") if air else None),
-        (labels["ozone"], _number(air.ozone, " µg/m³") if air else None),
-    ]
-    for name, value in values:
-        if value is not None and len(embed.fields) < MAX_EMBED_FIELDS:
-            embed.add_field(name=name[:256], value=_text(value, limit=1024), inline=True)
+    temperature = _number(current.temperature, unit_label)
+    feels = _number(current.apparent_temperature, unit_label)
+    thermal = " · ".join(filter(None, (temperature, f"{'cảm giác' if vi else 'feels like'} {feels}" if feels else None)))
+    _add_metrics(embed, "Điều kiện hiện tại" if vi else "Current conditions", [
+        ("🌡️ Nhiệt độ" if vi else "🌡️ Temperature", thermal or None),
+        ("💧 Độ ẩm" if vi else "💧 Humidity", _number(current.humidity, "%", digits=0)),
+        ("💨 Gió" if vi else "💨 Wind", _number(current.wind_speed, " km/h")),
+        ("☀️ UV", _number(current.uv_index)),
+        ("🌧️ Lượng mưa" if vi else "🌧️ Precipitation", _number(current.precipitation, " mm")),
+    ])
+    if air is not None:
+        _add_metrics(embed, "🌿 Chất lượng không khí" if vi else "🌿 Air quality", [
+            ("US AQI", _aqi_label(air.us_aqi, locale)),
+            ("PM2.5", _number(air.pm2_5, " µg/m³")),
+            ("PM10", _number(air.pm10, " µg/m³")),
+            ("O₃", _number(air.ozone, " µg/m³")),
+        ])
+    _add_metrics(embed, "Mặt trời · giờ địa phương" if vi else "Sun · local time", [
+        ("🌅 Bình minh" if vi else "🌅 Sunrise", _local_time(current.sunrise, current.timezone, clock_only=True)),
+        ("🌇 Hoàng hôn" if vi else "🌇 Sunset", _local_time(current.sunset, current.timezone, clock_only=True)),
+    ])
     return _cap_embed_text(embed)
 
 
@@ -258,31 +243,25 @@ def _build_forecast_embed(
     location_name = _location_label(location.name, location.admin, location.country)
     embed = discord.Embed(title=f"{title} · {location_name}"[:256], color=0x3B9C8F)
     labels = {
-        "vi": ("Nhiệt độ thấp / cao", "Khả năng mưa cao nhất", "UV cao nhất"),
-        "en": ("Low / high", "Maximum precipitation probability", "Max UV"),
+        "vi": ("Thấp / cao", "Khả năng mưa", "Lượng mưa"),
+        "en": ("Low / high", "Rain chance", "Rain amount"),
     }[locale]
     days = tuple(forecast.days[:MAX_FORECAST_DAYS])
     for day in days:
-        day_title = day.date.strftime("%d/%m/%Y" if locale == "vi" else "%a %d %b")
+        date_label = day.date.strftime("%d/%m" if locale == "vi" else "%a %d %b")
+        emoji = _text(day.weather_emoji, limit=12) or "🌤️"
+        condition = _text(_condition(day.weather_code, day.weather_description, locale), limit=120)
+        day_title = f"{emoji} {date_label}" + (f" · {condition}" if condition else "")
         lines: list[str] = []
-        condition_description = _condition(day.weather_code, day.weather_description, locale)
-        if condition_description:
-            lines.append(f"{day.weather_emoji or ''} {_text(condition_description, limit=120)}".strip())
         low = _number(day.temperature_min, unit_label)
         high = _number(day.temperature_max, unit_label)
         if low is not None or high is not None:
-            lines.append(f"{labels[0]}: {low or '—'} / {high or '—'}")
+            lines.append(f"🌡️ {labels[0]}: {low or '—'} / {high or '—'}")
         probability = _number(day.precipitation_probability_max, "%", digits=0)
-        if probability is not None:
-            lines.append(f"{labels[1]}: {probability}")
-        uv = _number(day.uv_index_max)
-        if uv is not None:
-            lines.append(f"{labels[2]}: {uv}")
-        # The DTO also supplies precipitation amount, which is distinct from
-        # probability; show it separately and never label it as a chance.
         precip = _number(day.precipitation_sum, " mm")
-        if precip is not None:
-            lines.append(("Lượng mưa" if locale == "vi" else "Precipitation amount") + f": {precip}")
+        rain = " · ".join(f"{label}: {value}" for label, value in zip(labels[1:], (probability, precip)) if value is not None)
+        if rain:
+            lines.append(f"🌧️ {rain}")
         value = "\n".join(lines) if lines else ("Không có dữ liệu chi tiết." if locale == "vi" else "No detailed data available.")
         if len(embed.fields) < MAX_EMBED_FIELDS:
             embed.add_field(name=day_title[:256], value=value[:1024], inline=False)
@@ -308,6 +287,7 @@ class LocationSelectionView(discord.ui.View):
         lifecycle_controller: Any = None,
         maintenance_gate: Any = None,
         tos_gate: Any = None,
+        public_result: bool = False,
     ) -> None:
         super().__init__(timeout=LOCATION_VIEW_TIMEOUT_SECONDS)
         self._candidates = tuple(candidates[:25])
@@ -316,6 +296,7 @@ class LocationSelectionView(discord.ui.View):
         self._locale = locale
         self._maintenance_gate = maintenance_gate
         self._tos_gate = tos_gate
+        self._public_result = public_result
         options = [
             discord.SelectOption(
                 label=_text(candidate.name, limit=100) or "Location",
@@ -379,13 +360,15 @@ class LocationSelectionView(discord.ui.View):
             )
             self.stop()
             return
-        try:
-            await interaction.response.defer(thinking=True, ephemeral=True)
-        except Exception:
-            log.debug("Không defer được tương tác chọn địa điểm.", exc_info=True)
-            return
         if not await self._pass_gates(interaction):
             self.stop()
+            return
+        try:
+            # A deferred component update keeps its selector private without
+            # creating a deferred message that could inherit ephemeral flags.
+            await interaction.response.defer(thinking=not self._public_result, ephemeral=not self._public_result)
+        except Exception:
+            log.debug("Không defer được tương tác chọn địa điểm.", exc_info=True)
             return
         try:
             message = await self._handler(interaction, candidate)
@@ -509,24 +492,39 @@ async def _resolve_stored_location(service: WeatherService, stored: dict[str, An
     return await service.register_location(candidates[0])
 
 
+async def _private_followup(interaction: discord.Interaction, message: str, **kwargs: Any) -> None:
+    # Discord may treat the first follow-up to a deferred message as an edit,
+    # ignoring its ephemeral flag. Resolve the public placeholder first.
+    public_placeholder = interaction.extras.get("weather_public_defer", False)
+    if public_placeholder:
+        await interaction.edit_original_response(
+            content="🌤️", allowed_mentions=NO_MENTIONS,
+        )
+        interaction.extras.pop("weather_public_defer", None)
+    try:
+        await interaction.followup.send(message[:2000], ephemeral=True, allowed_mentions=NO_MENTIONS, **kwargs)
+    finally:
+        if public_placeholder:
+            try:
+                await interaction.delete_original_response()
+            except discord.HTTPException:
+                log.debug("Không xóa được phản hồi tạm thời của /weather.", exc_info=True)
+
+
 async def _safe_followup(interaction: discord.Interaction, message: str) -> None:
     try:
-        await interaction.followup.send(
-            message[:2000],
-            ephemeral=True,
-            allowed_mentions=NO_MENTIONS,
-        )
+        await _private_followup(interaction, message)
     except Exception:
         log.debug("Không gửi được followup thời tiết.", exc_info=True)
 
 
 async def _followup_embeds(interaction: discord.Interaction, embeds: list[discord.Embed]) -> None:
     for embed in embeds:
-        await interaction.followup.send(
-            embed=embed,
-            ephemeral=True,
-            allowed_mentions=NO_MENTIONS,
-        )
+        if interaction.extras.get("weather_public_defer"):
+            await interaction.edit_original_response(embed=embed, allowed_mentions=NO_MENTIONS)
+            interaction.extras.pop("weather_public_defer", None)
+        else:
+            await interaction.followup.send(embed=embed, ephemeral=False, allowed_mentions=NO_MENTIONS)
 
 
 async def _pass_command_gates(
@@ -550,9 +548,11 @@ async def _pass_command_gates(
     return True
 
 
-async def _defer(interaction: discord.Interaction) -> bool:
+async def _defer(interaction: discord.Interaction, *, ephemeral: bool = True) -> bool:
     try:
-        await interaction.response.defer(thinking=True, ephemeral=True)
+        await interaction.response.defer(thinking=True, ephemeral=ephemeral)
+        if not ephemeral:
+            interaction.extras["weather_public_defer"] = True
         return True
     except Exception:
         log.debug("Không defer được interaction thời tiết.", exc_info=True)
@@ -695,9 +695,9 @@ def register_weather_commands(
         view: Literal["current", "forecast", "both"] = "both",
         unit: Optional[Literal["celsius", "fahrenheit"]] = None,
     ) -> None:
-        if not await _defer(interaction):
-            return
         if not await _pass_command_gates(interaction, maintenance_gate, tos_gate):
+            return
+        if not await _defer(interaction, ephemeral=False):
             return
         guild_id = _guild_id(interaction)
         try:
@@ -750,12 +750,12 @@ def register_weather_commands(
                     lifecycle_controller=lifecycle_controller,
                     maintenance_gate=maintenance_gate,
                     tos_gate=tos_gate,
+                    public_result=True,
                 )
-                await interaction.followup.send(
+                await _private_followup(
+                    interaction,
                     "Có nhiều địa điểm trùng tên. Chọn kết quả chính xác:" if locale == "vi" else "Several locations matched. Choose the exact result:",
                     view=selection,
-                    ephemeral=True,
-                    allowed_mentions=NO_MENTIONS,
                 )
                 return
 

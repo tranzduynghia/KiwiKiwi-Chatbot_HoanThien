@@ -4,6 +4,7 @@ pymongo>=4.13.0
 certifi
 psutil>=5.9.8
 tzdata
+Babel>=2.17,<3
 fastapi>=0.115.0
 uvicorn>=0.32.0
 itsdangerous>=2.2.0
