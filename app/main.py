@@ -197,6 +197,9 @@ def build_container(
         enabled=settings.warp_outbound_enabled,
         explicit_proxy_url=explicit_proxy,
     )
+    if warp_proxy is None:
+        warp_service.probe_initial_sync()
+
     initial_proxy_url = warp_service.effective_proxy_url()
     managed_gemini_factory = gemini_client_factory
     if gemini_client is None and managed_gemini_factory is None:

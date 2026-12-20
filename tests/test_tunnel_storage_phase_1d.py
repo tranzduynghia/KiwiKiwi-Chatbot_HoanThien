@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import copy
+import io
+import os
+import re
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -356,9 +360,24 @@ async def test_audit_scrubs_both_sides_before_enqueue_and_atlas():
         assert TOKEN not in repr(observed) and OTHER_TOKEN not in repr(observed)
 
 
-def test_docker_entrypoint_does_not_bootstrap_warp_before_python():
+def test_docker_wgcf_license_exec_boundary_without_spawning(monkeypatch, capsys):
     entrypoint = (Path(__file__).resolve().parents[1] / "docker-entrypoint.sh").read_text(encoding="utf-8")
-    assert "WARP is initialized by the app in a bounded background task" in entrypoint
-    assert "wgcf register" not in entrypoint
-    assert "wireproxy -c" not in entrypoint
+    assert 'exec -c /usr/bin/timeout "${WGCF_TIMEOUT}" /usr/local/bin/wgcf "$@" </dev/null' in entrypoint
+    assert '( exec -c /usr/local/bin/wireproxy -c "${WARP_STATE_DIR}/wireproxy.conf" ) >/dev/null 2>&1 </dev/null &' in entrypoint
+    assert 'printf \'%s\' "${license_key}" | run_wgcf update' in entrypoint
+    assert 'run_wgcf register --accept-tos' in entrypoint and 'run_wgcf generate' in entrypoint
+    assert 'run_clean() ( exec -c "$@" )' in entrypoint
+    assert 'run_clean /usr/local/bin/python3 -I -S - "$1"' in entrypoint
+    assert 'run_clean /usr/local/bin/python3 -I -S - "${WARP_STATE_DIR}/wgcf-profile.conf"' in entrypoint
     assert entrypoint.rstrip().endswith('exec "$@"')
+    bridge = re.search(r"exec -c /usr/bin/timeout .*? /usr/local/bin/python3 -I -S -c '([^']+)'", entrypoint)
+    assert bridge is not None
+    license_key = "fixture-license-not-for-deployments"
+    for name in ("DISCORD_TOKEN", "GEMINI_API_KEY", "MONGODB_URI", "SESSION_SECRET", "CF_TUNNEL_TOKEN", "WGCF_LICENSE_KEY"):
+        monkeypatch.setenv(name, "ambient-fixture-not-for-child")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(license_key))
+    fake_spawn = Mock()
+    monkeypatch.setattr(os, "execve", fake_spawn)
+    exec(compile(bridge[1], "wgcf-update-bridge", "exec"), {})
+    fake_spawn.assert_called_once_with("/usr/local/bin/wgcf", ["wgcf", "update"], {"WGCF_LICENSE_KEY": license_key})
+    assert capsys.readouterr() == ("", "")

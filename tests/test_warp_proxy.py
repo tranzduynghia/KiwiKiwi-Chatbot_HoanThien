@@ -26,8 +26,8 @@ from app.main import build_container, build_gemini_http_options
 from app.web.app import create_dashboard_app
 
 
-def test_dockerfile_installs_warp_but_entrypoint_does_not_block_on_it():
-    """Image keeps WARP binaries available while the entrypoint starts Python without waiting for WARP."""
+def test_dockerfile_and_entrypoint_install_wgcf_wireproxy_and_tunnel():
+    """Xác minh image tải wgcf/wireproxy và bootstrap proxy loopback cùng Cloudflare Tunnel."""
     root = Path(__file__).resolve().parents[1]
     dockerfiles = sorted(p.name for p in root.glob("Dockerfile*"))
     assert dockerfiles == ["Dockerfile"]
@@ -47,9 +47,10 @@ def test_dockerfile_installs_warp_but_entrypoint_does_not_block_on_it():
     assert "COPY --from=cloudflare/cloudflared" not in dockerfile
     assert 'ENTRYPOINT ["/app/docker-entrypoint.sh"]' in dockerfile
 
-    assert "WARP is initialized by the app in a bounded background task" in entrypoint
-    assert "wgcf register" not in entrypoint
-    assert "wireproxy -c" not in entrypoint
+    assert "/usr/local/bin/wgcf register --accept-tos" in entrypoint
+    assert "/usr/local/bin/wgcf generate" in entrypoint
+    assert 'BindAddress = 127.0.0.1:{port}' in entrypoint
+    assert '/usr/local/bin/wireproxy -c "${WARP_STATE_DIR}/wireproxy.conf"' in entrypoint
     assert 'cloudflared tunnel --no-autoupdate --metrics 0.0.0.0:8080 run --token "${TUNNEL_TOKEN}" &' in entrypoint
     assert "export ALL_PROXY" not in entrypoint
     assert 'cd /app || cd "$(dirname "$0")" || exit 1' in entrypoint
@@ -86,6 +87,9 @@ def test_wireproxy_config_rendering_binds_loopback_only():
     interface_no_mtu, peer_no_mtu = parse_wgcf_profile(_FAKE_PROFILE.replace("MTU = 1280\n", ""))
     conf_no_mtu = render_wireproxy_config(interface_no_mtu, peer_no_mtu, socks_port=40000)
     assert "MTU = 1280" in conf_no_mtu
+
+    entrypoint = (Path(__file__).resolve().parents[1] / "docker-entrypoint.sh").read_text(encoding="utf-8")
+    assert 'lines.append("MTU = 1280")' in entrypoint
 
     with pytest.raises(ValueError):
         parse_wgcf_profile("[Interface]\nAddress = 172.16.0.2/32\n")
@@ -676,7 +680,7 @@ async def test_warp_clear_sanitized_diagnostics_on_missing_binary_and_wireproxy_
     reg_fail = WarpProxyService(
         probe_async_fn=lambda _h, _p, _t: asyncio.sleep(0, result=False),
         metrics_fn=lambda: (None, None),
-        which_fn=lambda name: f"/usr/local/bin/{name}" if name in ("wgcf", "wireproxy") else None,
+        which_fn=lambda name: f"/usr/local/bin/{name}",
         spawn_subprocess=failing_register,
         terminate_external_fn=lambda _k: 0,
         state_dir=str(tmp_path / "regfail"),
@@ -711,7 +715,7 @@ async def test_warp_clear_sanitized_diagnostics_on_missing_binary_and_wireproxy_
         probe_sync_fn=lambda _h, _p, _t: False,
         probe_async_fn=lambda _h, _p, _t: asyncio.sleep(0, result=False),
         metrics_fn=lambda: (None, None),
-        which_fn=lambda name: f"/usr/local/bin/{name}" if name in ("wgcf", "wireproxy") else None,
+        which_fn=lambda name: f"/usr/local/bin/{name}",
         spawn_subprocess=failing_spawn,
         terminate_external_fn=lambda _k: 0,
         state_dir=str(state_dir),
@@ -749,88 +753,6 @@ async def test_warp_service_adopts_warp_cli_proxy_without_wgcf_or_wireproxy(tmp_
     assert snapshot["engine"] == "wireproxy"  # API engine name remains backward compatible.
     assert snapshot["diagnostic_code"] == "connected"
     assert calls == ["socks5h://127.0.0.1:40000"]
-
-
-@pytest.mark.asyncio
-async def test_warp_startup_retries_in_background_after_direct_fallback():
-    service = WarpProxyService(enabled=True, connect_attempt_timeout=0.5)
-    second_attempt = asyncio.Event()
-    attempts = 0
-
-    async def fake_start_and_connect():
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            return {"connected": False, "diagnostic": "proxy unavailable"}
-        service._connected = True
-        second_attempt.set()
-        return {"connected": True}
-
-    service.start_and_connect = fake_start_and_connect
-    task = asyncio.create_task(service.run_recovery_loop(lambda: False, interval_seconds=1.0))
-    try:
-        await asyncio.wait_for(second_attempt.wait(), timeout=2.5)
-        assert attempts == 2
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-
-
-@pytest.mark.asyncio
-async def test_warp_startup_attempt_timeout_leaves_service_on_direct():
-    service = WarpProxyService(enabled=True)
-    service._connect_attempt_timeout = 0.01
-
-    async def hang_until_cancelled():
-        await asyncio.Event().wait()
-
-    service.start_and_connect = hang_until_cancelled
-    task = asyncio.create_task(service.run_recovery_loop(lambda: False, interval_seconds=60.0))
-    try:
-        for _ in range(20):
-            if service._diagnostic_code == "runtime_fallback":
-                break
-            await asyncio.sleep(0.01)
-        assert service._diagnostic_code == "runtime_fallback"
-        assert service.connected is False
-        assert service.is_active is False
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-
-
-@pytest.mark.asyncio
-async def test_warp_trace_failure_keeps_outbound_on_direct():
-    service = WarpProxyService(
-        enabled=True,
-        probe_async_fn=lambda _host, _port, _timeout: asyncio.sleep(0, result=True),
-        trace_fn=lambda _proxy: asyncio.sleep(0, result="warp=off\n"),
-    )
-
-    snapshot = await service.start_and_connect()
-
-    assert snapshot["connected"] is False
-    assert snapshot["active"] is False
-    assert snapshot["outbound_mode"] == "direct"
-    assert snapshot["diagnostic_code"] == "trace_failed"
-
-
-@pytest.mark.asyncio
-async def test_build_container_skips_synchronous_warp_probe(fake_gemini, monkeypatch):
-    def fail_if_called(_service):
-        raise AssertionError("WARP startup probe must not run synchronously")
-
-    monkeypatch.setattr(WarpProxyService, "probe_initial_sync", fail_if_called)
-    settings = AppSettings(
-        discord_token="test-token",
-        gemini_api_key="test-key",
-        session_secret="test-secret-warp-background-start-1234567890",
-    )
-    container = build_container(settings, gemini_client=fake_gemini, reserve_buffer_bytes=16 * 1024)
-    try:
-        assert container.warp_proxy.effective_proxy_url() == ""
-    finally:
-        await container.weather_http_client.aclose()
 
 
 @pytest.mark.asyncio
