@@ -308,7 +308,8 @@ class CloudflareTunnelService:
             self._url_ready_event = asyncio.Event()
             self._edge_ready_event = asyncio.Event()
             self._proc_exited_event = asyncio.Event()
-            self._state = "restarting" if wait_for_edge else "connected"
+            # A running process is not connected until cloudflared registers an edge connection.
+            self._state = "restarting"
             try:
                 proc = await self._spawn(
                     *cmd,
@@ -379,7 +380,7 @@ class CloudflareTunnelService:
         if self._last_error and not self._edge_connected:
             return "error"
         if running:
-            return "connected"
+            return "connected" if self._edge_connected else "restarting"
         if self._enabled and self._state == "error":
             return "error"
         return "stopped"
