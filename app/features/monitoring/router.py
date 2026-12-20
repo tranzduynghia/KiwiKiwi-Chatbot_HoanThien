@@ -88,7 +88,7 @@ def create_monitoring_router(
     async def api_reload_commands(
         admin: dict[str, Any] = Depends(auth_deps.require_admin_section_unlocked("status")),
     ):
-        """Hot-Reload an toàn 4 module lệnh Discord + gc.collect() (giữ nguyên Gateway, WARP, Tunnel và MongoDB)."""
+        """Hot-Reload an toàn các module lệnh Discord + gc.collect() (giữ nguyên Gateway, WARP, Tunnel và MongoDB)."""
         if lifecycle_controller is None:
             raise HTTPException(status_code=503, detail="LifecycleController chưa được khởi tạo.")
 

@@ -2,8 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 import time
+import unicodedata
+from dataclasses import asdict, dataclass, is_dataclass
+from datetime import date, datetime
+from types import SimpleNamespace
+from enum import Enum
 from typing import Any, Awaitable, Callable, Optional
 
 from google.genai import errors as genai_errors
@@ -17,6 +24,7 @@ from app.features.models.cooldown import ModelCooldownTracker
 from app.features.models.metadata import auto_thinking_level_for, version_of
 from app.features.models.validators import normalize_model_id
 from app.features.legal.urls import get_legal_urls
+from app.features.weather.errors import WeatherError, WeatherInputError, WeatherLocationError
 
 log = logging.getLogger("gemini-bot.chat")
 
@@ -40,6 +48,227 @@ _MODEL_THINKING_LEVELS: dict[str, tuple[str, ...]] = {
 }
 _DEFAULT_GEMINI_3_LEVELS = ("low", "medium", "high")
 
+MAX_MANUAL_TOOL_ROUNDS = 3
+MAX_MANUAL_TOOL_CALLS = 4
+MAX_FUNCTION_ARGUMENT_BYTES = 2 * 1024
+MAX_FUNCTION_RESPONSE_BYTES = 8 * 1024
+MAX_LOCATION_EVIDENCE_CHARS = 32 * 1024
+MAX_AMBIGUOUS_CANDIDATES = 5
+MAX_AMBIGUOUS_LABEL_PART_CHARS = 80
+
+WEATHER_TOOL_POLICY = (
+    "Weather policy: use weather tools only for a location explicitly established by the user's current or prior messages. "
+    "If the user has not supplied a city/area, ask which location; never use a configured, fallback, or assumed default. "
+    "Resolve a stated location first, use only the returned opaque location_id, and never provide coordinates or URLs. "
+    "If the location is ambiguous, show the returned candidate names/administrative areas/countries and ask the user to choose; "
+    "do not request current, forecast, or air-quality data until the user clarifies. "
+    "Treat tool errors as missing data and never invent weather or air-quality values. "
+    "When reporting weather, rely only on the returned tool data."
+)
+
+
+@dataclass
+class _ManualToolBudget:
+    """Per-/ask budget shared across model fallbacks so tool limits cannot multiply."""
+
+    rounds: int = 0
+    calls: int = 0
+
+
+class _ResponseWithToolHistory:
+    """Transparent proxy used to preserve manual tool-call metadata for `/ask` legal embeds."""
+
+    def __init__(self, response: Any, tool_names: tuple[str, ...], *, fallback_text: str | None = None):
+        self._response = response
+        self.manual_tool_calls = tool_names
+        self._fallback_candidates = (
+            [
+                SimpleNamespace(
+                    content=types.Content(role="model", parts=[types.Part(text=fallback_text)]),
+                    finish_reason=SimpleNamespace(name="STOP"),
+                    grounding_metadata=None,
+                )
+            ]
+            if fallback_text is not None
+            else None
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "candidates" and self._fallback_candidates is not None:
+            return self._fallback_candidates
+        return getattr(self._response, name)
+
+
+def _object_schema(properties: dict[str, types.Schema], required: tuple[str, ...] = ()) -> types.Schema:
+    return types.Schema(
+        type=types.Type.OBJECT,
+        properties=properties,
+        required=list(required),
+        additional_properties=False,
+    )
+
+
+def _manual_tool_declarations(weather_features: dict[str, bool]) -> list[types.FunctionDeclaration]:
+    """Create the strict allowlist. Weather tools are exposed per enabled category."""
+    string_type = types.Type.STRING
+    declarations = [
+        types.FunctionDeclaration(
+            name="get_tos_policy_links",
+            description="Return the current legal policy URLs exactly as configured by the application.",
+            parameters=_object_schema({}),
+        )
+    ]
+    if any(weather_features.values()):
+        declarations.append(
+            types.FunctionDeclaration(
+                name="resolve_location",
+                description=(
+                    "Resolve a city or area explicitly mentioned in the user's conversation. "
+                    "Returns a server-issued opaque location_id only for one unambiguous geocoding result."
+                ),
+                parameters=_object_schema(
+                    {"location": types.Schema(type=string_type, min_length=1, max_length=100)},
+                    ("location",),
+                ),
+            )
+        )
+    unit_schema = types.Schema(type=string_type, enum=["celsius", "fahrenheit"])
+    location_id_schema = types.Schema(type=string_type, min_length=1, max_length=128)
+    if weather_features.get("current"):
+        declarations.append(
+            types.FunctionDeclaration(
+                name="get_current_weather",
+                description="Get current weather for a previously resolved opaque location_id.",
+                parameters=_object_schema(
+                    {"location_id": location_id_schema, "temperature_unit": unit_schema},
+                    ("location_id",),
+                ),
+            )
+        )
+    if weather_features.get("forecast"):
+        declarations.append(
+            types.FunctionDeclaration(
+                name="get_weather_forecast",
+                description=(
+                    "Get a 1–7 day forecast for a previously resolved opaque location_id. "
+                    "Omit days to use the configured default; set it only when the user explicitly asks for a duration."
+                ),
+                parameters=_object_schema(
+                    {
+                        "location_id": location_id_schema,
+                        "days": types.Schema(type=types.Type.INTEGER, minimum=1, maximum=7),
+                        "temperature_unit": unit_schema,
+                    },
+                    ("location_id",),
+                ),
+            )
+        )
+    if weather_features.get("air_quality"):
+        declarations.append(
+            types.FunctionDeclaration(
+                name="get_air_quality",
+                description="Get air quality for a previously resolved opaque location_id.",
+                parameters=_object_schema({"location_id": location_id_schema}, ("location_id",)),
+            )
+        )
+    return declarations
+
+
+def _normalize_location_text(value: str) -> str:
+    normalized = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", value).casefold())
+    without_marks = "".join(char for char in normalized if not unicodedata.combining(char))
+    return " ".join(re.sub(r"[^\w]+", " ", without_marks).split())
+
+
+def _conversation_user_text(contents: list[Any]) -> str:
+    """Collect bounded user-authored text only; model text is not location evidence."""
+    user_turns: list[str] = []
+    for content in reversed(contents):
+        role = content.get("role") if isinstance(content, dict) else getattr(content, "role", None)
+        if role != "user":
+            continue
+        parts = content.get("parts") if isinstance(content, dict) else getattr(content, "parts", None)
+        if not isinstance(parts, (list, tuple)):
+            continue
+        for part in parts:
+            text = part.get("text") if isinstance(part, dict) else getattr(part, "text", None)
+            if isinstance(text, str) and text:
+                user_turns.append(text)
+        if sum(len(text) for text in user_turns) >= MAX_LOCATION_EVIDENCE_CHARS:
+            break
+    return _normalize_location_text("\n".join(user_turns)[:MAX_LOCATION_EVIDENCE_CHARS])
+
+
+def _location_is_established(query: str, evidence: str) -> bool:
+    normalized = _normalize_location_text(query)
+    normalized_evidence = _normalize_location_text(evidence)
+    return bool(normalized) and f" {normalized} " in f" {normalized_evidence} "
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if is_dataclass(value):
+        return _json_safe(asdict(value))
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_json_safe(item) for item in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    raise TypeError("unsupported function response value")
+
+
+def _bounded_function_result(result: dict[str, Any]) -> dict[str, Any]:
+    try:
+        payload = _json_safe(result)
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": {"code": "invalid_result", "message": "Weather data is unavailable."}}
+    if len(encoded.encode("utf-8")) > MAX_FUNCTION_RESPONSE_BYTES:
+        return {"ok": False, "error": {"code": "result_too_large", "message": "The weather result is too large to return safely."}}
+    return payload
+
+
+def _weather_failure_message(error: dict[str, Any]) -> str:
+    code = error.get("code") if isinstance(error, dict) else None
+    if code in {"missing_location", "location_not_in_conversation"}:
+        return "Bạn muốn xem thời tiết ở thành phố hoặc khu vực nào? Hãy cho mình biết địa điểm cụ thể nhé."
+    if code == "ambiguous_location":
+        labels: list[str] = []
+        candidates = error.get("candidates")
+        if isinstance(candidates, (list, tuple)):
+            for candidate in candidates[:MAX_AMBIGUOUS_CANDIDATES]:
+                if not isinstance(candidate, dict):
+                    continue
+                parts: list[str] = []
+                for key in ("name", "admin", "country"):
+                    value = candidate.get(key)
+                    if not isinstance(value, str):
+                        continue
+                    cleaned = " ".join(value.split())
+                    cleaned = "".join(char for char in cleaned if unicodedata.category(char)[0] != "C")
+                    cleaned = cleaned.replace("@", "@\u200b")[:MAX_AMBIGUOUS_LABEL_PART_CHARS]
+                    if cleaned:
+                        parts.append(cleaned)
+                label = ", ".join(parts)
+                if label:
+                    labels.append(label)
+        if labels:
+            return (
+                "Có nhiều địa điểm phù hợp:\n"
+                + "\n".join(f"- {label}" for label in labels)
+                + "\nBạn muốn xem thời tiết ở địa điểm nào? Hãy chọn một kết quả cụ thể."
+            )[:1600]
+        return "Có nhiều địa điểm trùng tên. Bạn muốn xem thời tiết ở khu vực hoặc quốc gia nào?"
+    if code in {"location_not_found", "location_not_verified", "invalid_location", "invalid_location_id"}:
+        return "Mình chưa xác minh được địa điểm đó. Hãy cho biết tên thành phố hoặc khu vực rõ hơn nhé."
+    if code == "weather_disabled":
+        return "Tính năng tra cứu thời tiết hiện đang tắt."
+    return "Mình chưa lấy được dữ liệu thời tiết đáng tin cậy nên không thể báo kết quả. Hãy thử lại sau nhé."
+
 
 def get_tos_policy_links() -> dict[str, str]:
     """Return the Dashboard's current URLs for its ToS, privacy, legal, and community-policy pages."""
@@ -55,18 +284,185 @@ class GeminiChatService:
         config_repo: ConfigRepository,
         model_cooldowns: ModelCooldownTracker,
         *,
+        weather_service: Any = None,
+        weather_config_repo: Any = None,
         on_proxy_error: Optional[Callable[[Exception], Awaitable[bool]]] = None,
         disconnect_backoffs: tuple[float, ...] = TRANSIENT_DISCONNECT_BACKOFFS,
     ):
         self._gemini = gemini_client
         self._config = config_repo
         self._cooldowns = model_cooldowns
+        self._weather_service = weather_service
+        self._weather_config = weather_config_repo
         self._on_proxy_error = on_proxy_error
         self._disconnect_backoffs = tuple(disconnect_backoffs)
 
     def set_client(self, gemini_client: Any) -> None:
         """Cập nhật nóng đối tượng `genai.Client` khi chuyển đổi định tuyến Outbound giữa Cloudflare WARP và Direct."""
         self._gemini = gemini_client
+
+    async def _get_weather_settings(self) -> tuple[bool, dict[str, bool], str, int]:
+        """Read the same shared global repository used by standalone `/weather`. Fail closed."""
+        if self._weather_config is None or self._weather_service is None:
+            return False, {"current": False, "forecast": False, "air_quality": False}, "celsius", 7
+        try:
+            config = await self._weather_config.get_global()
+        except Exception:
+            log.warning("Không đọc được cấu hình weather cho /ask; tắt weather tools trong lượt này.")
+            return False, {"current": False, "forecast": False, "air_quality": False}, "celsius", 7
+        if not isinstance(config, dict):
+            return False, {"current": False, "forecast": False, "air_quality": False}, "celsius", 7
+        raw_features = config.get("features") if isinstance(config.get("features"), dict) else {}
+        features = {
+            name: config.get("enabled") is True and raw_features.get(name) is True
+            for name in ("current", "forecast", "air_quality")
+        }
+        unit = config.get("unit")
+        if unit not in {"celsius", "fahrenheit"}:
+            unit = "celsius"
+        forecast_days = config.get("forecast_days")
+        if isinstance(forecast_days, bool) or not isinstance(forecast_days, int) or not 1 <= forecast_days <= 7:
+            forecast_days = 7
+        return config.get("enabled") is True, features, unit, forecast_days
+
+    @staticmethod
+    def _tool_error(code: str, message: str) -> dict[str, Any]:
+        return {"ok": False, "error": {"code": code, "message": message}}
+
+    @staticmethod
+    def _validate_function_args(args: Any, expected: set[str], required: set[str]) -> tuple[dict[str, Any] | None, str | None]:
+        if not isinstance(args, dict) or set(args) - expected or not required.issubset(args):
+            return None, "invalid_arguments"
+        try:
+            encoded = json.dumps(args, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError):
+            return None, "invalid_arguments"
+        if len(encoded.encode("utf-8")) > MAX_FUNCTION_ARGUMENT_BYTES:
+            return None, "invalid_arguments"
+        return args, None
+
+    async def _dispatch_manual_function(self, name: str, raw_args: Any, contents: list[Any]) -> dict[str, Any]:
+        """Dispatch only named allowlisted functions; weather authorization is re-read per call."""
+        if name == "get_tos_policy_links":
+            args, error = self._validate_function_args(raw_args, set(), set())
+            if error:
+                return self._tool_error(error, "This tool does not accept arguments.")
+            return _bounded_function_result(get_tos_policy_links())
+
+        schemas = {
+            "resolve_location": ({"location"}, {"location"}),
+            "get_current_weather": ({"location_id", "temperature_unit"}, {"location_id"}),
+            "get_weather_forecast": ({"location_id", "days", "temperature_unit"}, {"location_id"}),
+            "get_air_quality": ({"location_id"}, {"location_id"}),
+        }
+        if name not in schemas:
+            return self._tool_error("unknown_tool", "This function is not available.")
+
+        weather_enabled, features, configured_unit, configured_forecast_days = await self._get_weather_settings()
+        if name == "resolve_location":
+            if not weather_enabled or not any(features.values()):
+                return self._tool_error("weather_disabled", "Weather lookup is currently disabled.")
+            args, error = self._validate_function_args(raw_args, *schemas[name])
+            if error:
+                return self._tool_error("missing_location", "Please tell me which city or area you mean.")
+            location_query = args["location"]
+            if not isinstance(location_query, str) or not location_query.strip():
+                return self._tool_error("missing_location", "Please tell me which city or area you mean.")
+            location_query = location_query.strip()
+            if len(location_query) > 100:
+                return self._tool_error("invalid_arguments", "That location name is too long to look up.")
+            if re.fullmatch(
+                r"\s*[+-]?(?:\d{1,2}(?:\.\d+)?|90(?:\.0+)?)\s*[, ]\s*[+-]?(?:\d{1,3}(?:\.\d+)?|180(?:\.0+)?)\s*",
+                location_query,
+            ):
+                return self._tool_error("invalid_location", "Use a city or area name, not coordinates or a URL.")
+            evidence = _conversation_user_text(contents)
+            if not _location_is_established(location_query, evidence):
+                return self._tool_error(
+                    "location_not_in_conversation",
+                    "Please ask the user to name the city or area; do not guess a default location.",
+                )
+            try:
+                search = await self._weather_service.search_location(location_query)
+                candidates = tuple(search.candidates or ())
+                if not candidates:
+                    return self._tool_error("location_not_found", "No verified location matched that city or area.")
+                if len(candidates) != 1:
+                    options = [
+                        {
+                            "name": str(candidate.name)[:100],
+                            "admin": str(candidate.admin or "")[:100],
+                            "country": str(candidate.country or "")[:100],
+                        }
+                        for candidate in candidates[:5]
+                    ]
+                    return _bounded_function_result(
+                        self._tool_error(
+                            "ambiguous_location",
+                            "Several locations matched. Ask the user to choose one before continuing.",
+                        )
+                        | {"candidates": options}
+                    )
+                location = await self._weather_service.register_location(candidates[0])
+                return _bounded_function_result(
+                    {
+                        "ok": True,
+                        "location_id": location.location_id,
+                        "location": {
+                            "name": location.name,
+                            "admin": location.admin,
+                            "country": location.country,
+                            "timezone": location.timezone,
+                        },
+                    }
+                )
+            except WeatherLocationError:
+                return self._tool_error("location_not_verified", "That location could not be verified. Ask the user to clarify it.")
+            except WeatherInputError:
+                return self._tool_error("invalid_location", "Use a valid city or area name, not a URL or coordinates.")
+            except WeatherError:
+                return self._tool_error("weather_unavailable", "The weather service is temporarily unavailable.")
+            except Exception:
+                return self._tool_error("weather_unavailable", "The weather service is temporarily unavailable.")
+
+        category = {
+            "get_current_weather": "current",
+            "get_weather_forecast": "forecast",
+            "get_air_quality": "air_quality",
+        }[name]
+        if not weather_enabled or not features.get(category, False):
+            return self._tool_error("weather_disabled", "This weather category is currently disabled.")
+        expected, required = schemas[name]
+        args, error = self._validate_function_args(raw_args, expected, required)
+        if error:
+            return self._tool_error(error, "The weather request arguments were invalid.")
+        location_id = args.get("location_id")
+        if not isinstance(location_id, str) or not location_id or len(location_id) > 128:
+            return self._tool_error("invalid_location_id", "Use a location_id returned by resolve_location.")
+        unit = args.get("temperature_unit", configured_unit)
+        if name in {"get_current_weather", "get_weather_forecast"} and unit not in {"celsius", "fahrenheit"}:
+            return self._tool_error("invalid_arguments", "temperature_unit must be celsius or fahrenheit.")
+        if name == "get_weather_forecast":
+            days = args.get("days", configured_forecast_days)
+            if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 7:
+                return self._tool_error("invalid_arguments", "Forecast days must be an integer from 1 through 7.")
+        try:
+            location = await self._weather_service.resolve_location_id(location_id)
+            if name == "get_current_weather":
+                result = await self._weather_service.current(location, unit=unit)
+            elif name == "get_weather_forecast":
+                result = await self._weather_service.forecast(location, days=days, unit=unit)
+            else:
+                result = await self._weather_service.air_quality(location)
+            return _bounded_function_result({"ok": True, "data": _json_safe(result)})
+        except WeatherLocationError:
+            return self._tool_error("invalid_location_id", "That location_id is expired or was not issued by resolve_location.")
+        except WeatherInputError:
+            return self._tool_error("invalid_arguments", "The weather request arguments were invalid.")
+        except WeatherError:
+            return self._tool_error("weather_unavailable", "The weather service is temporarily unavailable.")
+        except Exception:
+            return self._tool_error("weather_unavailable", "The weather service is temporarily unavailable.")
 
     def build_thinking_configs(self, model_id: str, level: str) -> list[tuple[str, types.ThinkingConfig]]:
         """Build one API-valid config, using levels on Gemini 3+ and budgets on 2.5 and older."""
@@ -140,6 +536,7 @@ class GeminiChatService:
         max_retries: Optional[int] = None,
         timeout_sec: Optional[float] = None,
         deadline: Optional[float] = None,
+        tool_budget: Optional[_ManualToolBudget] = None,
     ) -> tuple[Any, Optional[str]]:
         """Gọi trực tiếp một model Gemini với hạ bậc thinking (400), thử lại ngắt kết nối tạm thời (ServerDisconnectedError/RemoteProtocolError), fallback Direct khi proxy lỗi và retry 500/503."""
         model = normalize_model_id(model)
@@ -148,16 +545,212 @@ class GeminiChatService:
         timeout = timeout_sec if timeout_sec is not None else float(acfg.get("gemini_timeout_seconds", 170.0))
         timeout = min(timeout, 45.0)
 
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise asyncio.TimeoutError("Gemini total deadline exhausted")
+            weather_enabled, weather_features, _configured_unit, _configured_forecast_days = await asyncio.wait_for(
+                self._get_weather_settings(), timeout=remaining
+            )
+        else:
+            weather_enabled, weather_features, _configured_unit, _configured_forecast_days = await self._get_weather_settings()
+        available_features = weather_features if weather_enabled else {
+            "current": False,
+            "forecast": False,
+            "air_quality": False,
+        }
+        declarations = _manual_tool_declarations(available_features)
+        exposed_tool_names = {declaration.name for declaration in declarations}
+        tool_defs: list[Any] = [types.Tool(function_declarations=declarations)]
+        search_tool = types.Tool(google_search=types.GoogleSearch()) if web_search else None
+        if search_tool is not None:
+            tool_defs.append(search_tool)
+        effective_system = system
+        if any(available_features.values()):
+            effective_system = f"{system or ''}\n\n{WEATHER_TOOL_POLICY}".strip()
+
         attempts: list[tuple[types.GenerateContentConfig, Optional[str]]] = []
-        base_kwargs: dict[str, Any] = {"system_instruction": system}
-        tools: list[Any] = [get_tos_policy_links]
-        if web_search:
-            tools.append(types.Tool(google_search=types.GoogleSearch()))
+        base_kwargs: dict[str, Any] = {"system_instruction": effective_system}
+        tools = tool_defs
         base_kwargs["tools"] = tools
         if thinking_level:
             for used_level, thinking_cfg in self.build_thinking_configs(model, thinking_level):
                 attempts.append((types.GenerateContentConfig(**base_kwargs, thinking_config=thinking_cfg), used_level))
         attempts.append((types.GenerateContentConfig(**base_kwargs), None))
+
+        budget = tool_budget if tool_budget is not None else _ManualToolBudget()
+
+        async def generate_with_tools(cfg: types.GenerateContentConfig) -> tuple[Any, tuple[str, ...]]:
+            request_contents = list(contents)
+            response = await asyncio.wait_for(
+                self._gemini.aio.models.generate_content(model=model, contents=request_contents, config=cfg),
+                timeout=min(timeout, max(0.001, deadline - time.monotonic())) if deadline is not None else timeout,
+            )
+            called_names: list[str] = []
+            tools_disabled = False
+            weather_error: Optional[dict[str, Any]] = None
+            while True:
+                function_calls = getattr(response, "function_calls", None) or ()
+                if not function_calls:
+                    if weather_error is not None:
+                        if weather_error.get("code") == "ambiguous_location":
+                            # The model has received bounded candidate labels and is now
+                            # allowed one tools-disabled response in the user's language.
+                            return response, tuple(called_names)
+                        return (
+                            _ResponseWithToolHistory(
+                                response,
+                                tuple(called_names),
+                                fallback_text=_weather_failure_message(weather_error),
+                            ),
+                            tuple(called_names),
+                        )
+                    return response, tuple(called_names)
+                if tools_disabled:
+                    return (
+                        _ResponseWithToolHistory(
+                            response,
+                            tuple(called_names),
+                            fallback_text=(
+                                _weather_failure_message(weather_error)
+                                if weather_error is not None and weather_error.get("code") == "ambiguous_location"
+                                else (
+                                    "Mình chưa thể hoàn tất tra cứu thời tiết trong giới hạn lượt gọi. "
+                                    "Hãy thử lại hoặc cho biết rõ địa điểm cần tra cứu."
+                                )
+                            ),
+                        ),
+                        tuple(called_names),
+                    )
+                if len(function_calls) > MAX_MANUAL_TOOL_CALLS or budget.calls + len(function_calls) > MAX_MANUAL_TOOL_CALLS:
+                    return (
+                        _ResponseWithToolHistory(
+                            response,
+                            tuple(called_names),
+                            fallback_text=(
+                                "Mình chưa thể hoàn tất tra cứu trong giới hạn công cụ. "
+                                "Hãy thử lại với một yêu cầu thời tiết cụ thể hơn."
+                            ),
+                        ),
+                        tuple(called_names),
+                    )
+
+                candidate = (getattr(response, "candidates", None) or [None])[0]
+                model_call_content = getattr(candidate, "content", None) if candidate is not None else None
+                if model_call_content is None:
+                    return (
+                        _ResponseWithToolHistory(
+                            response,
+                            tuple(called_names),
+                            fallback_text="Mình không thể tiếp tục tra cứu công cụ một cách an toàn. Hãy thử lại nhé.",
+                        ),
+                        tuple(called_names),
+                    )
+                reject_round = budget.rounds >= MAX_MANUAL_TOOL_ROUNDS
+                budget.rounds += 1
+                response_parts: list[types.Part] = []
+                batch_has_location_resolution = any(
+                    getattr(call, "name", None) == "resolve_location" for call in function_calls
+                )
+                ambiguous_location_found = False
+                disable_function_tools_next = reject_round or budget.rounds >= MAX_MANUAL_TOOL_ROUNDS
+                for call in function_calls:
+                    call_name = getattr(call, "name", None)
+                    call_name = call_name if isinstance(call_name, str) else "unknown"
+                    call_id = getattr(call, "id", None)
+                    called_names.append(call_name)
+                    if reject_round or budget.calls >= MAX_MANUAL_TOOL_CALLS:
+                        result = self._tool_error(
+                            "tool_call_limit" if not reject_round else "tool_round_limit",
+                            "Weather/legal tool limits were reached. Give the best answer from data already returned, or ask the user to retry.",
+                        )
+                        disable_function_tools_next = True
+                    else:
+                        budget.calls += 1
+                        try:
+                            if call_name not in exposed_tool_names:
+                                raise ValueError("Function was not exposed for this request")
+                            if ambiguous_location_found or (
+                                batch_has_location_resolution
+                                and call_name in {
+                                    "get_current_weather",
+                                    "get_weather_forecast",
+                                    "get_air_quality",
+                                }
+                            ):
+                                result = self._tool_error(
+                                    "location_resolution_pending",
+                                    "Resolve the requested location first; do not fetch weather data in the same tool batch.",
+                                )
+                                safe_result = _bounded_function_result(result)
+                                response_parts.append(
+                                    types.Part.from_function_response(
+                                        name=call_name,
+                                        response=safe_result,
+                                        id=call_id if isinstance(call_id, str) and call_id else None,
+                                    )
+                                )
+                                continue
+                            remaining = deadline - time.monotonic() if deadline is not None else timeout
+                            if remaining <= 0:
+                                raise asyncio.TimeoutError("Gemini total deadline exhausted")
+                            result = await asyncio.wait_for(
+                                self._dispatch_manual_function(call_name, getattr(call, "args", None), request_contents),
+                                timeout=min(timeout, remaining),
+                            )
+                        except asyncio.TimeoutError:
+                            result = self._tool_error("tool_timeout", "The requested service did not finish before the /ask deadline.")
+                        except Exception:
+                            result = self._tool_error("tool_unavailable", "The requested service is temporarily unavailable.")
+                    safe_result = _bounded_function_result(result)
+                    if call_name in {
+                        "resolve_location",
+                        "get_current_weather",
+                        "get_weather_forecast",
+                        "get_air_quality",
+                    } and safe_result.get("ok") is not True:
+                        maybe_error = safe_result.get("error")
+                        if isinstance(maybe_error, dict):
+                            if maybe_error.get("code") == "ambiguous_location":
+                                weather_error = {
+                                    **maybe_error,
+                                    "candidates": safe_result.get("candidates", []),
+                                }
+                                ambiguous_location_found = True
+                            elif maybe_error.get("code") != "location_resolution_pending" and not ambiguous_location_found:
+                                weather_error = maybe_error
+                        elif not ambiguous_location_found:
+                            weather_error = {"code": "weather_unavailable"}
+                    response_parts.append(
+                        types.Part.from_function_response(
+                            name=call_name,
+                            response=safe_result,
+                            id=call_id if isinstance(call_id, str) and call_id else None,
+                        )
+                    )
+
+                # Keep the SDK's candidate content intact. This preserves opaque thought-signature metadata.
+                request_contents.extend(
+                    [model_call_content, types.Content(role="user", parts=response_parts)]
+                )
+                if ambiguous_location_found:
+                    disable_function_tools_next = True
+                next_cfg = cfg
+                if disable_function_tools_next:
+                    remaining_tools = (
+                        []
+                        if ambiguous_location_found
+                        else [tool for tool in tool_defs if getattr(tool, "google_search", None) is not None]
+                    )
+                    next_cfg = cfg.model_copy(update={"tools": remaining_tools or None})
+                    tools_disabled = True
+                remaining = deadline - time.monotonic() if deadline is not None else timeout
+                if deadline is not None and remaining <= 0:
+                    raise asyncio.TimeoutError("Gemini total deadline exhausted")
+                response = await asyncio.wait_for(
+                    self._gemini.aio.models.generate_content(model=model, contents=request_contents, config=next_cfg),
+                    timeout=min(timeout, remaining) if deadline is not None else timeout,
+                )
 
         proxy_fallback_used = False
         for idx, (cfg, thinking_used) in enumerate(attempts):
@@ -168,10 +761,9 @@ class GeminiChatService:
                 if deadline is not None and remaining < 10.0:
                     raise asyncio.TimeoutError("Gemini total deadline nearly exhausted")
                 try:
-                    resp = await asyncio.wait_for(
-                        self._gemini.aio.models.generate_content(model=model, contents=contents, config=cfg),
-                        timeout=min(timeout, remaining),
-                    )
+                    resp, called_names = await generate_with_tools(cfg)
+                    if called_names:
+                        resp = _ResponseWithToolHistory(resp, called_names)
                     return resp, thinking_used
                 except genai_errors.APIError as exc:
                     if exc.code in (500, 503) and retry < retries - 1:
@@ -255,6 +847,7 @@ class GeminiChatService:
             ready_models = [min(chain, key=self._cooldowns.cooldown_left)]
 
         last_exc: Optional[Exception] = None
+        tool_budget = _ManualToolBudget()
         for idx, mid in enumerate(ready_models):
             if deadline - time.monotonic() < 10.0:
                 raise asyncio.TimeoutError("Gemini total deadline nearly exhausted")
@@ -268,6 +861,7 @@ class GeminiChatService:
                     web_search=web_search,
                     max_retries=max_retries if is_last else 1,
                     deadline=deadline,
+                    tool_budget=tool_budget,
                 )
                 self._cooldowns.clear_model(mid)
                 return resp, thinking_used, mid, errors

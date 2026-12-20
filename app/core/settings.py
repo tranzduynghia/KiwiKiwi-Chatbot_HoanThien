@@ -194,6 +194,28 @@ def has_env_tunnel_overrides() -> bool:
     )
 
 
+def build_default_weather_config() -> dict[str, Any]:
+    """Tạo cấu hình ASK weather toàn cục an toàn, chưa giả định tọa độ địa lý."""
+    return {
+        "enabled": True,
+        "features": {"current": True, "forecast": True, "air_quality": True},
+        "language": "follow_user",
+        "unit": "celsius",
+        "forecast_days": 3,
+        # Optional global /weather default; distinct from the fixed HCMC/Hanoi fallback.
+        "default_location": None,
+        "fallback_city": "ho_chi_minh",
+        "fallback_location": {
+            "name": "Ho Chi Minh City",
+            "admin": "Ho Chi Minh",
+            "country": "Vietnam",
+            "latitude": None,
+            "longitude": None,
+            "timezone": "Asia/Ho_Chi_Minh",
+        },
+    }
+
+
 def build_default_config() -> dict[str, Any]:
     """Tạo tài liệu cấu hình động mặc định cho collection `bot_config`."""
     return {
@@ -224,6 +246,7 @@ def build_default_config() -> dict[str, Any]:
             "show_thoughts_embed": True,
             "show_sources": True,
         },
+        "weather": build_default_weather_config(),
         "session": {
             "session_idle_hours": parse_float_env("SESSION_IDLE_HOURS", 2.0),
             "max_history_messages": max(2, parse_int_env("MAX_HISTORY_MESSAGES", 20)),

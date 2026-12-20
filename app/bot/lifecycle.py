@@ -24,6 +24,7 @@ COMMAND_MODULE_NAMES: tuple[str, ...] = (
     "app.features.monitoring.commands",
     "app.features.sessions.commands",
     "app.features.config.commands",
+    "app.features.weather.commands",
 )
 
 RELOAD_COOLDOWN_SECONDS = 15.0
@@ -123,7 +124,7 @@ class LifecycleController:
         actor_meta: Optional[dict[str, Any]] = None,
         source: str = "web_dashboard",
     ) -> dict[str, Any]:
-        """Nạp lại an toàn 4 module lệnh Discord mà không ngắt Gateway, WARP, Tunnel hay MongoDB."""
+        """Nạp lại an toàn các module lệnh Discord mà không ngắt Gateway, WARP, Tunnel hay MongoDB."""
         if self._reload_lock.locked():
             raise LifecycleCooldownError("Đang có tiến trình Reload Module Lệnh chạy. Vui lòng đợi hoàn tất.", retry_after=2.0)
 

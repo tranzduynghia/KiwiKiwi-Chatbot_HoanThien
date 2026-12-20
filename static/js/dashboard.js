@@ -251,7 +251,10 @@ async function refreshAll() {
   await statusTab.loadStatus(false);
 }
 
-askConfigTab = createAskConfigTabController({ onConfigSaved: loadConfig });
+askConfigTab = createAskConfigTabController({
+  onConfigSaved: loadConfig,
+  isAdmin: Boolean(bootstrap.isAdmin),
+});
 presenceCard = createPresenceCardController({ onConfigSaved: loadConfig });
 tunnelCard = createTunnelCardController({
   isAdmin: Boolean(bootstrap.isAdmin),

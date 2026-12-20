@@ -1,6 +1,10 @@
 """Router FastAPI quản lý API đọc/cập nhật cấu hình /ask, phiên chat, System Instruction, Bot Presence và Cloudflare Tunnel."""
 from __future__ import annotations
 
+import asyncio
+import secrets
+import time
+from collections import OrderedDict
 from typing import Any, Awaitable, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -8,6 +12,11 @@ from fastapi.responses import JSONResponse
 
 from app.core.sync import WriteBehindSyncCoordinator
 from app.features.auth.dependencies import AccessDeniedError, StepUpRequiredError
+from app.features.config.schemas import (
+    WeatherConfigPayload,
+    WeatherLocationResolvePayload,
+    WeatherLocationSearchPayload,
+)
 from app.features.config.repository import TUNNEL_LEGACY_TOP_LEVEL_KEYS, resolve_effective_tunnel_cfg
 from app.features.config.response import has_current_step_up, project_config_response, project_config_with_models
 from app.features.config.schemas import (
@@ -25,6 +34,17 @@ from app.features.config.validators import (
     sanitize_presence_config,
     sanitize_tunnel_config,
 )
+from app.features.weather.errors import WeatherLocationError
+from app.features.weather.schemas import GeocodingCandidate
+from app.features.weather.service import (
+    AIR_QUALITY_CACHE_TTL_SECONDS,
+    CURRENT_CACHE_TTL_SECONDS,
+    DEFAULT_LOCATION_TTL_SECONDS,
+    FORECAST_CACHE_TTL_SECONDS,
+)
+
+WEATHER_CANDIDATE_TTL_SECONDS = 10 * 60
+WEATHER_CANDIDATE_MAX_ENTRIES = 80
 
 
 def create_config_router(
@@ -42,9 +62,198 @@ def create_config_router(
     trace_warp_fn: Optional[Callable[[], Awaitable[dict[str, Any]]]] = None,
     get_tunnel_status_fn: Optional[Callable[[], dict[str, Any]]] = None,
     maintenance_gate: Any = None,
+    weather_config_repo: Any = None,
+    weather_service: Any = None,
 ) -> APIRouter:
     """Tạo router cho `/api/config*`, `/api/tunnel/update`, `/api/tunnel/status` và `/api/warp/*`."""
     router = APIRouter(tags=["config"])
+
+    # Location choices are opaque, short-lived, bounded tokens. The browser never
+    # submits coordinates, timezone data, or a guild scope.
+    weather_candidate_choices: OrderedDict[str, tuple[float, GeocodingCandidate]] = OrderedDict()
+    weather_candidate_lock = asyncio.Lock()
+
+    def reject_weather_guild_scope(request: Request) -> None:
+        if "guild_id" in request.query_params:
+            raise HTTPException(status_code=400, detail="Weather Dashboard chỉ quản lý mặc định toàn cục.")
+
+    def weather_location_projection(value: Any) -> dict[str, Any] | None:
+        if not isinstance(value, dict):
+            return None
+        # Coordinates and internal service IDs are intentionally redacted.
+        return {
+            key: value[key]
+            for key in ("name", "admin", "country", "country_code", "timezone")
+            if isinstance(value.get(key), str)
+        }
+
+    def weather_projection(settings: dict[str, Any]) -> dict[str, Any]:
+        default_location = weather_location_projection(settings.get("default_location"))
+        fallback_location = weather_location_projection(settings.get("fallback_location"))
+        enabled = bool(settings.get("enabled", True))
+        return {
+            "enabled": enabled,
+            "features": {
+                key: bool((settings.get("features") or {}).get(key, True))
+                for key in ("current", "forecast", "air_quality")
+            },
+            "language": settings.get("language", "follow_user"),
+            "unit": settings.get("unit", "celsius"),
+            "forecast_days": settings.get("forecast_days", 3),
+            "default_location": default_location,
+            "fallback_city": settings.get("fallback_city", "ho_chi_minh"),
+            "fallback_location": fallback_location,
+            "status": {
+                "ask_policy": "enabled" if enabled else "disabled",
+                "default_location": "configured" if default_location else "not_set",
+            },
+            "ttl_seconds": {
+                "current": CURRENT_CACHE_TTL_SECONDS,
+                "forecast": FORECAST_CACHE_TTL_SECONDS,
+                "air_quality": AIR_QUALITY_CACHE_TTL_SECONDS,
+                "verified_location": DEFAULT_LOCATION_TTL_SECONDS,
+                "search_selection": WEATHER_CANDIDATE_TTL_SECONDS,
+            },
+        }
+
+    async def remember_weather_candidate(candidate: GeocodingCandidate) -> str:
+        async with weather_candidate_lock:
+            now = time.monotonic()
+            for token, (expires_at, _) in list(weather_candidate_choices.items()):
+                if expires_at <= now:
+                    weather_candidate_choices.pop(token, None)
+            token = secrets.token_urlsafe(18)
+            weather_candidate_choices[token] = (now + WEATHER_CANDIDATE_TTL_SECONDS, candidate)
+            while len(weather_candidate_choices) > WEATHER_CANDIDATE_MAX_ENTRIES:
+                weather_candidate_choices.popitem(last=False)
+            return token
+
+    async def take_weather_candidate(token: str) -> GeocodingCandidate:
+        async with weather_candidate_lock:
+            now = time.monotonic()
+            for candidate_token, (expires_at, _) in list(weather_candidate_choices.items()):
+                if expires_at <= now:
+                    weather_candidate_choices.pop(candidate_token, None)
+            entry = weather_candidate_choices.pop(token, None)
+        if entry is None:
+            raise HTTPException(status_code=400, detail="Lựa chọn địa điểm đã hết hạn hoặc không hợp lệ. Hãy tìm lại.")
+        return entry[1]
+
+    @router.get("/api/config/weather")
+    async def api_get_weather_config(
+        request: Request,
+        response: Response,
+        _admin: dict[str, Any] = Depends(auth_deps.require_admin),
+    ):
+        """Return only the redacted global ASK-weather projection; this is not guild-scoped."""
+        reject_weather_guild_scope(request)
+        if weather_config_repo is None:
+            raise HTTPException(status_code=503, detail="Weather configuration is unavailable.")
+        response.headers["Cache-Control"] = "no-store"
+        return {"ok": True, "weather": weather_projection(await weather_config_repo.get_global())}
+
+    @router.put("/api/config/weather")
+    async def api_update_weather_config(
+        payload: WeatherConfigPayload,
+        request: Request,
+        user: dict[str, Any] = Depends(auth_deps.require_admin_step_up),
+    ):
+        """Update global ASK weather defaults with unconditional Admin + Step-up Auth."""
+        reject_weather_guild_scope(request)
+        if weather_config_repo is None:
+            raise HTTPException(status_code=503, detail="Weather configuration is unavailable.")
+        patch = payload.dict(exclude_unset=True)
+        features = patch.get("features")
+        if features is not None:
+            if any(value is None for value in features.values()):
+                raise HTTPException(status_code=400, detail="Weather feature switches must be booleans.")
+        if "default_location_id" in patch:
+            location_id = patch.pop("default_location_id")
+            if location_id is None:
+                patch["default_location"] = None
+            else:
+                patch["default_location"] = location_id
+        if not patch:
+            raise HTTPException(status_code=400, detail="Không có trường cấu hình weather nào được gửi.")
+
+        actor, actor_type = auth_deps.actor_label(user)
+        try:
+            updated = await weather_config_repo.update_global(
+                patch,
+                updated_by=actor,
+                actor_type=actor_type,
+                actor_meta=auth_deps.actor_meta(user),
+            )
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "weather": weather_projection(updated),
+            "sync": sync_coordinator.sync_status(),
+        }
+
+    @router.post("/api/config/weather/location-search")
+    async def api_search_weather_locations(
+        payload: WeatherLocationSearchPayload,
+        request: Request,
+        _admin: dict[str, Any] = Depends(auth_deps.require_admin_step_up),
+    ):
+        """Search through the shared bounded WeatherService and return at most ten redacted candidates."""
+        reject_weather_guild_scope(request)
+        if weather_service is None:
+            raise HTTPException(status_code=503, detail="Weather location service is unavailable.")
+        try:
+            result = await weather_service.search_location(payload.query)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail="Không thể tìm kiếm địa điểm lúc này.") from exc
+
+        candidates = []
+        for candidate in result.candidates[:10]:
+            if (
+                not isinstance(candidate.name, str) or not candidate.name.strip() or len(candidate.name) > 100
+                or (candidate.admin is not None and (not isinstance(candidate.admin, str) or len(candidate.admin) > 100))
+                or (candidate.country is not None and (not isinstance(candidate.country, str) or len(candidate.country) > 100))
+                or (candidate.country_code is not None and (not isinstance(candidate.country_code, str) or len(candidate.country_code) > 3))
+                or (candidate.timezone is not None and (not isinstance(candidate.timezone, str) or len(candidate.timezone) > 64))
+            ):
+                continue
+            candidates.append({
+                "candidate_id": await remember_weather_candidate(candidate),
+                "name": candidate.name[:100],
+                "admin": candidate.admin[:100] if isinstance(candidate.admin, str) else None,
+                "country": candidate.country[:100] if isinstance(candidate.country, str) else None,
+                "country_code": candidate.country_code[:3] if isinstance(candidate.country_code, str) else None,
+            })
+        return {"ok": True, "candidates": candidates, "selection_ttl_seconds": WEATHER_CANDIDATE_TTL_SECONDS}
+
+    @router.post("/api/config/weather/location-resolve")
+    async def api_resolve_weather_location(
+        payload: WeatherLocationResolvePayload,
+        request: Request,
+        _admin: dict[str, Any] = Depends(auth_deps.require_admin_step_up),
+    ):
+        """Turn one server-held search choice into a verified, opaque WeatherService location ID."""
+        reject_weather_guild_scope(request)
+        if weather_service is None:
+            raise HTTPException(status_code=503, detail="Weather location service is unavailable.")
+        candidate = await take_weather_candidate(payload.candidate_id)
+        try:
+            location = await weather_service.register_location(candidate)
+        except (WeatherLocationError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="Địa điểm không còn được xác minh. Hãy tìm lại.") from exc
+        return {
+            "ok": True,
+            "location": {
+                "location_id": location.location_id,
+                "name": location.name[:100],
+                "admin": location.admin[:100] if isinstance(location.admin, str) else None,
+                "country": location.country[:100] if isinstance(location.country, str) else None,
+                "timezone": location.timezone[:64],
+            },
+            "ttl_seconds": DEFAULT_LOCATION_TTL_SECONDS,
+        }
 
     @router.get("/api/config")
     async def api_get_config(

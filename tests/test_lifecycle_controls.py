@@ -49,7 +49,7 @@ async def test_hot_reload_deduplicates_commands_stops_views_reports_rss_and_enfo
     app_container,
     fake_db,
 ):
-    """Hot-Reload nạp lại đúng 4 module lệnh, không gây trùng lệnh trên CommandTree, dừng View tồn đọng, báo RSS trước/sau và áp dụng cooldown 15s."""
+    """Hot-Reload nạp lại mọi module lệnh, không gây trùng lệnh trên CommandTree, dừng View tồn đọng, báo RSS trước/sau và áp dụng cooldown 15s."""
     await app_container.sync_coordinator.attach_db(fake_db)
 
     rss_samples = iter([185.4, 172.1])
@@ -79,17 +79,17 @@ async def test_hot_reload_deduplicates_commands_stops_views_reports_rss_and_enfo
     )
     assert res["ok"] is True
     assert tuple(res["reloaded_modules"]) == COMMAND_MODULE_NAMES
-    assert res["reloaded_count"] == 4
+    assert res["reloaded_count"] == 5
     assert res["stopped_views"] == 1
     assert dangling_view.is_finished() is True
     assert res["rss_before_mb"] == 185.4
     assert res["rss_after_mb"] == 172.1
     assert res["duration_ms"] >= 0.0
 
-    # Kiểm tra CommandTree không hề bị nhân đôi lệnh (ask, refresh, session, status, config)
+    # Kiểm tra CommandTree không hề bị nhân đôi lệnh, bao gồm các lệnh weather.
     cmd_names = [cmd.name for cmd in bot.tree.get_commands()]
     assert len(cmd_names) == len(set(cmd_names))
-    for expected in ("ask", "refresh", "session", "status", "config"):
+    for expected in ("ask", "refresh", "session", "status", "config", "weather", "weatherconfig"):
         assert expected in cmd_names
 
     # Ghi nhận Audit Log COMMAND_MODULES_RELOADED
@@ -158,7 +158,7 @@ async def test_soft_restart_returns_202_logs_audit_before_exit_and_enforces_rbac
     assert client.post("/auth/login", json={"username": "admin", "password": "AdminPassword123!"}).status_code == 200
     reload_res = client.post("/api/system/reload-commands")
     assert reload_res.status_code == 200
-    assert reload_res.json()["reloaded_count"] == 4
+    assert reload_res.json()["reloaded_count"] == 5
 
     restart_res = client.post("/api/system/soft-restart")
     assert restart_res.status_code == 202
@@ -253,7 +253,7 @@ async def test_discord_config_command_admin_only_and_two_step_confirmation(
     await confirm_view.confirm_button.callback(step2_inter)
     assert confirm_view.is_finished() is True
     reply_text = step2_inter.response.edited[0]["content"]
-    assert "Hot-Reload 4 module lệnh" in reply_text
+    assert "Hot-Reload 5 module lệnh" in reply_text
     assert "RSS" in reply_text
 
     # Kiểm tra Audit Log ghi nguồn discord_slash

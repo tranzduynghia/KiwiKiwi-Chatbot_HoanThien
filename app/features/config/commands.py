@@ -204,7 +204,7 @@ class AdminConfigConsoleView(discord.ui.View):
         await interaction.response.edit_message(
             content=(
                 "🔄 **Xác nhận Reload Module Lệnh (Giữ kết nối)**\n"
-                "Hệ thống sẽ dọn View tồn đọng, nạp lại 4 module lệnh, chạy `gc.collect()` và giữ nguyên kết nối Discord/MongoDB/WARP/Tunnel.\n"
+                "Hệ thống sẽ dọn View tồn đọng, nạp lại 5 module lệnh, chạy `gc.collect()` và giữ nguyên kết nối Discord/MongoDB/WARP/Tunnel.\n"
                 "Nhấn nút bên dưới trong vòng 60 giây để xác nhận:"
             ),
             view=confirm_view,

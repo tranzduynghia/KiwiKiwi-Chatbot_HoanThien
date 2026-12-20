@@ -24,17 +24,24 @@ from app.web.app import create_dashboard_app
 
 log = logging.getLogger("gemini-bot")
 
+DISCORD_CONNECTOR_LIMIT = 100
+DISCORD_CONNECTOR_DRAIN_SECONDS = 15.0
+
 
 def _build_discord_proxy_kwargs(proxy_url: Optional[str]) -> dict[str, Any]:
     """Chuyển URL proxy thành tham số `discord.Client` với pool kết nối dùng lại."""
     raw = (proxy_url or "").strip()
-    if not raw:
-        return {}
     has_running_loop = True
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         has_running_loop = False
+
+    if not raw:
+        # AskBot.login() creates the bounded Direct connector on the active loop,
+        # immediately before discord.py creates its HTTP session.
+        return {}
+
     lowered = raw.lower()
     if lowered.startswith(("socks5h://", "socks5://", "socks4a://", "socks4://")):
         if not has_running_loop:
@@ -52,6 +59,7 @@ def _build_discord_proxy_kwargs(proxy_url: Optional[str]) -> dict[str, Any]:
             connector = ProxyConnector.from_url(
                 normalized,
                 rdns=rdns,
+                limit=DISCORD_CONNECTOR_LIMIT,
                 force_close=False,
                 keepalive_timeout=15.0,
                 enable_cleanup_closed=True,
@@ -59,7 +67,17 @@ def _build_discord_proxy_kwargs(proxy_url: Optional[str]) -> dict[str, Any]:
             return {"connector": connector, "proxy": None}
         except Exception as exc:
             log.warning("Không tạo được SOCKS5h ProxyConnector cho Discord (%s) — tạm dùng Direct.", exc)
-            return {}
+            import aiohttp
+
+            return {
+                "connector": aiohttp.TCPConnector(
+                    limit=DISCORD_CONNECTOR_LIMIT,
+                    keepalive_timeout=15.0,
+                    enable_cleanup_closed=True,
+                ),
+                "proxy": None,
+                "_proxy_failed": True,
+            }
     result: dict[str, Any] = {"proxy": raw}
     if has_running_loop:
         import aiohttp
@@ -120,6 +138,8 @@ class AskBot(discord.Client):
         self._memory_watchdog_task: Optional[asyncio.Task] = None
         self._atlas_config_watcher_task: Optional[asyncio.Task] = None
         self._warp_recovery_task: Optional[asyncio.Task] = None
+        self._discord_connector_lock = asyncio.Lock()
+        self._discord_connector_drain_tasks: set[asyncio.Task] = set()
         self.container.memory_watchdog.attach_bot(self)
         self.container.atlas_config_watcher.attach_presence_hook(
             lambda presence_cfg: apply_bot_presence(self, presence_cfg)
@@ -129,24 +149,98 @@ class AskBot(discord.Client):
         self._register_commands()
 
     async def _apply_discord_proxy(self, new_proxy: Optional[str]) -> None:
-        """Cập nhật nóng connector/proxy cho `discord.Client.http` khi đổi tuyến Outbound."""
-        self._active_outbound_proxy = new_proxy or None
+        """Thay tuyến Discord trong cả HTTPClient lẫn session aiohttp đang hoạt động."""
         http_client = getattr(self, "http", None)
         if http_client is None:
+            self._active_outbound_proxy = new_proxy or None
             return
-        kwargs = _build_discord_proxy_kwargs(new_proxy)
-        http_client.proxy = kwargs.get("proxy")
-        new_connector = kwargs.get("connector")
-        if new_connector is not None:
-            http_client.connector = new_connector
-        elif not new_proxy:
-            import aiohttp
 
-            http_client.connector = aiohttp.TCPConnector(
-                limit=100,
-                keepalive_timeout=15.0,
-                enable_cleanup_closed=True,
+        async with self._discord_connector_lock:
+            kwargs = _build_discord_proxy_kwargs(new_proxy)
+            new_connector = kwargs.get("connector")
+            if new_connector is None:
+                # This method is called on the running event loop, so even Direct
+                # mode must use a bounded connector instead of aiohttp's limit=0.
+                import aiohttp
+
+                new_connector = aiohttp.TCPConnector(
+                    limit=DISCORD_CONNECTOR_LIMIT,
+                    keepalive_timeout=15.0,
+                    enable_cleanup_closed=True,
+                )
+
+            session = getattr(http_client, "_HTTPClient__session", None)
+            session_active = session is not None and not getattr(session, "closed", True)
+            old_connector = (
+                getattr(session, "connector", None)
+                if session_active
+                else getattr(http_client, "connector", None)
             )
+
+            try:
+                # discord.py creates its ClientSession inside HTTPClient.static_login.
+                # Updating only HTTPClient.connector after login does not affect that
+                # session; replace its connector too so the route actually changes.
+                if session_active:
+                    session._connector = new_connector
+                http_client.connector = new_connector
+                http_client.proxy = kwargs.get("proxy")
+                http_client.proxy_auth = kwargs.get("proxy_auth")
+            except Exception:
+                await self._close_connector(new_connector)
+                raise
+
+            self._active_outbound_proxy = (
+                None if kwargs.get("_proxy_failed") else (new_proxy or None)
+            )
+            if old_connector is not None and old_connector is not new_connector:
+                await self._retire_discord_connector(old_connector)
+
+    @staticmethod
+    async def _close_connector(connector: Any) -> None:
+        close = getattr(connector, "close", None)
+        if callable(close):
+            try:
+                result = close()
+                if hasattr(result, "__await__"):
+                    await result
+            except Exception as exc:
+                log.debug("Không đóng được connector Discord cũ (%s).", type(exc).__name__)
+
+    async def _drain_and_close_discord_connector(self, connector: Any) -> None:
+        """Cho request đang chạy tối đa 15 giây hoàn tất, sau đó đóng pool đã thay tuyến."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + DISCORD_CONNECTOR_DRAIN_SECONDS
+        try:
+            while getattr(connector, "_acquired", None) and loop.time() < deadline:
+                await asyncio.sleep(0.1)
+        finally:
+            await self._close_connector(connector)
+
+    async def _retire_discord_connector(self, connector: Any) -> None:
+        """Đóng connector rỗng ngay; nếu còn request thì drain trong task được theo dõi."""
+        if not getattr(connector, "_acquired", None):
+            await self._close_connector(connector)
+            return
+
+        task = asyncio.create_task(self._drain_and_close_discord_connector(connector))
+        self._discord_connector_drain_tasks.add(task)
+        task.add_done_callback(self._discord_connector_drain_tasks.discard)
+
+    async def _close_retired_discord_connectors(self) -> None:
+        """Đảm bảo mọi connector cũ được đóng khi Bot kết thúc, không để task/socket mồ côi."""
+        tasks = tuple(self._discord_connector_drain_tasks)
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._discord_connector_drain_tasks.clear()
+
+    async def login(self, token: str) -> None:
+        """Tạo bounded connector trên event loop trước khi discord.py tạo ClientSession."""
+        await self._apply_discord_proxy(self._active_outbound_proxy)
+        await super().login(token)
 
     def register_all_commands(self) -> None:
         """Đăng ký toàn bộ slash commands (đọc động từ module hiện hành để hỗ trợ Hot-Reload) và trình bắt lỗi chung."""
@@ -157,6 +251,7 @@ class AskBot(discord.Client):
         sessions_mod = importlib.import_module("app.features.sessions.commands")
         monitoring_mod = importlib.import_module("app.features.monitoring.commands")
         config_mod = importlib.import_module("app.features.config.commands")
+        weather_mod = importlib.import_module("app.features.weather.commands")
 
         chat_mod.register_chat_commands(
             self.tree,
@@ -188,6 +283,14 @@ class AskBot(discord.Client):
             db_manager=c.db_manager,
             usage_stats=c.usage_stats,
         )
+        weather_mod.register_weather_commands(
+            self.tree,
+            weather_service=c.weather_service,
+            weather_config_repo=c.weather_config_repo,
+            lifecycle_controller=getattr(c, "lifecycle_controller", None),
+            maintenance_gate=getattr(c, "maintenance_gate", None),
+            tos_gate=getattr(c, "tos_gate", None),
+        )
         if getattr(c, "lifecycle_controller", None) is not None:
             config_mod.register_config_commands(
                 self.tree,
@@ -205,8 +308,6 @@ class AskBot(discord.Client):
     async def setup_hook(self) -> None:
         """Khởi động Web Dashboard sớm, kết nối MongoDB Atlas, áp dụng Cloudflare WARP/Tunnel, tải model và đồng bộ slash commands."""
         settings = self.container.settings
-        if self._active_outbound_proxy and getattr(self.http, "connector", None) is None:
-            await self._apply_discord_proxy(self._active_outbound_proxy)
         await self.start_web()  # Mở cổng sớm để nền tảng host (Northflank/Render) nhận diện service
         await self.init_database()  # Kết nối MongoDB + nạp cấu hình động trước khi sync & chạy
 
@@ -306,6 +407,8 @@ class AskBot(discord.Client):
             await self.container.legal_doc_repo.attach_db(db)
         if getattr(self.container, "tos_acceptance_repo", None) is not None:
             await self.container.tos_acceptance_repo.attach_db(db)
+        if getattr(self.container, "weather_config_repo", None) is not None:
+            await self.container.weather_config_repo.attach_db(db)
         if getattr(self.container, "login_history_repo", None) is not None:
             await self.container.login_history_repo.attach_db(db)
         if getattr(self.container, "blacklist_repo", None) is not None:
@@ -447,6 +550,9 @@ class AskBot(discord.Client):
         teardown_coros = [self.container.cloudflare_tunnel.stop()]
         if getattr(self.container, "warp_proxy", None) is not None:
             teardown_coros.append(self.container.warp_proxy.shutdown())
+        weather_client = getattr(self.container, "weather_http_client", None)
+        if weather_client is not None and not getattr(weather_client, "is_closed", True):
+            teardown_coros.append(weather_client.aclose())
         if hasattr(self.container, "close_drained_clients"):
             teardown_coros.append(self.container.close_drained_clients())
         await asyncio.gather(*teardown_coros, return_exceptions=True)
@@ -461,4 +567,7 @@ class AskBot(discord.Client):
         if self.container.sync_coordinator.connected and self.container.sync_coordinator.pending_count:
             await self.container.sync_coordinator.flush_pending()
         await self.container.db_manager.close()
-        await super().close()
+        try:
+            await super().close()
+        finally:
+            await self._close_retired_discord_connectors()

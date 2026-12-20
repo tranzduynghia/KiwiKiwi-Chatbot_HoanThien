@@ -1,9 +1,9 @@
 """Các schema Pydantic xác thực đầu vào cho API cấu hình /ask và System Instruction."""
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, StrictStr
 
 
 class AskConfigPayload(BaseModel):
@@ -71,3 +71,48 @@ class DashboardSettingsPayload(BaseModel):
     presence_interval_sec: int = Field(default=20, ge=15, le=3600)
     presence_auto_rotate: Optional[bool] = None
     changes: Optional[dict[str, dict[str, Any]]] = None
+
+
+class WeatherFeaturePatch(BaseModel):
+    """Partial whitelist for the ASK weather tool-function availability switches."""
+
+    current: Optional[StrictBool] = None
+    forecast: Optional[StrictBool] = None
+    air_quality: Optional[StrictBool] = None
+
+    class Config:
+        extra = "forbid"
+
+
+class WeatherConfigPayload(BaseModel):
+    """Partial update for global ASK weather policy; location is an opaque selected candidate ID."""
+
+    enabled: Optional[StrictBool] = None
+    features: Optional[WeatherFeaturePatch] = None
+    language: Optional[Literal["vi", "en", "follow_user"]] = None
+    unit: Optional[Literal["celsius", "fahrenheit"]] = None
+    forecast_days: Optional[Literal[1, 3, 5, 7]] = None
+    fallback_city: Optional[Literal["ho_chi_minh", "hanoi"]] = None
+    default_location_id: Optional[StrictStr] = Field(default=None, min_length=1, max_length=128)
+
+    class Config:
+        # In particular, no client-supplied guild_id or coordinate fields are accepted.
+        extra = "forbid"
+
+
+class WeatherLocationSearchPayload(BaseModel):
+    """Bounded plain-text location query. Search results are kept in the server-side candidate registry."""
+
+    query: StrictStr = Field(..., min_length=1, max_length=100)
+
+    class Config:
+        extra = "forbid"
+
+
+class WeatherLocationResolvePayload(BaseModel):
+    """Opaque candidate token returned by the most recent bounded location search."""
+
+    candidate_id: StrictStr = Field(..., min_length=1, max_length=128)
+
+    class Config:
+        extra = "forbid"

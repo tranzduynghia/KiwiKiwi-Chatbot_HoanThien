@@ -51,6 +51,8 @@ from app.features.permissions.repository import PermissionRepository
 from app.features.permissions.service import PermissionService
 from app.features.sessions.discord_lookup import DiscordUserLookupService
 from app.features.sessions.repository import SessionRepository
+from app.features.weather.repository import WeatherConfigRepository
+from app.features.weather.service import WeatherService
 
 
 class _GeminiAsyncHTTPTransport(httpx.AsyncHTTPTransport):
@@ -76,6 +78,9 @@ class AppContainer:
     user_locks: UserLockManager
     gemini_semaphore: DynamicSemaphore
     gemini_client: Any
+    weather_http_client: httpx.AsyncClient
+    weather_service: WeatherService
+    weather_config_repo: WeatherConfigRepository
 
     audit_repo: AuditRepository
     audit_service: AuditService
@@ -204,6 +209,20 @@ def build_container(
         gemini_client = managed_gemini_factory(initial_proxy_url or None)
 
     db_manager = MongoDatabaseManager(uri=settings.mongodb_uri, db_name=settings.mongodb_db)
+    weather_http_client = httpx.AsyncClient(
+        timeout=httpx.Timeout(10.0, connect=3.0, read=8.0, write=5.0, pool=2.0),
+        limits=httpx.Limits(
+            max_connections=8,
+            max_keepalive_connections=4,
+            keepalive_expiry=15.0,
+        ),
+        follow_redirects=False,
+    )
+    weather_service = WeatherService(
+        weather_http_client,
+        request_timeout_seconds=8.0,
+        max_concurrent_requests=4,
+    )
     sync_coordinator = WriteBehindSyncCoordinator()
     user_locks = UserLockManager()
 
@@ -237,6 +256,11 @@ def build_container(
 
     # Khởi tạo các dịch vụ nghiệp vụ cho từng tính năng
     config_service = ConfigService(config_repo, audit_service, sync_coordinator)
+    weather_config_repo = WeatherConfigRepository(
+        db_manager,
+        config_service,
+        location_resolver=weather_service.resolve_location_id,
+    )
     permission_service = PermissionService(permission_repo, audit_service, sync_coordinator)
     auth_service = AuthService(user_repo, permission_service, audit_service, sync_coordinator)
     oauth_service = DiscordOAuthService()
@@ -306,6 +330,8 @@ def build_container(
         gemini_client,
         config_repo,
         model_cooldowns,
+        weather_service=weather_service,
+        weather_config_repo=weather_config_repo,
         on_proxy_error=_on_gemini_proxy_error,
     )
 
@@ -441,6 +467,9 @@ def build_container(
         user_locks=user_locks,
         gemini_semaphore=gemini_semaphore,
         gemini_client=gemini_client,
+        weather_http_client=weather_http_client,
+        weather_service=weather_service,
+        weather_config_repo=weather_config_repo,
         audit_repo=audit_repo,
         audit_service=audit_service,
         config_repo=config_repo,

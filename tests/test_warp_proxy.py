@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import discord
 import pytest
 from fastapi.testclient import TestClient
 
@@ -195,6 +196,90 @@ async def test_warp_proxy_routes_gemini_and_discord_with_graceful_fallback():
         assert bot.http.proxy is None
     finally:
         server.close()
+
+
+@pytest.mark.asyncio
+async def test_discord_route_swap_rebinds_live_session_and_drains_old_connectors(app_container, monkeypatch):
+    """Đổi WARP/Direct phải thay connector thực sự của ClientSession và đóng pool cũ sau khi request kết thúc."""
+    bot = AskBot(app_container)
+
+    class TrackingConnector:
+        def __init__(self, *, acquired: bool = False):
+            self._acquired = {object()} if acquired else set()
+            self.close_count = 0
+            self.limit = 100
+            self.closed = False
+
+        async def close(self):
+            self.close_count += 1
+            self.closed = True
+
+    class FakeSession:
+        def __init__(self, connector):
+            self._connector = connector
+            self.closed = False
+
+        @property
+        def connector(self):
+            return self._connector
+
+    old_connector = TrackingConnector(acquired=True)
+    session = FakeSession(old_connector)
+    bot.http.connector = old_connector
+    bot.http._HTTPClient__session = session
+
+    import app.bot.client as bot_client_module
+
+    real_build_proxy_kwargs = bot_client_module._build_discord_proxy_kwargs
+
+    def _build_test_proxy_kwargs(proxy_url):
+        if proxy_url:
+            return {"connector": TrackingConnector(), "proxy": None}
+        return real_build_proxy_kwargs(proxy_url)
+
+    monkeypatch.setattr(bot_client_module, "_build_discord_proxy_kwargs", _build_test_proxy_kwargs)
+
+    await bot._apply_discord_proxy(None)
+    direct_connector = session.connector
+    assert direct_connector is bot.http.connector
+    assert direct_connector.limit == 100
+    assert old_connector.close_count == 0  # Request đang chạy: chưa đóng pool cũ.
+
+    old_connector._acquired.clear()
+    await asyncio.gather(*tuple(bot._discord_connector_drain_tasks))
+    assert old_connector.close_count == 1
+
+    await bot._apply_discord_proxy("socks5h://127.0.0.1:40000")
+    warp_connector = session.connector
+    assert warp_connector is bot.http.connector
+    assert warp_connector is not direct_connector
+    assert warp_connector.limit == 100
+    assert direct_connector.closed is True
+
+    await bot._apply_discord_proxy(None)
+    assert session.connector is bot.http.connector
+    assert session.connector is not warp_connector
+    assert warp_connector.closed is True
+    assert bot._active_outbound_proxy is None
+
+    await bot._close_connector(session.connector)
+    await bot._close_retired_discord_connectors()
+
+
+@pytest.mark.asyncio
+async def test_discord_login_installs_bounded_connector_before_session(app_container, monkeypatch):
+    """Direct mode cũng phải cài pool giới hạn trước static_login của discord.py."""
+    async def _fake_discord_login(_self, _token):
+        return None
+
+    monkeypatch.setattr(discord.Client, "login", _fake_discord_login)
+    bot = AskBot(app_container)
+
+    await bot.login("test-token")
+
+    assert bot.http.connector.limit == 100
+    assert bot.http.proxy is None
+    await bot._close_connector(bot.http.connector)
 
 
 @pytest.mark.asyncio

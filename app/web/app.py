@@ -407,6 +407,8 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
             get_models_snapshot=container.model_registry.build_snapshot,
             auth_deps=container.auth_deps,
             maintenance_gate=getattr(container, "maintenance_gate", None),
+            weather_config_repo=getattr(container, "weather_config_repo", None),
+            weather_service=getattr(container, "weather_service", None),
             apply_presence_fn=lambda presence_cfg: apply_bot_presence(
                 get_bot(),
                 presence_cfg,

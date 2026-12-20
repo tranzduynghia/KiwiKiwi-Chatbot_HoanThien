@@ -113,7 +113,7 @@ def test_tool_triggered_answer_is_guaranteed_to_include_exact_tos_url(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_gemini_config_includes_legal_function_tool_and_keeps_search(app_container):
+async def test_gemini_config_includes_manual_legal_tool_and_keeps_search(app_container):
     captured = []
 
     async def generate_content(*, model, contents, config):
@@ -133,5 +133,10 @@ async def test_gemini_config_includes_legal_function_tool_and_keeps_search(app_c
     )
 
     config = captured[0][2]
-    assert any(tool is get_tos_policy_links for tool in config.tools)
+    declarations = [
+        declaration
+        for tool in config.tools
+        for declaration in (getattr(tool, "function_declarations", None) or [])
+    ]
+    assert any(declaration.name == "get_tos_policy_links" for declaration in declarations)
     assert any(isinstance(tool, types.Tool) and tool.google_search is not None for tool in config.tools)

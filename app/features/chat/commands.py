@@ -58,7 +58,10 @@ def _build_system_instruction(cfg: dict[str, Any], *, ocr: bool) -> str:
 
 def _response_triggered_legal_embed(response: Any) -> bool:
     """Check Gemini's automatic function-call history for the legal-link tool."""
-    history = getattr(response, "automatic_function_calling_history", None) or ()
+    history = [
+        getattr(response, "automatic_function_calling_history", None) or (),
+        getattr(response, "manual_tool_calls", None) or (),
+    ]
     seen: set[int] = set()
 
     def contains_tool_call(value: Any) -> bool:
@@ -75,7 +78,7 @@ def _response_triggered_legal_embed(response: Any) -> bool:
             return any(contains_tool_call(item) for item in value)
         if getattr(value, "name", None) == "get_tos_policy_links":
             return True
-        for attr in ("function_call", "parts", "content", "response"):
+        for attr in ("function_call", "parts", "content", "response", "manual_tool_calls"):
             nested = getattr(value, attr, None)
             if nested is not None and contains_tool_call(nested):
                 return True

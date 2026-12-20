@@ -11,6 +11,8 @@ from app.features.config.repository import TUNNEL_LEGACY_TOP_LEVEL_KEYS, resolve
 
 
 _SECTION_FIELDS = {
+    # Weather has a dedicated Admin-only redacted projection; never expose its
+    # geocoded coordinates through the broader /api/config endpoint.
     "ask": ("ask", "session"),
     "prompt": ("system_prompt", "ocr_instruction", "append_current_date"),
     "models": ("models",),
