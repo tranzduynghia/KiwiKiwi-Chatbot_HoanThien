@@ -10,6 +10,7 @@ import discord
 import psutil
 import pymongo
 import uvicorn
+from aiohttp_socks import ProxyTimeoutError
 from discord import app_commands
 from google import genai
 
@@ -138,6 +139,7 @@ class AskBot(discord.Client):
         self._memory_watchdog_task: Optional[asyncio.Task] = None
         self._atlas_config_watcher_task: Optional[asyncio.Task] = None
         self._warp_recovery_task: Optional[asyncio.Task] = None
+        self._discord_login_used_direct_fallback = False
         self._discord_connector_lock = asyncio.Lock()
         self._discord_connector_drain_tasks: set[asyncio.Task] = set()
         self.container.memory_watchdog.attach_bot(self)
@@ -238,9 +240,36 @@ class AskBot(discord.Client):
         self._discord_connector_drain_tasks.clear()
 
     async def login(self, token: str) -> None:
-        """Tạo bounded connector trên event loop trước khi discord.py tạo ClientSession."""
+        """Thử lại một lần qua Direct nếu WARP timeout trong lúc xác thực Discord."""
         await self._apply_discord_proxy(self._active_outbound_proxy)
+        attempted_proxy = self._active_outbound_proxy
+        started_at = time.monotonic()
+        try:
+            await super().login(token)
+            return
+        except ProxyTimeoutError:
+            warp_proxy = getattr(self.container, "warp_proxy", None)
+            log.warning(
+                "Discord: SOCKS timeout sau %.1f giây (proxy_active=%s, warp_route_current=%s, application_loaded=%s).",
+                time.monotonic() - started_at,
+                bool(attempted_proxy),
+                bool(attempted_proxy and warp_proxy is not None and attempted_proxy == warp_proxy.effective_proxy_url()),
+                self.application is not None,
+            )
+            # Khi application đã có, setup_hook có thể đã chạy một phần.
+            if self.application is not None or not attempted_proxy or warp_proxy is None:
+                raise
+            if attempted_proxy != warp_proxy.effective_proxy_url():
+                raise
+
+        # static_login luôn tạo session mới; đóng session lỗi trước khi đổi connector.
+        await self.http.close()
+        await warp_proxy.fallback_to_direct("Discord: SOCKS timeout khi xác thực ban đầu")
+        if self._active_outbound_proxy is not None:
+            await self._apply_discord_proxy(None)
+        self._discord_login_used_direct_fallback = True
         await super().login(token)
+        log.info("Discord: đăng nhập thành công qua Direct sau khi WARP timeout.")
 
     def register_all_commands(self) -> None:
         """Đăng ký toàn bộ slash commands (đọc động từ module hiện hành để hỗ trợ Hot-Reload) và trình bắt lỗi chung."""
@@ -314,10 +343,10 @@ class AskBot(discord.Client):
         tunnel_cfg = self.container.config_repo.tunnel_cfg()
         if getattr(self.container, "warp_proxy", None) is not None:
             warp_enabled = bool(tunnel_cfg.get("warp_outbound_enabled", settings.warp_outbound_enabled))
-            if warp_enabled:
+            if warp_enabled and not self._discord_login_used_direct_fallback:
                 # Khởi động/xác minh WARP nền không chặn quá trình đăng nhập Discord Gateway
                 self.loop.create_task(self.container.warp_proxy.start_and_connect())
-            else:
+            elif not warp_enabled:
                 await self.container.warp_proxy.set_enabled(False, force_probe=False)
         if tunnel_cfg.get("cf_tunnel_enabled"):
             await self.container.cloudflare_tunnel.apply_config(tunnel_cfg)

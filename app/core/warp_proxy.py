@@ -552,7 +552,11 @@ class WarpProxyService:
         self._applied_proxy_url = self.proxy_url if reachable else None
         if reachable:
             self._set_diagnostic("connected", None)
-            log.info("Đã phát hiện WARP proxy (wireproxy) sẵn sàng tại %s (RAM: %s MB).", self.safe_proxy_url, self._ram_mb)
+            log.info(
+                "Cổng TCP WARP (wireproxy) phản hồi tại %s (RAM: %s MB); chưa xác minh chuyển tiếp SOCKS.",
+                self.safe_proxy_url,
+                self._ram_mb,
+            )
         else:
             code, msg = self._infer_offline_diagnostic()
             self._set_diagnostic(code, msg)
@@ -937,6 +941,12 @@ class WarpProxyService:
                 probe_err = sanitize_warp_diagnostic(f"{type(exc).__name__}: {exc}")
                 reachable = False
 
+            recovering = self._enabled and self._diagnostic_code == "runtime_fallback"
+            if reachable and recovering:
+                # Listener TCP có thể vẫn mở dù SOCKS không chuyển tiếp lưu lượng.
+                trace = await self._verify_trace_locked()
+                reachable = bool(trace.get("warp_ok"))
+
             self._connected = reachable
             self._mark_checked()
 
@@ -944,6 +954,8 @@ class WarpProxyService:
                 self._set_diagnostic("connected", None)
             elif not self._enabled:
                 self._set_diagnostic("disabled", None)
+            elif recovering:
+                pass  # Giữ trạng thái fallback để lần dò sau vẫn xác minh trace.
             elif probe_err:
                 self._set_diagnostic("probe_error", probe_err)
             elif not self._diagnostic or self._diagnostic_code == "connected":
@@ -1004,8 +1016,7 @@ class WarpProxyService:
             self._probed_once = True
             self._last_checked_mono = time.monotonic()
             self._last_checked_iso = datetime.now(timezone.utc).isoformat()
-            if reason:
-                self._set_diagnostic("runtime_fallback", reason)
+            self._set_diagnostic("runtime_fallback", reason or None)
             if was_using_proxy:
                 log.warning("Phát hiện lỗi kết nối WARP proxy (%s) — lập tức chuyển sang Direct.", self._last_error or "unreachable")
                 await self._apply_route_hooks(None)

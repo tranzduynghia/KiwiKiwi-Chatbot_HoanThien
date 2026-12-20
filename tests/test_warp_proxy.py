@@ -10,6 +10,7 @@ from typing import Any
 
 import discord
 import pytest
+from aiohttp_socks import ProxyConnector, ProxyTimeoutError
 from fastapi.testclient import TestClient
 
 from app.bot.client import AskBot
@@ -280,6 +281,87 @@ async def test_discord_login_installs_bounded_connector_before_session(app_conta
     assert bot.http.connector.limit == 100
     assert bot.http.proxy is None
     await bot._close_connector(bot.http.connector)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_error", [None, discord.LoginFailure])
+async def test_discord_startup_socks_timeout_retries_direct_once(app_container, monkeypatch, retry_error):
+    warp = WarpProxyService(enabled=True, probe_sync_fn=lambda *_: True, metrics_fn=lambda: (None, None))
+    warp.probe_initial_sync()
+    app_container.warp_proxy = warp
+    bot = AskBot(app_container)
+    sessions = []
+    setup_calls = 0
+
+    async def request(route):
+        assert route.path == "/users/@me"
+        session = bot.http._HTTPClient__session
+        sessions.append(session)
+        if len(sessions) == 1:
+            assert isinstance(session.connector, ProxyConnector)
+            raise ProxyTimeoutError("Proxy connection timed out: 30")
+        assert sessions[0].closed
+        assert not isinstance(session.connector, ProxyConnector)
+        assert session.connector.limit == 100
+        if retry_error is not None:
+            raise retry_error("Direct login failed")
+        return {"id": "1", "username": "test", "discriminator": "0", "avatar": None}
+
+    async def application_info():
+        return SimpleNamespace(id=1, interactions_endpoint_url=None, flags=None)
+
+    async def setup_hook():
+        nonlocal setup_calls
+        setup_calls += 1
+
+    monkeypatch.setattr(bot.http, "request", request)
+    monkeypatch.setattr(bot, "application_info", application_info)
+    monkeypatch.setattr(bot, "setup_hook", setup_hook)
+    try:
+        if retry_error is None:
+            await bot.login("test-token")
+            assert setup_calls == 1
+        else:
+            with pytest.raises(retry_error, match="Direct login failed"):
+                await bot.login("test-token")
+            assert setup_calls == 0
+        assert len(sessions) == 2
+        assert bot._active_outbound_proxy is None
+        assert warp.enabled is True
+        assert warp.status_snapshot()["diagnostic_code"] == "runtime_fallback"
+    finally:
+        await bot.http.close()
+
+
+@pytest.mark.asyncio
+async def test_warp_recovery_after_runtime_fallback_requires_working_trace():
+    outcomes = iter(["warp=off\n", "warp=on\n"])
+    routes = []
+
+    async def probe(*_):
+        return True
+
+    async def trace(_proxy_url):
+        return next(outcomes)
+
+    warp = WarpProxyService(
+        enabled=True,
+        probe_sync_fn=lambda *_: True,
+        probe_async_fn=probe,
+        trace_fn=trace,
+        metrics_fn=lambda: (None, None),
+    )
+    warp.probe_initial_sync()
+    warp.register_route_hook(routes.append)
+    await warp.fallback_to_direct("SOCKS timeout")
+
+    still_offline = await warp.refresh_status(force=True)
+    assert still_offline["fallback_direct"] is True
+    assert routes == [None]
+
+    recovered = await warp.refresh_status(force=True)
+    assert recovered["active"] is True
+    assert routes == [None, warp.proxy_url]
 
 
 @pytest.mark.asyncio
