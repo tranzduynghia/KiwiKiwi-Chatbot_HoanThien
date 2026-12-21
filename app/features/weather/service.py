@@ -380,22 +380,29 @@ class WeatherService:
             while len(self._verified_candidates) > self._verified_candidate_max_entries:
                 self._verified_candidates.popitem(last=False)
 
-    async def search_location(self, query: str, *, language: str = "en") -> LocationSearchResult:
+    async def search_location(
+        self, query: str, *, language: str = "en", country_code: str | None = None,
+    ) -> LocationSearchResult:
         """Search city names or postcodes through the fixed geocoding endpoint only."""
         normalized_query = _normalize_query(query)
-        if language not in {"en", "vi"}:
+        if not re.fullmatch(r"[a-z]{2,3}", language):
             raise WeatherInputError("Unsupported geocoding language.")
-        cache_key = f"{language}:{normalized_query.casefold()}"
+        if country_code is not None and not re.fullmatch(r"[A-Z]{2}", country_code):
+            raise WeatherInputError("Invalid geocoding country code.")
+        cache_key = f"{language}:{country_code or ''}:{normalized_query.casefold()}"
         cached = await self._geocoding_cache.get(cache_key)
         if cached is not None:
             await self._remember_candidates(cached.candidates)
             return cached
 
-        payload = await self._request_json(
-            GEOCODING_URL,
-            {"name": normalized_query, "count": 10, "language": language, "format": "json"},
-        )
-        if "results" not in payload:
+        params = {"name": normalized_query, "count": 10, "language": language, "format": "json"}
+        if country_code:
+            params["countryCode"] = country_code
+        payload = await self._request_json(GEOCODING_URL, params)
+        # Open-Meteo omits results when a valid search has no hits.
+        if "results" not in payload and not (
+            set(payload) == {"generationtime_ms"} and _number(payload["generationtime_ms"]) is not None
+        ):
             raise WeatherPayloadError("Geocoding response omitted the results field.")
         raw_results = payload.get("results")
         had_oversized_field = False

@@ -18,8 +18,9 @@ from google.genai import types
 
 from app.core.security import redact_secrets
 from app.core.errors import UserError
+from app.features.chat.ask_localization import TRANSLATIONS_SCHEMA, glossary_instruction, live_lines, translate_labels
 from app.features.chat.ask_normalization import (
-    AskPlan, NORMALIZE_SYSTEM, NormalizedAsk, city_key, grounded_country, rank_candidates,
+    AskPlan, NORMALIZE_SYSTEM, NormalizedAsk, grounded_country, rank_candidates,
 )
 from app.features.config.validators import sanitize_thinking_budgets
 from app.core.warp_proxy import is_proxy_transport_error, is_transient_disconnect_error
@@ -30,7 +31,7 @@ from app.features.models.validators import normalize_model_id
 from app.features.legal.urls import get_legal_urls
 from app.features.weather.errors import WeatherError, WeatherInputError, WeatherLocationError
 from app.features.weather.schemas import GeocodingCandidate, WeatherLocation
-from app.features.world_time.geography import Place, parse_zone
+from app.features.world_time.geography import Place, parse_zone, zone_city
 from app.features.world_time.service import (
     DISABLED_POLICY, MAX_TARGETS, TOOL_NAME as TIME_TOOL, TOOL_POLICY as TIME_TOOL_POLICY,
     TimeService, TimeTurn, is_direct_time_request, read_settings as read_time_settings,
@@ -92,9 +93,11 @@ class _ResponseWithToolHistory:
     def __init__(
         self, response: Any, tool_names: tuple[str, ...], *, fallback_text: str | None = None,
         time_results: tuple[dict[str, Any], ...] | None = None,
+        live_failed: bool | None = None,
     ):
         self._response = response
         self.manual_tool_calls = tool_names
+        self.live_failed = live_failed if live_failed is not None else getattr(response, "live_failed", False)
         self.time_results = time_results if time_results is not None else getattr(response, "time_results", ())
         self._fallback_candidates = (
             [
@@ -349,9 +352,16 @@ class GeminiChatService:
         """Cập nhật nóng đối tượng `genai.Client` khi chuyển đổi định tuyến Outbound giữa Cloudflare WARP và Direct."""
         self._gemini = gemini_client
 
-    async def normalize_ask(self, prompt: str, *, deadline: float, request_id: int) -> NormalizedAsk | None:
-        """Classify only the current text, with a bounded budget and no tools/history."""
+    async def normalize_ask(
+        self, prompt: str, *, deadline: float, request_id: int,
+        history: tuple[tuple[str, str], ...] = (), verified: AskPlan | None = None,
+    ) -> NormalizedAsk | None:
+        """Classify a bounded context without exposing tools or accepting model geography."""
         log.info("/ask id=%s received question_chars=%d", request_id, len(prompt))
+        data = json.dumps({"question": prompt, "recent_turns": history,
+                           "verified_context": {"intent": verified.question.intent,
+                                                "location": verified.location.name if verified.location else verified.timezone}
+                           if verified else None}, ensure_ascii=False)
         end = min(deadline, time.monotonic() + 10)
         for attempt in range(1, 3):
             try:
@@ -361,7 +371,7 @@ class GeminiChatService:
                 response = await asyncio.wait_for(
                     self._gemini.aio.models.generate_content(
                         model="gemini-helium",
-                        contents=prompt,
+                        contents=data,
                         config=types.GenerateContentConfig(
                             system_instruction=NORMALIZE_SYSTEM,
                             response_mime_type="application/json",
@@ -374,11 +384,15 @@ class GeminiChatService:
                 if not isinstance(text, str) or len(text) > 4096:
                     raise ValueError("Missing or oversized structured output")
                 result = NormalizedAsk.model_validate_json(text)
-                if result.location_original and (
+                evidence = [prompt, *(text for role, text in history if role == "user" and result.uses_conversation_context)]
+                if result.location_original and not any(
                     unicodedata.normalize("NFC", result.location_original).casefold()
-                    not in unicodedata.normalize("NFC", prompt).casefold()
+                    in unicodedata.normalize("NFC", text).casefold() for text in evidence
                 ):
                     raise ValueError("Original location is not a verbatim span")
+                usage = getattr(response, "usage_metadata", None)
+                log.info("INTENT_DETECTION id=%s attempt=%s tokens=%s context=%s", request_id,
+                         attempt, getattr(usage, "total_token_count", None), result.uses_conversation_context)
                 if result.intent == "time" and not result.location_original and not result.multiple_locations:
                     result = result.model_copy(update={"needs_clarification": False})
                 log.info("/ask id=%s normalized intent=%s language=%s place=%s clarification=%s multiple=%s",
@@ -394,7 +408,9 @@ class GeminiChatService:
         log.warning("/ask id=%s normalization failed; falling back to legacy /ask", request_id)
         return None
 
-    async def plan_ask(self, question: NormalizedAsk, *, deadline: float, request_id: int) -> AskPlan:
+    async def plan_ask(
+        self, question: NormalizedAsk, *, deadline: float, request_id: int, verified: AskPlan | None = None,
+    ) -> AskPlan:
         plan = AskPlan(question, request_id=request_id)
         if question.intent == "other":
             return plan
@@ -411,6 +427,11 @@ class GeminiChatService:
                 or (question.intent in {"weather", "both"} and weather_enabled)):
             raise UserError(question.message("Tính năng tra cứu này hiện đang tắt.", "This lookup is currently disabled."))
         original = question.location_original
+        if not original and question.uses_conversation_context and verified and (
+            question.intent == "time" and verified.timezone or verified.location
+        ):
+            log.info("CONTEXT_RESOLUTION id=%s reused_verified_location=true", request_id)
+            return replace(verified, question=question, request_id=request_id)
         if not original:
             if question.intent == "time":
                 default = parse_zone(time_settings["default_timezone"])
@@ -421,7 +442,7 @@ class GeminiChatService:
         if question.intent == "time" and (zone := parse_zone(original)):
             return replace(plan, timezone=zone[0])
 
-        country_code = grounded_country(original, question.country_code)
+        country_code = grounded_country(original, question.country_code, question.original_language)
         query, *qualifiers = (question.location_normalized or original).split(",")
         query = query.strip()
         qualifiers = qualifiers or original.split(",")[1:]
@@ -429,31 +450,75 @@ class GeminiChatService:
             part.strip() for part in qualifiers if part.strip()
             and (not country_code or grounded_country(part.strip(), country_code) != country_code)
         )
-        key = city_key(query)
-        query = {"ho chi minh city": "Ho Chi Minh City", "london": "London", "new york": "New York"}.get(key, query)
+        if question.intent == "time" and question.location_type in {"country", "other"} and self._time_service is not None and hasattr(self._time_service, "country_places"):
+            # Try the literal country first; English normalization can identify a translated country,
+            # but must agree with the supplied country code before it can bypass city search.
+            places = self._time_service.country_places(original)
+            if not places and question.location_type == "country" and country_code:
+                places = self._time_service.country_places(country_code)
+            if places:
+                return replace(plan, timezone=places[0].timezone if len(places) == 1 else None,
+                               verified_country_code=places[0].country,
+                               zones=tuple(place.timezone for place in places) if len(places) > 1 else ())
         try:
             if self._weather_service is None:
                 raise WeatherLocationError("No geocoder")
-            search = await asyncio.wait_for(self._weather_service.search_location(query),
-                                            timeout=min(6, deadline - time.monotonic()))
-        except WeatherInputError:
             matches = ()
+            tentative = ()
+            language = question.original_language.split("-", 1)[0]
+            variants = [(query, "en"), *((v, "en") for v in question.alternative_queries),
+                        (question.normalized_local, language), (original, language)]
+            attempts: set[tuple[str, str]] = set()
+            end = min(deadline, time.monotonic() + 10)
+            for variant, search_language in variants:
+                if not variant:
+                    continue
+                name = variant.split(",", 1)[0].strip()
+                key = (name.casefold(), search_language)
+                if key in attempts or len(attempts) >= 6:
+                    continue
+                attempts.add(key)
+                options = {"country_code": country_code} if country_code else {}
+                if search_language != "en":
+                    options["language"] = search_language
+                log.info("GEOCODING_REQUEST id=%s attempt=%s language=%s", request_id, len(attempts), search_language)
+                if end <= time.monotonic():
+                    if tentative:
+                        break
+                    raise TimeoutError
+                try:
+                    search = await asyncio.wait_for(self._weather_service.search_location(name, **options),
+                                                    timeout=min(4, end - time.monotonic()))
+                except WeatherInputError:
+                    continue
+                matches = rank_candidates(name, qualifier, country_code, tuple(search.candidates or ()),
+                                          require_choice=question.needs_clarification
+                                          or question.resolution_status == "ambiguous")
+                log.info("GEOCODING_RESULT id=%s returned=%s eligible=%s", request_id,
+                         len(search.candidates or ()), len(matches))
+                if matches:
+                    break
+                log.info("GEOCODING_FALLBACK id=%s attempt=%s reason=no_exact_match", request_id, len(attempts))
+                if not tentative and question.resolution_status == "unresolved":
+                    tentative = rank_candidates(name, qualifier, country_code, tuple(search.candidates or ()),
+                                                require_choice=True, allow_near_matches=True)
+            matches = matches or tentative
         except (WeatherError, TimeoutError):
             log.warning("/ask id=%s geocoding unavailable", request_id)
             raise UserError(question.message("Không thể tra cứu địa điểm lúc này. Bạn hãy thử lại sau nhé.",
                                              "Location lookup is temporarily unavailable. Please try again.")) from None
-        else:
-            matches = rank_candidates(query, qualifier, country_code, tuple(search.candidates or ()),
-                                      require_choice=question.needs_clarification)
-            log.info("/ask id=%s geocoder returned=%d eligible=%d", request_id, len(search.candidates or ()), len(matches))
         if not matches:
             raise UserError(question.message("Không tìm thấy địa điểm này. Bạn hãy kiểm tra tên thành phố hoặc thêm tỉnh/bang, quốc gia.",
                                              "No matching location was found. Check the city name or add its state or country."))
-        if len(matches) > 1 or question.needs_clarification:
+        if len(matches) > 1:
+            log.info("LOCATION_SELECTOR_REQUIRED id=%s candidates=%s", request_id, len(matches))
             return replace(plan, candidates=matches)
+        log.info("LOCATION_AUTO_RESOLVED id=%s", request_id)
         return await self.select_ask_location(plan, matches[0], deadline=deadline)
 
     async def select_ask_location(self, plan: AskPlan, candidate: GeocodingCandidate, *, deadline: float) -> AskPlan:
+        if plan.candidates and candidate not in plan.candidates:
+            raise ValueError("Candidate does not belong to this request")
         try:
             location = await asyncio.wait_for(self._weather_service.register_location(candidate),
                                               timeout=min(4, deadline - time.monotonic()))
@@ -463,6 +528,52 @@ class GeminiChatService:
         log.info("/ask id=%s geocoding selection verified", plan.request_id)
         return replace(plan, candidates=(), location=location, timezone=location.timezone,
                        verified_country_code=candidate.country_code)
+
+    async def localize_selector(self, plan: AskPlan, *, deadline: float):
+        prompts = ("Multiple locations match. Choose the exact location:", "Choose a location or timezone",
+                   "The selector has expired.")
+        zones = plan.zones[:70]
+        candidates = plan.candidates[:25]
+        names = tuple(zone_city(zone) for zone in zones) or tuple(c.name for c in candidates)
+        words = tuple(dict.fromkeys((*prompts, *names, *(part for c in candidates for part in (c.admin, c.country) if part))))
+        language = plan.question.original_language
+        text = None
+        if language.split("-")[0] != "en" and deadline > time.monotonic():
+            try:
+                response = await asyncio.wait_for(self._gemini.aio.models.generate_content(
+                    model="gemini-helium", contents="Translate the selector display strings.",
+                    config=types.GenerateContentConfig(
+                        system_instruction=glossary_instruction(words, language), response_mime_type="application/json",
+                        response_json_schema=TRANSLATIONS_SCHEMA,
+                    ),
+                ), timeout=min(4, deadline - time.monotonic()))
+                text = response.text
+            except Exception as exc:
+                log.info("RESPONSE_LOCALIZATION id=%s selector_fallback=%s", plan.request_id, type(exc).__name__)
+        translations = translate_labels(words, text, language)
+        options = (tuple((translations[name], zone) for name, zone in zip(names, zones)) if zones
+                   else tuple((translations[c.name], ", ".join(translations[x] for x in (c.admin, c.country) if x) or None)
+                              for c in candidates))
+        return (*(translations[p] for p in prompts), options)
+
+    async def localize_ask_error(self, message: str, language: str, *, deadline: float) -> str:
+        if language.split("-")[0] in {"vi", "en"} or len(message) > 100:
+            return message
+        remaining = min(3, deadline - time.monotonic())
+        if remaining <= 0:
+            return message
+        try:
+            response = await asyncio.wait_for(self._gemini.aio.models.generate_content(
+                model="gemini-helium", contents="Translate the user-facing error message.",
+                config=types.GenerateContentConfig(
+                    system_instruction=glossary_instruction((message,), language), response_mime_type="application/json",
+                    response_json_schema=TRANSLATIONS_SCHEMA,
+                ),
+            ), timeout=remaining)
+            return translate_labels((message,), response.text, language)[message]
+        except Exception as exc:
+            log.info("RESPONSE_LOCALIZATION error_fallback=%s", type(exc).__name__)
+            return message
 
     async def _get_weather_settings(self) -> tuple[bool, dict[str, bool], str, int]:
         """Read the same shared global repository used by standalone `/weather`. Fail closed."""
@@ -523,6 +634,8 @@ class GeminiChatService:
         if any(not isinstance(v, str) or not v.strip() or len(v) > 100 or not v.isprintable() for v in inputs):
             return self._tool_error("invalid_arguments", "A place must contain 1 to 100 printable characters.")
         if plan is not None:
+            if inputs or args.get("all_zones") or args.get("include_territories"):
+                return self._tool_error("invalid_arguments", "Use the verified timezone only; omit location arguments.")
             zone = parse_zone(plan.timezone or "")
             if not zone:
                 return self._tool_error("invalid_timezone", "No verified timezone is available.")
@@ -644,6 +757,8 @@ class GeminiChatService:
         location_id = args.get("location_id")
         if not isinstance(location_id, str) or not location_id or len(location_id) > 128:
             return self._tool_error("invalid_location_id", "Use a location_id returned by resolve_location.")
+        if verified_location is not None and location_id != verified_location.location_id:
+            return self._tool_error("invalid_location_id", "Use the verified location_id for this request.")
         unit = args.get("temperature_unit", configured_unit)
         if name in {"get_current_weather", "get_weather_forecast"} and unit not in ("celsius", "fahrenheit"):
             return self._tool_error("invalid_arguments", "temperature_unit must be celsius or fahrenheit.")
@@ -744,6 +859,7 @@ class GeminiChatService:
         tool_budget: Optional[_ManualToolBudget] = None,
         ask_plan: AskPlan | None = None,
         legacy_english: bool = False,
+        allow_legacy_live: bool = True,
     ) -> tuple[Any, Optional[str]]:
         """Gọi trực tiếp một model Gemini với hạ bậc thinking (400), thử lại ngắt kết nối tạm thời (ServerDisconnectedError/RemoteProtocolError), fallback Direct khi proxy lỗi và retry 500/503."""
         model = normalize_model_id(model)
@@ -753,15 +869,15 @@ class GeminiChatService:
         timeout = min(timeout, 45.0)
 
         available_features = {}
-        if ask_plan is None or ask_plan.question.intent in {"weather", "both"}:
+        if (ask_plan is None and allow_legacy_live) or (ask_plan and ask_plan.question.intent in {"weather", "both"}):
             remaining = deadline - time.monotonic() if deadline is not None else timeout
             if remaining <= 0:
                 raise asyncio.TimeoutError("Gemini total deadline exhausted")
             weather_enabled, weather_features, _, _ = await asyncio.wait_for(self._get_weather_settings(), timeout=remaining)
             if weather_enabled:
                 available_features = weather_features
-        time_enabled = self._time_service is not None and read_time_settings(self._config.current)["enabled"]
-        direct_time = ask_plan is None and self._time_service is not None and is_direct_time_request(_latest_user_text(contents))
+        time_enabled = (ask_plan is not None or allow_legacy_live) and self._time_service is not None and read_time_settings(self._config.current)["enabled"]
+        direct_time = ask_plan is None and allow_legacy_live and self._time_service is not None and is_direct_time_request(_latest_user_text(contents))
         declarations = _manual_tool_declarations(available_features, time_enabled=time_enabled)
         question = ask_plan.question if ask_plan else None
         live = question is not None and question.intent != "other"
@@ -770,6 +886,11 @@ class GeminiChatService:
                 question.intent in {"time", "both"} and ask_plan.timezone and d.name == TIME_TOOL
                 or question.intent in {"weather", "both"} and ask_plan.location and d.name in WEATHER_DATA_TOOLS
             )]
+            action = question.weather_action or ("forecast" if question.forecast_day is not None else None)
+            if action:
+                requested_weather = {"current": "get_current_weather", "forecast": "get_weather_forecast",
+                                     "air_quality": "get_air_quality"}[action]
+                declarations = [d for d in declarations if d.name in {TIME_TOOL, requested_weather}]
         exposed_tool_names = {declaration.name for declaration in declarations}
         tool_defs: list[Any] = [types.Tool(function_declarations=declarations)] if declarations else []
         search_tool = types.Tool(google_search=types.GoogleSearch()) if web_search and not live else None
@@ -778,8 +899,10 @@ class GeminiChatService:
         effective_system = system
         if ask_plan is None and any(available_features.values()):
             effective_system = f"{system or ''}\n\n{WEATHER_TOOL_POLICY}".strip()
-        if ask_plan is None and self._time_service is not None:
+        if ask_plan is None and allow_legacy_live and self._time_service is not None:
             effective_system = f"{effective_system or ''}\n\n{TIME_TOOL_POLICY if time_enabled else DISABLED_POLICY}".strip()
+        if ask_plan is None and not allow_legacy_live:
+            effective_system = f"{effective_system or ''}\nLive weather and time could not be verified. Do not guess them."
         if question is not None:
             effective_system = f"{system or ''}\nReply in language {question.original_language}."
             if live:
@@ -819,7 +942,8 @@ class GeminiChatService:
                                           "Live data is temporarily unavailable. Please try again.") if live else None
             pending_tools = set(exposed_tool_names) if live else set()
             live_called: set[str] = set()
-            live_success = False
+            verified_results: dict[str, dict[str, Any]] = {}
+            final_words: tuple[str, ...] = ()
 
             def force_pending() -> types.GenerateContentConfig:
                 return cfg.model_copy(update={
@@ -829,7 +953,7 @@ class GeminiChatService:
                 })
 
             if live and not pending_tools:
-                return _ResponseWithToolHistory(None, (), fallback_text=live_error), ()
+                return _ResponseWithToolHistory(None, (), fallback_text=live_error, live_failed=True), ()
             if pending_tools:
                 first_cfg = force_pending()
             if direct_time and time_enabled:
@@ -843,6 +967,9 @@ class GeminiChatService:
                 self._gemini.aio.models.generate_content(model=model, contents=request_contents, config=first_cfg),
                 timeout=min(timeout, max(0.001, deadline - time.monotonic())) if deadline is not None else timeout,
             )
+            if live:
+                log.info("FUNCTION_CALL_REQUEST id=%s tokens=%s", ask_plan.request_id,
+                         getattr(getattr(response, "usage_metadata", None), "total_token_count", None))
             called_names: list[str] = []
             tools_disabled = False
             weather_error: Optional[dict[str, Any]] = None
@@ -850,9 +977,12 @@ class GeminiChatService:
                 function_calls = getattr(response, "function_calls", None) or ()
                 if not function_calls:
                     if live:
+                        rendered, _ = live_lines(ask_plan, verified_results, translate_labels(
+                            final_words, response.text if final_words else None, question.original_language,
+                        ))
                         return _ResponseWithToolHistory(
-                            response, tuple(called_names), time_results=tuple(time_turn.results),
-                            fallback_text=live_error if not live_success else None,
+                            response, tuple(called_names), time_results=(),
+                            fallback_text=rendered or live_error, live_failed=not bool(rendered),
                         ), tuple(called_names)
                     if time_turn.results:
                         verified = any(result.get("ok") is True for result in time_turn.results)
@@ -980,11 +1110,17 @@ class GeminiChatService:
                             if remaining <= 0:
                                 raise asyncio.TimeoutError("Gemini total deadline exhausted")
                             args = getattr(call, "args", None)
+                            if (live and isinstance(args, dict) and call_name == "get_weather_forecast"
+                                    and question.forecast_day is not None):
+                                days = args.get("days", 1)
+                                if type(days) is int and 1 <= days <= 7:
+                                    args = {**args, "days": max(days, question.forecast_day + 1)}
                             dispatch = (self._dispatch_time(args, contents, time_turn, ask_plan) if call_name == TIME_TOOL
                                         else self._dispatch_manual_function(call_name, args, request_contents,
                                                                            ask_plan.location if live else None))
                             result = await asyncio.wait_for(dispatch, timeout=min(timeout, remaining))
-                            live_success |= live and result.get("ok") is True
+                            if live and result.get("ok") is True:
+                                verified_results[call_name] = result
                         except asyncio.TimeoutError:
                             result = self._tool_error("tool_timeout", "The requested service did not finish before the /ask deadline.")
                         except Exception:
@@ -1027,11 +1163,18 @@ class GeminiChatService:
                 next_cfg = cfg
                 if live:
                     tools_disabled = disable_function_tools_next or not pending_tools
-                    next_cfg = cfg.model_copy(update={
-                        "tool_config": types.ToolConfig(function_calling_config=types.FunctionCallingConfig(
-                            mode=types.FunctionCallingConfigMode.NONE,
-                        )),
-                    }) if tools_disabled else force_pending()
+                    if tools_disabled:
+                        rendered, final_words = live_lines(ask_plan, verified_results, {})
+                        if not rendered or (question.intent == "both" and len(verified_results) < 2):
+                            return _ResponseWithToolHistory(None, tuple(called_names),
+                                                            fallback_text=live_error, live_failed=True), tuple(called_names)
+                        next_cfg = cfg.model_copy(update={
+                            "tools": None, "tool_config": None, "response_mime_type": "application/json",
+                            "response_json_schema": TRANSLATIONS_SCHEMA,
+                            "system_instruction": glossary_instruction(final_words, question.original_language),
+                        })
+                    else:
+                        next_cfg = force_pending()
                 elif disable_function_tools_next:
                     remaining_tools = (
                         []
@@ -1043,10 +1186,21 @@ class GeminiChatService:
                 remaining = deadline - time.monotonic() if deadline is not None else timeout
                 if deadline is not None and remaining <= 0:
                     raise asyncio.TimeoutError("Gemini total deadline exhausted")
-                response = await asyncio.wait_for(
-                    self._gemini.aio.models.generate_content(model=model, contents=request_contents, config=next_cfg),
-                    timeout=min(timeout, remaining) if deadline is not None else timeout,
-                )
+                try:
+                    response = await asyncio.wait_for(
+                        self._gemini.aio.models.generate_content(model=model, contents=request_contents, config=next_cfg),
+                        timeout=min(timeout, remaining) if deadline is not None else timeout,
+                    )
+                except Exception as exc:
+                    if not final_words:
+                        raise
+                    log.info("RESPONSE_LOCALIZATION fallback=%s", type(exc).__name__)
+                    response = SimpleNamespace(text=None, function_calls=[])
+                if final_words:
+                    log.info("RESPONSE_LOCALIZATION id=%s tokens=%s", ask_plan.request_id,
+                             getattr(getattr(response, "usage_metadata", None), "total_token_count", None))
+                    # This is a text-only turn: ignore any unsolicited function calls.
+                    response = SimpleNamespace(text=getattr(response, "text", None), function_calls=[])
 
         proxy_fallback_used = False
         for idx, (cfg, thinking_used) in enumerate(attempts):
@@ -1129,6 +1283,7 @@ class GeminiChatService:
         deadline: Optional[float] = None,
         ask_plan: AskPlan | None = None,
         legacy_english: bool = False,
+        allow_legacy_live: bool = True,
     ) -> tuple[Any, Optional[str], str, dict[str, str]]:
         """Thử tuần tự từng model sẵn sàng trong chuỗi Auto; tự động chuyển model kế tiếp khi gặp lỗi tạm thời."""
         if not chain:
@@ -1162,6 +1317,7 @@ class GeminiChatService:
                     tool_budget=tool_budget,
                     **({"ask_plan": ask_plan} if ask_plan is not None else {}),
                     **({"legacy_english": True} if legacy_english else {}),
+                    **({"allow_legacy_live": False} if not allow_legacy_live else {}),
                 )
                 self._cooldowns.clear_model(mid)
                 return resp, thinking_used, mid, errors

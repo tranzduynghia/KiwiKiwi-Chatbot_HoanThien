@@ -6,6 +6,7 @@ import io
 import logging
 import time
 from dataclasses import replace
+from collections import OrderedDict
 from datetime import datetime
 from typing import Any, Literal, Optional
 
@@ -20,7 +21,7 @@ from app.core.settings import PACIFIC_TZ
 from app.core.utils import chunk_text, clean_title
 from app.features.chat.attachments import read_attachment
 from app.features.chat.ask_location_view import choose_ask_location
-from app.features.chat.ask_normalization import fallback_is_english
+from app.features.chat.ask_normalization import fallback_is_english, looks_like_live_lookup
 from app.features.chat.cooldown import UserCooldownTracker
 from app.features.chat.gemini_service import GeminiChatService
 from app.features.chat.parser import ParsedResponse, explain_error, parse_response
@@ -203,13 +204,13 @@ async def _send_reply(
         await interaction.followup.send(embed=embed, allowed_mentions=NO_MENTIONS)
 
 
-async def _safe_followup(interaction: discord.Interaction, message: str) -> None:
-    """Luôn gửi thông báo lỗi ephemeral để thoát trạng thái `thinking...`; không bao giờ ném ngoại lệ."""
+async def _safe_followup(interaction: discord.Interaction, message: str, *, public: bool = False) -> None:
+    """Report errors without masking the original failure."""
     try:
         if interaction.response.is_done():
-            await interaction.followup.send(message, ephemeral=True, allowed_mentions=NO_MENTIONS)
+            await interaction.followup.send(message, ephemeral=not public, allowed_mentions=NO_MENTIONS)
         else:
-            await interaction.response.send_message(message, ephemeral=True, allowed_mentions=NO_MENTIONS)
+            await interaction.response.send_message(message, ephemeral=not public, allowed_mentions=NO_MENTIONS)
     except Exception:
         log.exception("Không gửi được thông báo lỗi ephemeral cho /ask")
 
@@ -227,8 +228,11 @@ def register_chat_commands(
     user_locks: UserLockManager,
     gemini_semaphore: DynamicSemaphore,
     maintenance_gate: Any = None,
+    lifecycle_controller: Any = None,
+    tos_gate: Any = None,
 ) -> None:
     """Đăng ký lệnh `/ask` cùng autocomplete cho tùy chọn `model` lên cây lệnh Discord."""
+    verified_turns = OrderedDict()
 
     @tree.command(name="ask", description="Hỏi AI Gemini: OCR, suy nghĩ sâu, tra cứu web")
     @app_commands.describe(
@@ -248,6 +252,7 @@ def register_chat_commands(
         thinking_level: Optional[Literal["auto", "low", "medium", "high", "xhigh"]] = None,
         ocr: bool = False,
     ):
+        likely_live = not ocr and (looks_like_live_lookup(prompt) or is_direct_time_request(prompt))
         # Cổng bảo trì: chặn người dùng thường NGAY TRƯỚC defer()/Gemini (cả phiên mới lẫn phiên đang tiếp diễn);
         # bình thường `DndCommandTree.interaction_check` đã kiểm tra, đây là lớp phòng thủ khi cây lệnh bị nạp lại.
         if maintenance_gate is not None and not interaction.extras.get("gates_passed"):
@@ -265,7 +270,7 @@ def register_chat_commands(
             cfg = await config_repo.get_config()
         except Exception:
             log.exception("Không đọc được cấu hình /ask")
-            return await _safe_followup(interaction, "⚠️ Có lỗi khi xử lý lệnh, hãy thử lại.")
+            return await _safe_followup(interaction, "⚠️ Có lỗi khi xử lý lệnh, hãy thử lại.", public=likely_live)
         acfg = cfg.get("ask", {})
         scfg = cfg.get("session", {})
 
@@ -273,25 +278,25 @@ def register_chat_commands(
         user_cooldown = float(acfg.get("user_cooldown", 5.0))
         wait = user_cooldowns.remaining_seconds(uid, user_cooldown)
         if wait > 0:
-            return await _safe_followup(interaction, f"⏳ Chậm lại chút nhé, thử lại sau {wait:.0f}s.")
+            return await _safe_followup(interaction, f"⏳ Chậm lại chút nhé, thử lại sau {wait:.0f}s.", public=likely_live)
 
         # Kiểm tra các công tắc tính năng cấu hình trên Dashboard
         use_web = bool(acfg.get("default_web_search", False)) if web is None else bool(web)
         eff_thinking = thinking_level if thinking_level is not None else (acfg.get("default_thinking_level") or None)
 
         if file and not acfg.get("allow_file", True):
-            return await _safe_followup(interaction, "🚫 Tính năng đính kèm ảnh/PDF hiện đang tắt.")
+            return await _safe_followup(interaction, "🚫 Tính năng đính kèm ảnh/PDF hiện đang tắt.", public=likely_live)
         if ocr and not acfg.get("allow_ocr", True):
             return await _safe_followup(interaction, "🚫 Tính năng OCR hiện đang tắt.")
         if ocr and not file:
             return await _safe_followup(interaction, "❌ OCR cần đính kèm file ảnh/PDF vào option `file`.")
         if use_web and not acfg.get("allow_web_search", True):
             if web is True:
-                return await _safe_followup(interaction, "🚫 Tính năng tra cứu web hiện đang tắt.")
+                return await _safe_followup(interaction, "🚫 Tính năng tra cứu web hiện đang tắt.", public=likely_live)
             use_web = False
         if eff_thinking and not acfg.get("allow_thinking", True):
             if thinking_level is not None:
-                return await _safe_followup(interaction, "🚫 Tính năng suy nghĩ sâu hiện đang tắt.")
+                return await _safe_followup(interaction, "🚫 Tính năng suy nghĩ sâu hiện đang tắt.", public=likely_live)
             eff_thinking = None
 
         user_cooldowns.mark_used(uid)
@@ -304,6 +309,15 @@ def register_chat_commands(
         model_id = (model or "auto").strip() or "auto"
         lock = None
         question = None
+
+        async def localize_error(message: str) -> str:
+            if question is None or question.intent == "other" or question.original_language.split("-")[0] in {"en", "vi"}:
+                return message
+            try:
+                async with asyncio.timeout(min(3, deadline - time.monotonic())), gemini_semaphore:
+                    return await gemini_service.localize_ask_error(message, question.original_language, deadline=deadline)
+            except TimeoutError:
+                return message
 
         try:
             # Chọn model hoặc chuỗi Auto
@@ -322,7 +336,7 @@ def register_chat_commands(
             await asyncio.wait_for(lock.acquire(), timeout=deadline - time.monotonic())
         except Exception as exc:
             log.exception("Lỗi khởi tạo /ask sau defer")
-            await _safe_followup(interaction, explain_error(exc))
+            await _safe_followup(interaction, explain_error(exc), public=likely_live)
             return
 
         try:
@@ -347,48 +361,46 @@ def register_chat_commands(
             errors: dict[str, str] = {}
             plan = None
             request_id = getattr(interaction, "id", 0)
+            context_key = (uid, getattr(interaction, "channel_id", None))
+            session_id = session_doc.get("session_id") if session_doc else None
+            recent = ()
+            cached = verified_turns.pop(context_key, None)
+            verified = None
+            if cached and cached[0] > time.monotonic() and cached[1] == session_id:
+                recent, verified = cached[2:]
             async with asyncio.timeout(deadline - time.monotonic()), gemini_semaphore:
-                question = await gemini_service.normalize_ask(prompt, deadline=deadline, request_id=request_id)
+                question = await gemini_service.normalize_ask(
+                    prompt, deadline=deadline, request_id=request_id, history=recent, verified=verified,
+                )
+            if question is None and not ocr and (verified or likely_live):
+                english = fallback_is_english(prompt, str(getattr(interaction, "locale", "")))
+                return await _safe_followup(interaction, (
+                    "I couldn't identify the lookup. Please try again with the city or region."
+                    if english else "Không thể xác định yêu cầu tra cứu. Hãy thử lại với tên thành phố hoặc khu vực."
+                ), public=True)
             if question is not None:
                 if ocr:
                     question = question.model_copy(update={"intent": "other", "legal_links": False})
-                plan = await gemini_service.plan_ask(question, deadline=deadline, request_id=request_id)
-                if plan.candidates or plan.zones:
-                    selection_timeout = min(40.0, deadline - time.monotonic() - 15.0)
-                    if selection_timeout <= 0:
-                        raise TimeoutError
-                    selected = await choose_ask_location(interaction, plan, timeout=selection_timeout)
-                    if selected is None:
-                        return
-                    if plan.zones:
-                        plan = replace(plan, timezone=plan.zones[selected], zones=())
-                    else:
-                        plan = await gemini_service.select_ask_location(plan, plan.candidates[selected], deadline=deadline)
+                plan = await gemini_service.plan_ask(question, deadline=deadline, request_id=request_id, verified=verified)
                 if question.intent != "other":
                     use_web = False
                     features = [feature for feature in features if feature != "web"]
-            system_instruction = _build_system_instruction(
-                cfg, ocr=ocr, live_time=(question.intent in {"time", "both"} if question else is_direct_time_request(prompt)),
-                legal_tool=question is None,
-            )
-            plan_kwargs = {"ask_plan": plan} if plan is not None else {
-                "legacy_english": fallback_is_english(prompt, str(getattr(interaction, "locale", ""))),
-            }
-            async with asyncio.timeout(deadline - time.monotonic()), gemini_semaphore:
-                if is_auto:
-                    resp, thinking_used, model_id, errors = await gemini_service.call_with_fallback(
-                        chain,
-                        contents,
-                        system=system_instruction,
-                        thinking_level=eff_thinking,
-                        web_search=use_web,
-                        deadline=deadline,
-                        **plan_kwargs,
-                    )
-                else:
-                    try:
-                        resp, thinking_used = await gemini_service.call_model(
-                            model_id,
+                    contents = [types.Content(role="user", parts=[types.Part(text=prompt)])]
+
+            async def finish(ready_plan):
+                nonlocal model_id, errors
+                system_instruction = _build_system_instruction(
+                    cfg, ocr=ocr, live_time=(question.intent in {"time", "both"} if question else is_direct_time_request(prompt)),
+                    legal_tool=question is None,
+                )
+                plan_kwargs = {"ask_plan": ready_plan} if ready_plan is not None else {
+                    "legacy_english": fallback_is_english(prompt, str(getattr(interaction, "locale", ""))),
+                    "allow_legacy_live": False,
+                }
+                async with asyncio.timeout(deadline - time.monotonic()), gemini_semaphore:
+                    if is_auto:
+                        resp, thinking_used, model_id, errors = await gemini_service.call_with_fallback(
+                            chain,
                             contents,
                             system=system_instruction,
                             thinking_level=eff_thinking,
@@ -396,82 +408,138 @@ def register_chat_commands(
                             deadline=deadline,
                             **plan_kwargs,
                         )
-                        model_cooldowns.clear_model(model_id)
-                    except (genai_errors.APIError, asyncio.TimeoutError) as exc:
-                        model_cooldowns.mark_failure(model_id, exc)
-                        raise
+                    else:
+                        try:
+                            resp, thinking_used = await gemini_service.call_model(
+                                model_id,
+                                contents,
+                                system=system_instruction,
+                                thinking_level=eff_thinking,
+                                web_search=use_web,
+                                deadline=deadline,
+                                **plan_kwargs,
+                            )
+                            model_cooldowns.clear_model(model_id)
+                        except (genai_errors.APIError, asyncio.TimeoutError) as exc:
+                            model_cooldowns.mark_failure(model_id, exc)
+                            raise
 
-            parsed = parse_response(resp)
-            time_embeds = build_time_embeds(getattr(resp, "time_results", ()) or ())
-            triggered_legal_embed = bool(question and question.legal_links and question.intent == "other") or _response_triggered_legal_embed(resp)
-            if triggered_legal_embed:
-                _ensure_tos_link_in_answer(parsed)
-            if is_auto and model_id in chain:
-                failed = [f"`{mid}` ({errors[mid]})" for mid in chain[: chain.index(model_id)] if mid in errors]
-                if failed:
-                    notes.append("Tự động chuyển model: " + ", ".join(failed) + f" → `{model_id}`")
-            if eff_thinking and not thinking_used:
-                notes.append(f"Model `{model_id}` không hỗ trợ `thinking_level` ({eff_thinking}) nên đã bỏ qua")
-            elif eff_thinking and thinking_used != eff_thinking:
-                notes.append(f"Model `{model_id}` không có mức `{eff_thinking}`, đã dùng mức `{thinking_used}`")
+                parsed = parse_response(resp)
+                if getattr(resp, "live_failed", False) is True:
+                    raise UserError(parsed.text)
+                live_result = bool(ready_plan and ready_plan.question.intent != "other")
+                time_embeds = build_time_embeds(getattr(resp, "time_results", ()) or ())
+                triggered_legal_embed = bool(question and question.legal_links and question.intent == "other") or _response_triggered_legal_embed(resp)
+                if triggered_legal_embed:
+                    _ensure_tos_link_in_answer(parsed)
+                if is_auto and model_id in chain:
+                    failed = [f"`{mid}` ({errors[mid]})" for mid in chain[: chain.index(model_id)] if mid in errors]
+                    if failed:
+                        notes.append("Tự động chuyển model: " + ", ".join(failed) + f" → `{model_id}`")
+                if eff_thinking and not thinking_used:
+                    notes.append(f"Model `{model_id}` không hỗ trợ `thinking_level` ({eff_thinking}) nên đã bỏ qua")
+                elif eff_thinking and thinking_used != eff_thinking:
+                    notes.append(f"Model `{model_id}` không có mức `{eff_thinking}`, đã dùng mức `{thinking_used}`")
 
-            if not parsed.text:
-                if not time_embeds or parsed.blocked:
-                    reason = f"bị chặn ({parsed.blocked})" if parsed.blocked else f"finish_reason={parsed.finish}"
-                    raise UserError(question.message("Model không trả về nội dung. Hãy thử diễn đạt lại.",
-                                                     "The model returned no answer. Please try rephrasing.") if question
-                                    else f"Model không trả về nội dung — {reason}. Hãy thử diễn đạt lại.")
-                parsed.text = question.message("Mình đã tra cứu giờ hiện tại cho bạn.", "I looked up the current time for you.") if question else "Mình đã tra cứu giờ hiện tại cho bạn."
+                if not parsed.text:
+                    if not time_embeds or parsed.blocked:
+                        reason = f"bị chặn ({parsed.blocked})" if parsed.blocked else f"finish_reason={parsed.finish}"
+                        raise UserError(question.message("Model không trả về nội dung. Hãy thử diễn đạt lại.",
+                                                         "The model returned no answer. Please try rephrasing.") if question
+                                        else f"Model không trả về nội dung — {reason}. Hãy thử diễn đạt lại.")
+                    parsed.text = question.message("Mình đã tra cứu giờ hiện tại cho bạn.", "I looked up the current time for you.") if question else "Mình đã tra cứu giờ hiện tại cho bạn."
 
-            # Lưu lượt hội thoại kèm thông tin người dùng (username, avatar, vai trò server) vào MongoDB
-            turns = 0
-            if can_save:
-                stored_user = ("[OCR] " if ocr else "") + (f"[Đính kèm: {file.filename}] " if file else "") + prompt
-                member_roles = []
-                for server_role in getattr(interaction.user, "roles", []) or []:
-                    if server_role.name == "@everyone":
-                        continue
-                    color_hex = str(server_role.color) if getattr(server_role.color, "value", 0) else "#64748b"
-                    member_roles.append({"id": str(server_role.id), "name": server_role.name, "color": color_hex})
-                user_meta = {
-                    "username": getattr(interaction.user, "name", ""),
-                    "display_name": getattr(interaction.user, "display_name", "") or getattr(interaction.user, "name", ""),
-                    "avatar_url": str(getattr(interaction.user.display_avatar, "url", "") or ""),
-                    "guild_id": str(interaction.guild.id) if interaction.guild else "",
-                    "guild_name": interaction.guild.name if interaction.guild else "",
-                    "server_roles": member_roles,
-                }
-                turns = await session_repo.save_turn(
-                    uid,
-                    stored_user,
-                    parsed.text,
-                    session_doc,
-                    model_id,
-                    user_meta=user_meta,
-                ) or 0
-                if not turns:
-                    notes.append("Không lưu được phiên/lưu trữ (lỗi MongoDB) — tin nhắn này sẽ không được nhớ")
+                if live_result:
+                    # One awaited message is the commit point for selector cleanup. Do not
+                    # send speculative model text, intermediate embeds or partial chunks.
+                    await interaction.followup.send(
+                        content=parsed.text if len(parsed.text) <= 2000 else None,
+                        files=[] if len(parsed.text) <= 2000 else [discord.File(io.BytesIO(parsed.text.encode()), filename="lookup.txt")],
+                        ephemeral=False, wait=True, allowed_mentions=NO_MENTIONS,
+                    )
 
-            tail = _build_reply_tail(
-                model_label=model_registry.display_name_for(model_id),
-                elapsed=time.perf_counter() - started,
-                use_web=use_web,
-                thinking_used=thinking_used,
-                ocr=ocr,
-                parsed=parsed,
-                turns=turns,
-                acfg=acfg,
-                notes=notes,
-            )
-            await _send_reply(
-                interaction,
-                parsed=parsed,
-                tail=tail,
-                acfg=acfg,
-                triggered_legal_embed=triggered_legal_embed,
-                time_embeds=time_embeds,
-            )
-            usage_stats.record(model_id, True, features)
+                # Lưu lượt hội thoại kèm thông tin người dùng (username, avatar, vai trò server) vào MongoDB
+                turns = 0
+                if can_save:
+                    stored_user = ("[OCR] " if ocr else "") + (f"[Đính kèm: {file.filename}] " if file else "") + prompt
+                    member_roles = []
+                    for server_role in getattr(interaction.user, "roles", []) or []:
+                        if server_role.name == "@everyone":
+                            continue
+                        color_hex = str(server_role.color) if getattr(server_role.color, "value", 0) else "#64748b"
+                        member_roles.append({"id": str(server_role.id), "name": server_role.name, "color": color_hex})
+                    user_meta = {
+                        "username": getattr(interaction.user, "name", ""),
+                        "display_name": getattr(interaction.user, "display_name", "") or getattr(interaction.user, "name", ""),
+                        "avatar_url": str(getattr(interaction.user.display_avatar, "url", "") or ""),
+                        "guild_id": str(interaction.guild.id) if interaction.guild else "",
+                        "guild_name": interaction.guild.name if interaction.guild else "",
+                        "server_roles": member_roles,
+                    }
+                    try:
+                        turns = await session_repo.save_turn(
+                            uid, stored_user, parsed.text, session_doc, model_id, user_meta=user_meta,
+                        ) or 0
+                    except Exception:
+                        if not live_result:
+                            raise
+                        log.warning("Could not save delivered lookup id=%s", request_id, exc_info=True)
+                    if not turns:
+                        notes.append("Không lưu được phiên/lưu trữ (lỗi MongoDB) — tin nhắn này sẽ không được nhớ")
+
+                tail = _build_reply_tail(
+                    model_label=model_registry.display_name_for(model_id),
+                    elapsed=time.perf_counter() - started,
+                    use_web=use_web,
+                    thinking_used=thinking_used,
+                    ocr=ocr,
+                    parsed=parsed,
+                    turns=turns,
+                    acfg=acfg,
+                    notes=notes,
+                )
+                if not live_result:
+                    await _send_reply(
+                        interaction, parsed=parsed, tail=tail, acfg=acfg,
+                        triggered_legal_embed=triggered_legal_embed, time_embeds=time_embeds,
+                    )
+                if ready_plan and (ready_plan.location or ready_plan.timezone):
+                    identity = session_repo.cached_session_id(uid) if turns else session_id
+                    verified_turns[context_key] = (time.monotonic() + 900, identity,
+                                                   (*recent[-2:], ("user", prompt[:500]), ("model", parsed.text[:500])), ready_plan)
+                log.info("FINAL_RESPONSE_SENT id=%s live=%s", request_id, bool(ready_plan and ready_plan.question.intent != "other"))
+                try:
+                    usage_stats.record(model_id, True, features)
+                except Exception:
+                    log.warning("Could not record usage for delivered answer id=%s", request_id, exc_info=True)
+
+
+            if plan and (plan.candidates or plan.zones):
+                selection_plan = plan
+                async def continue_lookup(_component, candidate):
+                    try:
+                        ready = (replace(selection_plan, timezone=candidate, zones=()) if isinstance(candidate, str)
+                                 else await gemini_service.select_ask_location(selection_plan, candidate, deadline=deadline))
+                        await finish(ready)
+                        return True
+                    except Exception as exc:
+                        log.warning("TOOL_EXECUTION id=%s retryable_failure=%s", request_id, type(exc).__name__)
+                        message = question.message("Không thể hoàn tất tra cứu. Hãy chọn lại khi menu còn hiệu lực.",
+                                                   "The lookup failed. Choose again while the selector is active.")
+                        await _safe_followup(interaction, await localize_error(message), public=True)
+                        return False
+
+                selection_timeout = min(40.0, deadline - time.monotonic() - 15.0)
+                if selection_timeout <= 0:
+                    raise TimeoutError
+                async with asyncio.timeout(deadline - time.monotonic()), gemini_semaphore:
+                    localized = await gemini_service.localize_selector(plan, deadline=deadline)
+                await choose_ask_location(
+                    interaction, plan, timeout=selection_timeout, handler=continue_lookup, labels=localized,
+                    lifecycle_controller=lifecycle_controller, maintenance_gate=maintenance_gate, tos_gate=tos_gate,
+                )
+            else:
+                await finish(plan)
 
         except Exception as exc:
             try:
@@ -490,8 +558,14 @@ def register_chat_commands(
                     message = explain_error(exc)
             except Exception:
                 message = "⚠️ Có lỗi khi xử lý lệnh, hãy thử lại."
-            await _safe_followup(interaction, message)
+            if question and question.intent != "other" and isinstance(exc, UserError) and plan is None:
+                verified_turns[context_key] = (time.monotonic() + 900, session_id,
+                                               (*recent[-2:], ("user", prompt[:500]), ("model", message[:500])), None)
+            await _safe_followup(interaction, await localize_error(message),
+                                 public=question.intent != "other" if question else likely_live)
         finally:
+            while len(verified_turns) > 128:
+                verified_turns.popitem(last=False)
             if lock is not None:
                 lock.release()
 

@@ -365,6 +365,11 @@ class SessionRepository:
             return None
         return turns
 
+    def cached_session_id(self, user_id: int) -> str | None:
+        """Return the identity of the session just loaded or saved under its user lock."""
+        doc = self._session_cache.get(user_id)
+        return doc.get("session_id") if doc else None
+
     async def active_count(self) -> Optional[int]:
         """Đếm số phiên còn hạn đang hoạt động trong collection `sessions`."""
         now = datetime.now(timezone.utc)
@@ -646,5 +651,4 @@ class SessionRepository:
             "session_status": "active" if doc.get("ended_at") is None else "archived",
             "messages": messages,
         }
-
 

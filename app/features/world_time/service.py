@@ -142,6 +142,10 @@ class TimeService:
                 turn.timestamp = self._clock().astimezone(timezone.utc)
         return turn.timestamp
 
+    def country_places(self, text: str) -> tuple[Place, ...]:
+        code = self._geography.country_code(text)
+        return self._geography.country(text, code, True, False).places if code else ()
+
     async def _resolve(self, text: str, all_zones: bool, territories: bool) -> Resolution:
         try:
             async with asyncio.timeout(4):

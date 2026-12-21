@@ -294,6 +294,8 @@ class AskBot(discord.Client):
             user_locks=c.user_locks,
             gemini_semaphore=c.gemini_semaphore,
             maintenance_gate=getattr(c, "maintenance_gate", None),
+            lifecycle_controller=getattr(c, "lifecycle_controller", None),
+            tos_gate=getattr(c, "tos_gate", None),
         )
         sessions_mod.register_session_commands(
             self.tree,

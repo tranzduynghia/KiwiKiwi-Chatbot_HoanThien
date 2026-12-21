@@ -1,6 +1,7 @@
 """Discord slash commands for standalone weather and guild weather defaults."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
@@ -280,7 +281,7 @@ class LocationSelectionView(discord.ui.View):
     def __init__(
         self,
         *,
-        candidates: tuple[GeocodingCandidate, ...],
+        candidates: tuple[GeocodingCandidate | str, ...],
         expected_user_id: int,
         handler: SelectedCandidateHandler,
         locale: Locale,
@@ -288,36 +289,55 @@ class LocationSelectionView(discord.ui.View):
         maintenance_gate: Any = None,
         tos_gate: Any = None,
         public_result: bool = False,
+        timeout: float = LOCATION_VIEW_TIMEOUT_SECONDS,
+        retryable: bool = False,
+        labels: tuple[tuple[str, str | None], ...] = (),
+        placeholder: str | None = None,
+        channel_id: int | None = None,
     ) -> None:
-        super().__init__(timeout=LOCATION_VIEW_TIMEOUT_SECONDS)
-        self._candidates = tuple(candidates[:25])
+        super().__init__(timeout=timeout)
+        self._candidates = tuple(candidates[:100 if retryable else 25])
         self._expected_user_id = int(expected_user_id)
         self._handler = handler
         self._locale = locale
         self._maintenance_gate = maintenance_gate
         self._tos_gate = tos_gate
         self._public_result = public_result
+        self._retryable = retryable
+        self.channel_id = channel_id
+        self.message = None
+        self.running = False
+        self.succeeded = False
+        self.idle = asyncio.Event()
+        self.idle.set()
         options = [
             discord.SelectOption(
-                label=_text(candidate.name, limit=100) or "Location",
-                description=_candidate_description(candidate),
+                label=_text(labels[index][0] if labels else candidate.name, limit=100) or "Location",
+                description=(_text(labels[index][1], limit=100) if labels else _candidate_description(candidate)),
                 value=str(index),
             )
             for index, candidate in enumerate(self._candidates)
         ]
-        select = discord.ui.Select(
-            placeholder="Chọn đúng địa điểm" if locale == "vi" else "Choose the exact location",
-            min_values=1,
-            max_values=1,
-            options=options,
-        )
-        select.callback = self._select_candidate
-        self.add_item(select)
+        hint = placeholder or ("Chọn đúng địa điểm" if locale == "vi" else "Choose the exact location")
+        pages = (len(options) + 24) // 25
+        for page, offset in enumerate(range(0, len(options), 25), 1):
+            select = discord.ui.Select(
+                placeholder=hint if pages == 1 else f"{hint[:135]} ({page}/{pages})",
+                min_values=1, max_values=1, options=options[offset:offset + 25],
+            )
+            async def select_candidate(interaction: discord.Interaction, item=select) -> None:
+                await self._select_candidate(interaction, item)
+            select.callback = select_candidate
+            self.add_item(select)
         if lifecycle_controller is not None:
             lifecycle_controller.track_view(self)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if int(getattr(getattr(interaction, "user", None), "id", 0)) != self._expected_user_id:
+            if self._retryable:
+                # Do not spam the public channel on unsolicited clicks.
+                await interaction.response.defer()
+                return False
             await interaction.response.send_message(
                 "Bảng chọn này thuộc về người dùng khác." if self._locale == "vi" else "This selector belongs to another user.",
                 ephemeral=True,
@@ -344,21 +364,65 @@ class LocationSelectionView(discord.ui.View):
             pass
         return True
 
-    async def _select_candidate(self, interaction: discord.Interaction) -> None:
+    async def _select_candidate(self, interaction: discord.Interaction, item: discord.ui.Select | None = None) -> None:
         if not await self.interaction_check(interaction):
             return
-        selected = getattr(self.children[0], "values", ())
-        if not selected:
-            selected = (getattr(interaction, "data", {}) or {}).get("values", ())
+        if self.running or self.is_finished() or (
+            self.channel_id is not None and getattr(interaction, "channel_id", None) != self.channel_id
+        ) or (self.message is not None and getattr(getattr(interaction, "message", None), "id", None) != self.message.id):
+            if not interaction.response.is_done():
+                await interaction.response.defer()
+            return
+        item = item if item is not None else self.children[0]
+        selected = (getattr(interaction, "data", {}) or {}).get("values") or item.values
         try:
+            if len(selected) != 1 or selected[0] not in {option.value for option in item.options}:
+                raise ValueError("Invalid candidate ID")
             candidate = self._candidates[int(selected[0])]
         except (IndexError, TypeError, ValueError):
+            if self._retryable:
+                await interaction.response.defer()
+                return
             await interaction.response.send_message(
                 "Không nhận diện được lựa chọn. Hãy chạy lệnh lại." if self._locale == "vi" else "That selection was invalid. Please run the command again.",
                 ephemeral=True,
                 allowed_mentions=NO_MENTIONS,
             )
             self.stop()
+            return
+        if self._retryable:
+            self.running = True  # Claim before first await.
+            self.idle.clear()
+            try:
+                if not await self._pass_gates(interaction):
+                    return
+                await interaction.response.defer(thinking=False, ephemeral=False)
+                for select in self.children:
+                    select.disabled = True
+                message = self.message or interaction.message
+                await message.edit(view=self, allowed_mentions=NO_MENTIONS)
+                self.succeeded = bool(await self._handler(interaction, candidate))
+                if self.succeeded:
+                    self.stop()
+                    try:
+                        await message.delete()
+                        log.info("SELECT_MESSAGE_CLEANUP message_id=%s deleted=true", message.id)
+                    except discord.HTTPException:
+                        await message.edit(view=None, allowed_mentions=NO_MENTIONS)
+                        log.info("SELECT_MESSAGE_CLEANUP message_id=%s deleted=false edited=true", message.id)
+            except Exception:
+                log.exception("Location selector callback failed")
+            finally:
+                self.running = False
+                try:
+                    if not self.is_finished() and not self.succeeded and self.children[0].disabled:
+                        for select in self.children:
+                            select.disabled = False
+                        await (self.message or interaction.message).edit(view=self, allowed_mentions=NO_MENTIONS)
+                except discord.HTTPException:
+                    log.warning("Location selector could not be re-enabled")
+                finally:
+                    self.idle.set()
             return
         if not await self._pass_gates(interaction):
             self.stop()

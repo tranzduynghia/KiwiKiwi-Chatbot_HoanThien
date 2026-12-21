@@ -1,77 +1,57 @@
-"""Short-lived, author-only selection for /ask's verified location candidates."""
+"""Bind an /ask continuation to the selector shared with /weather."""
 from __future__ import annotations
+
+import asyncio
+import logging
 
 import discord
 
 from app.features.chat.ask_normalization import AskPlan
+from app.features.weather.commands import LocationSelectionView
+from app.features.world_time.geography import zone_city
 
+log = logging.getLogger(__name__)
 NO_MENTIONS = discord.AllowedMentions.none()
 
 
-class AskLocationView(discord.ui.View):
-    def __init__(self, plan: AskPlan, owner_id: int, timeout: float) -> None:
-        super().__init__(timeout=timeout)
-        self.question = plan.question
-        self.owner_id = owner_id
-        self.selected: int | None = None
-        self._claimed = False
-        labels = plan.zones or tuple(
-            ", ".join(dict.fromkeys(part for part in (c.name, c.admin, c.country) if part))
-            for c in plan.candidates
-        )
-        self.select = discord.ui.Select(
-            placeholder=self.question.message("Chọn địa điểm hoặc múi giờ", "Choose a location or timezone"),
-            options=[discord.SelectOption(label=label[:100], value=str(index)) for index, label in enumerate(labels)],
-        )
-        self.select.callback = self._select_location
-        self.add_item(self.select)
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id == self.owner_id and not self._claimed and not self.is_finished():
-            return True
-        await interaction.response.send_message(
-            self.question.message("Menu này không còn khả dụng cho bạn.", "This menu is not available to you."),
-            ephemeral=True, allowed_mentions=NO_MENTIONS,
-        )
-        return False
-
-    async def _select_location(self, interaction: discord.Interaction) -> None:
-        # Claim before the first await so a double-click cannot claim a second target.
-        values = self.select.values
-        if self._claimed or self.is_finished() or len(values) != 1:
-            return
-        allowed = {option.value for option in self.select.options}
-        if values[0] not in allowed:
-            return
-        self._claimed = True
-        try:
-            await interaction.response.edit_message(
-                content=self.question.message("Đã chọn. Đang tra cứu…", "Selected. Looking it up…"),
-                view=None, allowed_mentions=NO_MENTIONS,
-            )
-        except discord.HTTPException:
-            self._claimed = False
-            return
-        self.selected = int(values[0])
-        self.stop()
-
-
-async def choose_ask_location(interaction: discord.Interaction, plan: AskPlan, *, timeout: float) -> int | None:
-    view = AskLocationView(plan, interaction.user.id, timeout)
-    message = await interaction.followup.send(
-        plan.question.message("Bạn chọn địa điểm hoặc múi giờ muốn tra cứu nhé.",
-                              "Please choose the location or timezone you meant."),
-        view=view, wait=True, allowed_mentions=NO_MENTIONS,
+async def choose_ask_location(
+    interaction, plan: AskPlan, *, timeout: float, handler, labels=None,
+    lifecycle_controller=None, maintenance_gate=None, tos_gate=None,
+) -> None:
+    question = plan.question
+    title = question.message("📍 Có nhiều địa điểm. Hãy chọn kết quả chính xác:",
+                             "📍 Multiple locations match. Choose the exact location:")
+    placeholder = question.message("Chọn địa điểm hoặc múi giờ", "Choose a location or timezone")
+    expired_text = question.message("Menu đã hết hạn.", "The selector has expired.")
+    if labels:
+        title, placeholder, expired_text, options = labels
+    else:
+        options = tuple((zone_city(zone), zone) for zone in plan.zones)
+    view = LocationSelectionView(
+        candidates=plan.zones or plan.candidates, expected_user_id=interaction.user.id,
+        handler=handler, locale="vi" if question.original_language.startswith("vi") else "en",
+        public_result=True, retryable=True, timeout=timeout,
+        labels=options, placeholder=placeholder, channel_id=getattr(interaction, "channel_id", None),
+        lifecycle_controller=lifecycle_controller, maintenance_gate=maintenance_gate, tos_gate=tos_gate,
     )
-    expired = await view.wait()
-    if expired:
+    try:
+        view.message = await interaction.followup.send(
+            title, view=view, wait=True, ephemeral=False, allowed_mentions=NO_MENTIONS,
+        )
+        log.info("LOCATION_SELECT_CREATED id=%s", plan.request_id)
         try:
-            await message.edit(
-                content=plan.question.message("Menu đã hết hạn. Hãy chạy lại /ask để chọn địa điểm.",
-                                              "The menu expired. Run /ask again to choose a location."),
-                view=None, allowed_mentions=NO_MENTIONS,
-            )
-        except discord.HTTPException:
-            pass
-        return None
-    return view.selected
+            await asyncio.wait_for(view.wait(), timeout=timeout)
+        except TimeoutError:
+            view.stop()
+        await view.idle.wait()
+        if view.succeeded:
+            log.info("LOCATION_SELECT_COMPLETED id=%s", plan.request_id)
+        else:
+            log.info("LOCATION_SELECT_EXPIRED id=%s", plan.request_id)
+            await view.message.edit(content=expired_text, view=None, allowed_mentions=NO_MENTIONS)
+    except discord.HTTPException:
+        if view.message is None:
+            raise
+        log.warning("Location selector expiry edit failed id=%s", plan.request_id)
+    finally:
+        view.stop()
