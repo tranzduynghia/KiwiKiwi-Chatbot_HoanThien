@@ -17,13 +17,14 @@ from google.genai import types
 
 from app.core.concurrency import DynamicSemaphore, UserLockManager
 from app.core.errors import UserError
+from app.core.gemini_routing import FailureKind
 from app.core.settings import PACIFIC_TZ
 from app.core.utils import chunk_text, clean_title
 from app.features.chat.attachments import read_attachment
 from app.features.chat.ask_location_view import choose_ask_location
-from app.features.chat.ask_normalization import fallback_is_english, looks_like_live_lookup
+from app.features.chat.ask_normalization import fallback_is_english, fallback_normalized_ask, looks_like_live_lookup
 from app.features.chat.cooldown import UserCooldownTracker
-from app.features.chat.gemini_service import GeminiChatService
+from app.features.chat.gemini_service import GeminiChatService, NormalizationFailure
 from app.features.chat.parser import ParsedResponse, explain_error, parse_response
 from app.features.config.repository import ConfigRepository
 from app.features.models.cooldown import ModelCooldownTracker
@@ -309,9 +310,11 @@ def register_chat_commands(
         model_id = (model or "auto").strip() or "auto"
         lock = None
         question = None
+        normalization_failure: NormalizationFailure | None = None
 
         async def localize_error(message: str) -> str:
-            if question is None or question.intent == "other" or question.original_language.split("-")[0] in {"en", "vi"}:
+            if (question is None or question.intent == "other" or normalization_failure is not None
+                    or question.original_language.split("-")[0] in {"en", "vi"}):
                 return message
             try:
                 async with asyncio.timeout(min(3, deadline - time.monotonic())), gemini_semaphore:
@@ -369,9 +372,34 @@ def register_chat_commands(
             if cached and cached[0] > time.monotonic() and cached[1] == session_id:
                 recent, verified = cached[2:]
             async with asyncio.timeout(deadline - time.monotonic()), gemini_semaphore:
-                question = await gemini_service.normalize_ask(
-                    prompt, deadline=deadline, request_id=request_id, history=recent, verified=verified,
-                )
+                try:
+                    question = await gemini_service.normalize_ask(
+                        prompt, deadline=deadline, request_id=request_id, history=recent, verified=verified,
+                    )
+                except NormalizationFailure as exc:
+                    normalization_failure = exc
+                    question = fallback_normalized_ask(
+                        prompt, locale=str(getattr(interaction, "locale", "")), verified=verified,
+                    )
+                    log.warning(
+                        "NORMALIZATION_FALLBACK id=%s status=%s extracted_lookup=%s verified_context=%s",
+                        request_id, exc.status, bool(question and question.intent != "other"), bool(verified),
+                    )
+                    if question is None or question.intent == "other":
+                        english = fallback_is_english(prompt, str(getattr(interaction, "locale", "")))
+                        message = (
+                            "⚠️ The Gemini API quota is exhausted. Use `/weather` for live weather while the quota resets."
+                            if english and exc.status == "NORMALIZATION_QUOTA_EXHAUSTED" else
+                            "⚠️ Hạn mức Gemini đã hết. Dùng `/weather` để tra cứu thời tiết trong lúc chờ hạn mức được khôi phục."
+                            if exc.status == "NORMALIZATION_QUOTA_EXHAUSTED" else
+                            "⚠️ The AI service is currently rate-limited. Please try again later."
+                            if english and exc.status == "NORMALIZATION_RATE_LIMITED" else
+                            "⚠️ Dịch vụ AI đang bị giới hạn tần suất truy cập. Vui lòng thử lại sau."
+                            if exc.status == "NORMALIZATION_RATE_LIMITED" else
+                            "⚠️ The AI service is temporarily unavailable. Please try again later."
+                            if english else "⚠️ Dịch vụ AI tạm thời không khả dụng. Vui lòng thử lại sau."
+                        )
+                        return await _safe_followup(interaction, message, public=likely_live)
             if question is None and not ocr and (verified or likely_live):
                 english = fallback_is_english(prompt, str(getattr(interaction, "locale", "")))
                 return await _safe_followup(interaction, (
@@ -397,34 +425,72 @@ def register_chat_commands(
                     "legacy_english": fallback_is_english(prompt, str(getattr(interaction, "locale", ""))),
                     "allow_legacy_live": False,
                 }
-                async with asyncio.timeout(deadline - time.monotonic()), gemini_semaphore:
-                    if is_auto:
-                        resp, thinking_used, model_id, errors = await gemini_service.call_with_fallback(
-                            chain,
-                            contents,
-                            system=system_instruction,
-                            thinking_level=eff_thinking,
-                            web_search=use_web,
-                            deadline=deadline,
-                            **plan_kwargs,
-                        )
-                    else:
-                        try:
-                            resp, thinking_used = await gemini_service.call_model(
-                                model_id,
-                                contents,
-                                system=system_instruction,
-                                thinking_level=eff_thinking,
-                                web_search=use_web,
-                                deadline=deadline,
-                                **plan_kwargs,
-                            )
-                            model_cooldowns.clear_model(model_id)
-                        except (genai_errors.APIError, asyncio.TimeoutError) as exc:
-                            model_cooldowns.mark_failure(model_id, exc)
+                direct_reason = None
+                if ready_plan and ready_plan.question.intent != "other" and normalization_failure is not None:
+                    direct_reason = normalization_failure.status
+                else:
+                    try:
+                        async with asyncio.timeout(deadline - time.monotonic()), gemini_semaphore:
+                            if is_auto:
+                                resp, thinking_used, model_id, errors = await gemini_service.call_with_fallback(
+                                    chain,
+                                    contents,
+                                    system=system_instruction,
+                                    thinking_level=eff_thinking,
+                                    web_search=use_web,
+                                    deadline=deadline,
+                                    **plan_kwargs,
+                                )
+                            else:
+                                try:
+                                    resp, thinking_used = await gemini_service.call_model(
+                                        model_id,
+                                        contents,
+                                        system=system_instruction,
+                                        thinking_level=eff_thinking,
+                                        web_search=use_web,
+                                        deadline=deadline,
+                                        **plan_kwargs,
+                                    )
+                                    model_cooldowns.clear_model(model_id)
+                                except (genai_errors.APIError, asyncio.TimeoutError) as exc:
+                                    model_cooldowns.mark_failure(model_id, exc)
+                                    raise
+                    except asyncio.CancelledError:
+                        raise
+                    except (genai_errors.APIError, asyncio.TimeoutError) as exc:
+                        if (ready_plan and ready_plan.question.intent != "other"
+                                and (isinstance(exc, asyncio.TimeoutError)
+                                     or getattr(exc, "code", None) in (429, 500, 502, 503, 504))):
+                            classification = getattr(exc, "_gemini_error_classification", None)
+                            direct_reason = ("NORMALIZATION_QUOTA_EXHAUSTED"
+                                             if getattr(classification, "kind", None) is FailureKind.QUOTA
+                                             else "NORMALIZATION_RATE_LIMITED" if getattr(exc, "code", None) == 429
+                                             else "GEMINI_TIMEOUT" if isinstance(exc, asyncio.TimeoutError)
+                                             else "GEMINI_PROVIDER_ERROR")
+                            log.warning("DEGRADED_RESPONSE id=%s reason=%s stage=tool_execution", request_id,
+                                        direct_reason)
+                        else:
                             raise
+                if direct_reason is not None:
+                    log.info("DEGRADED_RESPONSE id=%s reason=%s source=verified_weather_time_services", request_id,
+                             direct_reason)
+                    resp = await gemini_service.direct_ask(ready_plan, deadline=deadline)
+                    thinking_used = None
+                    notes.append(ready_plan.question.message(
+                        "Hạn mức Gemini đã hết; kết quả dùng dữ liệu trực tiếp đã xác minh. Dùng `/weather` để tra cứu nhanh."
+                        if direct_reason == "NORMALIZATION_QUOTA_EXHAUSTED" else
+                        "Gemini không khả dụng; kết quả được lấy trực tiếp từ dịch vụ đã xác minh",
+                        "Gemini quota is exhausted; this answer uses verified live data. Use `/weather` for a direct weather lookup."
+                        if direct_reason == "NORMALIZATION_QUOTA_EXHAUSTED" else
+                        "Gemini was unavailable; live data was returned by verified services",
+                    ))
 
                 parsed = parse_response(resp)
+                weather_advisory = getattr(resp, "weather_advisory", None)
+                if weather_advisory is not None:
+                    # Keep Gemini's prose outside the deterministic metric/session text.
+                    parsed.weather_advisory = weather_advisory
                 if getattr(resp, "live_failed", False) is True:
                     raise UserError(parsed.text)
                 live_result = bool(ready_plan and ready_plan.question.intent != "other")
@@ -452,11 +518,27 @@ def register_chat_commands(
                 if live_result:
                     # One awaited message is the commit point for selector cleanup. Do not
                     # send speculative model text, intermediate embeds or partial chunks.
-                    await interaction.followup.send(
-                        content=parsed.text if len(parsed.text) <= 2000 else None,
-                        files=[] if len(parsed.text) <= 2000 else [discord.File(io.BytesIO(parsed.text.encode()), filename="lookup.txt")],
-                        ephemeral=False, wait=True, allowed_mentions=NO_MENTIONS,
-                    )
+                    advisory_embed = None
+                    if getattr(parsed, "weather_advisory", None) is not None:
+                        advisory_embed = discord.Embed()
+                        language = question.original_language.split("-", 1)[0].casefold()
+                        advisory_embed.add_field(
+                            name="💡 Lời nhắc thời tiết" if language == "vi" else "💡 Weather Advisory",
+                            value=parsed.weather_advisory.text,
+                            inline=False,
+                        )
+                    send_kwargs = {
+                        "content": parsed.text if len(parsed.text) <= 2000 else None,
+                        "files": [] if len(parsed.text) <= 2000 else [
+                            discord.File(io.BytesIO(parsed.text.encode()), filename="lookup.txt")
+                        ],
+                        "ephemeral": False,
+                        "wait": True,
+                        "allowed_mentions": NO_MENTIONS,
+                    }
+                    if advisory_embed is not None:
+                        send_kwargs["embed"] = advisory_embed
+                    await interaction.followup.send(**send_kwargs)
 
                 # Lưu lượt hội thoại kèm thông tin người dùng (username, avatar, vai trò server) vào MongoDB
                 turns = 0
@@ -508,10 +590,11 @@ def register_chat_commands(
                     verified_turns[context_key] = (time.monotonic() + 900, identity,
                                                    (*recent[-2:], ("user", prompt[:500]), ("model", parsed.text[:500])), ready_plan)
                 log.info("FINAL_RESPONSE_SENT id=%s live=%s", request_id, bool(ready_plan and ready_plan.question.intent != "other"))
-                try:
-                    usage_stats.record(model_id, True, features)
-                except Exception:
-                    log.warning("Could not record usage for delivered answer id=%s", request_id, exc_info=True)
+                if direct_reason is None:
+                    try:
+                        usage_stats.record(model_id, True, features)
+                    except Exception:
+                        log.warning("Could not record usage for delivered answer id=%s", request_id, exc_info=True)
 
 
             if plan and (plan.candidates or plan.zones):
@@ -523,7 +606,7 @@ def register_chat_commands(
                         await finish(ready)
                         return True
                     except Exception as exc:
-                        log.warning("TOOL_EXECUTION id=%s retryable_failure=%s", request_id, type(exc).__name__)
+                        log.warning("FUNCTION_CALL_FAILED id=%s retryable_failure=%s", request_id, type(exc).__name__)
                         message = question.message("Không thể hoàn tất tra cứu. Hãy chọn lại khi menu còn hiệu lực.",
                                                    "The lookup failed. Choose again while the selector is active.")
                         await _safe_followup(interaction, await localize_error(message), public=True)
@@ -532,8 +615,13 @@ def register_chat_commands(
                 selection_timeout = min(40.0, deadline - time.monotonic() - 15.0)
                 if selection_timeout <= 0:
                     raise TimeoutError
-                async with asyncio.timeout(deadline - time.monotonic()), gemini_semaphore:
-                    localized = await gemini_service.localize_selector(plan, deadline=deadline)
+                if normalization_failure is None:
+                    async with asyncio.timeout(deadline - time.monotonic()), gemini_semaphore:
+                        localized = await gemini_service.localize_selector(plan, deadline=deadline)
+                else:
+                    localized = await gemini_service.localize_selector(
+                        plan, deadline=deadline, use_model=False,
+                    )
                 await choose_ask_location(
                     interaction, plan, timeout=selection_timeout, handler=continue_lookup, labels=localized,
                     lifecycle_controller=lifecycle_controller, maintenance_gate=maintenance_gate, tos_gate=tos_gate,

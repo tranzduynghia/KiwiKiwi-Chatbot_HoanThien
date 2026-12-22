@@ -1,9 +1,4 @@
-"""Isolated Open-Meteo service with fixed endpoints and bounded in-memory state.
-
-Endpoint paths and field mappings follow the requested integration contract; external
-documentation was unavailable during implementation, so every payload is validated
-defensively and unknown/missing values remain ``None`` rather than being fabricated.
-"""
+"""Isolated Open-Meteo service with fixed endpoints and bounded in-memory state."""
 
 from __future__ import annotations
 
@@ -14,7 +9,7 @@ import re
 import secrets
 import time
 import unicodedata
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import date, datetime, timezone
 from typing import Any, Callable, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -39,7 +34,14 @@ from app.features.weather.schemas import (
     WeatherCurrent,
     WeatherDay,
     WeatherForecast,
+    WeatherHour,
     WeatherLocation,
+)
+from app.features.weather.semantics import (
+    ValueStatus,
+    WEATHER_FIELD_DICTIONARY,
+    canonicalize_weather_payload,
+    describe_wmo,
 )
 
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
@@ -52,6 +54,8 @@ FORECAST_CACHE_TTL_SECONDS = 30 * 60
 AIR_QUALITY_CACHE_TTL_SECONDS = 30 * 60
 MAX_LOCATION_QUERY_LENGTH = 100
 MAX_FORECAST_DAYS = 7
+MAX_HOURLY_ROWS_PER_LOCAL_DAY = 25
+AIR_QUALITY_MAX_HOURLY_ROWS = 2 * MAX_HOURLY_ROWS_PER_LOCAL_DAY
 MAX_RESPONSE_BODY_BYTES = 512 * 1024
 MAX_GEOCODING_NAME_LENGTH = 128
 MAX_GEOCODING_ADMIN_LENGTH = 128
@@ -63,45 +67,37 @@ DEFAULT_LOCATION_REGISTRY_SIZE = 512
 DEFAULT_WEATHER_CACHE_SIZE = 256
 DEFAULT_MAX_CONCURRENT_REQUESTS = 4
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 8.0
+DEFAULT_GEOCODING_TIMEOUT_SECONDS = 2.5
+MAX_GEOCODING_RESULTS = 25
+MAX_GEOCODING_INFLIGHT = 32
+HOURLY_WEATHER_API_FIELDS = (
+    "temperature_2m",
+    "apparent_temperature",
+    "relative_humidity_2m",
+    "precipitation_probability",
+    "precipitation",
+    "weather_code",
+    "wind_speed_10m",
+    "wind_gusts_10m",
+    "uv_index",
+)
+HOURLY_WEATHER_SEMANTICS = (
+    ("temperature", "temperature_2m", "number"),
+    ("apparent_temperature", "apparent_temperature", "number"),
+    ("humidity", "relative_humidity_2m", "number"),
+    ("precipitation_probability", "precipitation_probability", "number"),
+    ("precipitation", "precipitation", "number"),
+    ("weather_code", "weather_code", "integer"),
+    ("wind_speed", "wind_speed_10m", "number"),
+    ("wind_gusts", "wind_gusts_10m", "number"),
+    ("uv_index", "uv_index", "number"),
+)
 
 _URL_INPUT_CHARS = frozenset(":/?#[]@\\")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
-_WEATHER_CODES: dict[int, tuple[str, str]] = {
-    0: ("Trời quang", "☀️"),
-    1: ("Ít mây", "🌤️"),
-    2: ("Có mây từng đợt", "⛅"),
-    3: ("Nhiều mây", "☁️"),
-    45: ("Sương mù", "🌫️"),
-    48: ("Sương mù đóng băng", "🌫️"),
-    51: ("Mưa phùn nhẹ", "🌦️"),
-    53: ("Mưa phùn vừa", "🌦️"),
-    55: ("Mưa phùn dày", "🌧️"),
-    56: ("Mưa phùn đóng băng nhẹ", "🌧️"),
-    57: ("Mưa phùn đóng băng dày", "🌧️"),
-    61: ("Mưa nhẹ", "🌦️"),
-    63: ("Mưa vừa", "🌧️"),
-    65: ("Mưa lớn", "🌧️"),
-    66: ("Mưa đóng băng nhẹ", "🌧️"),
-    67: ("Mưa đóng băng lớn", "🌧️"),
-    71: ("Tuyết rơi nhẹ", "🌨️"),
-    73: ("Tuyết rơi vừa", "🌨️"),
-    75: ("Tuyết rơi dày", "❄️"),
-    77: ("Hạt tuyết", "🌨️"),
-    80: ("Mưa rào nhẹ", "🌦️"),
-    81: ("Mưa rào vừa", "🌧️"),
-    82: ("Mưa rào lớn", "⛈️"),
-    85: ("Mưa tuyết nhẹ", "🌨️"),
-    86: ("Mưa tuyết lớn", "❄️"),
-    95: ("Dông", "⛈️"),
-    96: ("Dông có mưa đá nhẹ", "⛈️"),
-    99: ("Dông có mưa đá lớn", "⛈️"),
-}
-
 def describe_weather_code(code: int | None) -> tuple[str | None, str | None]:
-    """Return a known WMO-style description/emoji, without guessing unknown codes."""
-    if code is None:
-        return None, None
-    return _WEATHER_CODES.get(code, (None, None))
+    """Return a bilingual-table WMO description; unknown numeric codes remain visible."""
+    return describe_wmo(code, locale="vi")
 
 
 def default_timezone_for_location(
@@ -221,6 +217,119 @@ def _local_datetime(value: Any, tz: ZoneInfo) -> datetime | None:
     return localized
 
 
+def _local_hour_datetime(
+    value: Any,
+    tz: ZoneInfo,
+    *,
+    duplicate_ordinal: int = 0,
+    duplicate_count: int = 1,
+) -> datetime | None:
+    """Resolve provider local hourly times, retaining both real fall-back DST slots."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        return parsed.astimezone(tz)
+
+    first = parsed.replace(tzinfo=tz, fold=0)
+    second = parsed.replace(tzinfo=tz, fold=1)
+    first_valid = first.astimezone(timezone.utc).astimezone(tz).replace(tzinfo=None) == parsed
+    second_valid = second.astimezone(timezone.utc).astimezone(tz).replace(tzinfo=None) == parsed
+    if not first_valid and not second_valid:
+        return None
+    if first.utcoffset() != second.utcoffset():
+        # A provider's repeated local wall-clock label is only unambiguous when both
+        # real slots appear in its ordered series. Never guess a lone fall-back slot.
+        if duplicate_count != 2 or duplicate_ordinal not in (0, 1):
+            return None
+        return first if duplicate_ordinal == 0 else second
+    return first if first_valid else second
+
+
+def _hourly_rows(
+    canonical: Any,
+    raw_hourly: dict[str, Any],
+    raw_hourly_units: Any,
+    tz: ZoneInfo,
+) -> tuple[tuple[WeatherHour, ...], tuple[tuple[str, str], ...], bool]:
+    """Build bounded hourly DTO rows from same-index canonical provider values."""
+    count = canonical.row_count("hourly")
+    raw_times = raw_hourly.get("time")
+    timestamp_values = raw_times[:count] if isinstance(raw_times, list) else []
+    duplicate_counts = Counter(value for value in timestamp_values if isinstance(value, str))
+    duplicate_seen: Counter[str] = Counter()
+    rows: list[WeatherHour] = []
+
+    for index in range(count):
+        timestamp_item = canonical.get("hourly", "time", index)
+        raw_timestamp = timestamp_item.value if timestamp_item.status == ValueStatus.VALUE else None
+        duplicate_ordinal = duplicate_seen[raw_timestamp] if isinstance(raw_timestamp, str) else 0
+        if isinstance(raw_timestamp, str):
+            duplicate_seen[raw_timestamp] += 1
+        timestamp = _local_hour_datetime(
+            raw_timestamp,
+            tz,
+            duplicate_ordinal=duplicate_ordinal,
+            duplicate_count=duplicate_counts.get(raw_timestamp, 1) if isinstance(raw_timestamp, str) else 1,
+        )
+        values: dict[str, float | int | None] = {}
+        missing: list[str] = []
+        null: list[str] = []
+        invalid: list[str] = []
+        unsupported: list[str] = []
+        for semantic_name, _api_field, value_kind in HOURLY_WEATHER_SEMANTICS:
+            item = canonical.get("hourly", semantic_name, index)
+            if item.status == ValueStatus.VALUE:
+                values[semantic_name] = _integer(item.value) if value_kind == "integer" else _number(item.value)
+                if values[semantic_name] is None:
+                    invalid.append(semantic_name)
+            elif item.status == ValueStatus.NULL:
+                values[semantic_name] = None
+                null.append(semantic_name)
+            elif item.status == ValueStatus.MODEL_UNSUPPORTED:
+                values[semantic_name] = None
+                unsupported.append(semantic_name)
+            elif item.status == ValueStatus.INVALID:
+                values[semantic_name] = None
+                invalid.append(semantic_name)
+            else:
+                values[semantic_name] = None
+                missing.append(semantic_name)
+        rows.append(WeatherHour(
+            index=index,
+            time=timestamp,
+            temperature=values["temperature"],
+            apparent_temperature=values["apparent_temperature"],
+            humidity=values["humidity"],
+            precipitation_probability=values["precipitation_probability"],
+            precipitation=values["precipitation"],
+            weather_code=values["weather_code"],
+            wind_speed=values["wind_speed"],
+            wind_gusts=values["wind_gusts"],
+            uv_index=values["uv_index"],
+            missing_fields=tuple(missing),
+            null_fields=tuple(null),
+            invalid_fields=tuple(invalid),
+            unsupported_fields=tuple(unsupported),
+        ))
+
+    unit_map = raw_hourly_units if isinstance(raw_hourly_units, dict) else {}
+    units_list: list[tuple[str, str]] = []
+    for _semantic_name, api_field, _value_kind in HOURLY_WEATHER_SEMANTICS:
+        unit, _oversized = _bounded_provider_text(unit_map.get(api_field), 32)
+        if unit is not None:
+            units_list.append((api_field, unit))
+    units = tuple(units_list)
+    units_verified = all(field in dict(units) for field in HOURLY_WEATHER_API_FIELDS)
+    return tuple(rows), units, units_verified
+
+
 def _now_utc(now_fn: Callable[[], datetime]) -> datetime:
     now = now_fn()
     if now.tzinfo is None:
@@ -262,6 +371,9 @@ def _candidate_signature(candidate: GeocodingCandidate) -> tuple[Any, ...]:
         candidate.longitude,
         candidate.timezone,
         candidate.country_code,
+        candidate.feature_code,
+        candidate.population,
+        candidate.provider_id,
     )
 
 
@@ -275,6 +387,7 @@ class WeatherService:
         request_timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
         max_response_body_bytes: int = MAX_RESPONSE_BODY_BYTES,
         max_concurrent_requests: int = DEFAULT_MAX_CONCURRENT_REQUESTS,
+        geocoding_timeout_seconds: float = DEFAULT_GEOCODING_TIMEOUT_SECONDS,
         cache_max_entries: int = DEFAULT_WEATHER_CACHE_SIZE,
         location_registry_max_entries: int = DEFAULT_LOCATION_REGISTRY_SIZE,
         location_ttl_seconds: float = DEFAULT_LOCATION_TTL_SECONDS,
@@ -287,12 +400,14 @@ class WeatherService:
     ) -> None:
         if not isinstance(client, httpx.AsyncClient):
             raise TypeError("WeatherService requires an injected httpx.AsyncClient.")
-        if request_timeout_seconds <= 0 or max_response_body_bytes < 1 or max_concurrent_requests < 1:
+        if (request_timeout_seconds <= 0 or geocoding_timeout_seconds <= 0
+                or max_response_body_bytes < 1 or max_concurrent_requests < 1):
             raise ValueError("Weather request limits must be positive.")
         if location_registry_max_entries < 1 or location_ttl_seconds <= 0:
             raise ValueError("Location registry limits must be positive.")
         self._client = client
         self._request_timeout_seconds = float(request_timeout_seconds)
+        self._geocoding_timeout_seconds = min(float(geocoding_timeout_seconds), float(request_timeout_seconds))
         self._max_response_body_bytes = int(max_response_body_bytes)
         self._request_semaphore = asyncio.Semaphore(int(max_concurrent_requests))
         self._monotonic = monotonic_fn
@@ -316,8 +431,12 @@ class WeatherService:
         self._verified_candidates: OrderedDict[tuple[Any, ...], float] = OrderedDict()
         self._verified_candidates_lock = asyncio.Lock()
         self._verified_candidate_max_entries = max(32, int(cache_max_entries) * 10)
+        self._geocoding_inflight: OrderedDict[str, asyncio.Task[LocationSearchResult]] = OrderedDict()
+        self._geocoding_inflight_lock = asyncio.Lock()
 
-    async def _request_json(self, endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def _request_json(
+        self, endpoint: str, params: dict[str, Any], *, timeout_seconds: float | None = None,
+    ) -> dict[str, Any]:
         """Read one bounded provider response using the injected client and fixed endpoint."""
         if endpoint not in {GEOCODING_URL, FORECAST_URL, AIR_QUALITY_URL}:
             raise WeatherTransportError("Weather provider endpoint is not allowlisted.")
@@ -327,7 +446,8 @@ class WeatherService:
                     "GET",
                     endpoint,
                     params=params,
-                    timeout=self._request_timeout_seconds,
+                    timeout=(min(self._request_timeout_seconds, timeout_seconds)
+                             if timeout_seconds is not None else self._request_timeout_seconds),
                     headers={"Accept-Encoding": "identity"},
                     follow_redirects=False,
                 ) as response:
@@ -381,24 +501,103 @@ class WeatherService:
                 self._verified_candidates.popitem(last=False)
 
     async def search_location(
-        self, query: str, *, language: str = "en", country_code: str | None = None,
+        self,
+        query: str,
+        *,
+        language: str = "en",
+        country_code: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> LocationSearchResult:
-        """Search city names or postcodes through the fixed geocoding endpoint only."""
+        """Search through the fixed geocoder with a bounded timeout and coalesced requests."""
         normalized_query = _normalize_query(query)
         if not re.fullmatch(r"[a-z]{2,3}", language):
             raise WeatherInputError("Unsupported geocoding language.")
         if country_code is not None and not re.fullmatch(r"[A-Z]{2}", country_code):
             raise WeatherInputError("Invalid geocoding country code.")
+        if timeout_seconds is not None and (
+            isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(float(timeout_seconds)) or timeout_seconds <= 0
+        ):
+            raise WeatherInputError("Geocoding timeout must be positive.")
+        request_timeout = min(
+            self._geocoding_timeout_seconds,
+            float(timeout_seconds) if timeout_seconds is not None else self._geocoding_timeout_seconds,
+        )
         cache_key = f"{language}:{country_code or ''}:{normalized_query.casefold()}"
         cached = await self._geocoding_cache.get(cache_key)
         if cached is not None:
             await self._remember_candidates(cached.candidates)
             return cached
 
-        params = {"name": normalized_query, "count": 10, "language": language, "format": "json"}
+        flight_key = f"{cache_key}:{request_timeout:.3f}"
+        async with self._geocoding_inflight_lock:
+            task = self._geocoding_inflight.get(flight_key)
+            if task is None:
+                for key, pending in tuple(self._geocoding_inflight.items()):
+                    if pending.done():
+                        self._geocoding_inflight.pop(key, None)
+                if len(self._geocoding_inflight) >= MAX_GEOCODING_INFLIGHT:
+                    raise WeatherTransportError("Weather geocoding is temporarily at capacity.")
+                task = asyncio.create_task(
+                    self._search_location_uncached(
+                        cache_key, normalized_query, language, country_code, request_timeout,
+                    )
+                )
+                self._geocoding_inflight[flight_key] = task
+                task.add_done_callback(
+                    lambda completed, key=flight_key: self._schedule_flight_cleanup(key, completed)
+                )
+            else:
+                self._geocoding_inflight.move_to_end(flight_key)
+
+        # A cancelled waiter must not cancel the provider request for other waiters.
+        return await asyncio.shield(task)
+
+    def _schedule_flight_cleanup(
+        self, cache_key: str, task: asyncio.Task[LocationSearchResult],
+    ) -> None:
+        """Observe failures and remove a completed, bounded coalescing entry."""
+        try:
+            task.exception()
+        except asyncio.CancelledError:
+            pass
+
+        async def cleanup() -> None:
+            async with self._geocoding_inflight_lock:
+                if self._geocoding_inflight.get(cache_key) is task:
+                    self._geocoding_inflight.pop(cache_key, None)
+
+        try:
+            asyncio.get_running_loop().create_task(cleanup())
+        except RuntimeError:
+            pass
+
+    async def _search_location_uncached(
+        self,
+        cache_key: str,
+        normalized_query: str,
+        language: str,
+        country_code: str | None,
+        request_timeout: float,
+    ) -> LocationSearchResult:
+
+        params = {
+            "name": normalized_query,
+            "count": MAX_GEOCODING_RESULTS,
+            "language": language,
+            "format": "json",
+        }
         if country_code:
             params["countryCode"] = country_code
-        payload = await self._request_json(GEOCODING_URL, params)
+        try:
+            async with asyncio.timeout(request_timeout):
+                payload = await self._request_json(
+                    GEOCODING_URL, params, timeout_seconds=request_timeout,
+                )
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError as exc:
+            raise WeatherTimeoutError("Weather geocoding request timed out.") from exc
         # Open-Meteo omits results when a valid search has no hits.
         if "results" not in payload and not (
             set(payload) == {"generationtime_ms"} and _number(payload["generationtime_ms"]) is not None
@@ -430,6 +629,7 @@ class WeatherService:
                 timezone_name, timezone_oversized = _bounded_provider_text(
                     raw.get("timezone"), MAX_GEOCODING_TIMEZONE_LENGTH
                 )
+                feature_code, _feature_code_oversized = _bounded_provider_text(raw.get("feature_code"), 16)
                 if any(
                     (
                         name_oversized,
@@ -460,12 +660,14 @@ class WeatherService:
                         longitude=longitude,
                         timezone=timezone_name,
                         country_code=country_code,
-                        feature_code=_bounded_provider_text(raw.get("feature_code"), 16)[0],
+                        feature_code=feature_code,
                         population=population if type(population := raw.get("population")) is int
                         and 0 <= population <= 2_000_000_000 else None,
+                        provider_id=provider_id if type(provider_id := raw.get("id")) is int
+                        and 0 < provider_id <= 2_000_000_000 else None,
                     )
                 )
-                if len(normalized) == 10:
+                if len(normalized) == MAX_GEOCODING_RESULTS:
                     break
             candidates = tuple(normalized)
 
@@ -600,9 +802,11 @@ class WeatherService:
             {
                 "current": (
                     "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,"
-                    "weather_code,uv_index,precipitation,pressure_msl"
+                    "wind_gusts_10m,is_day,weather_code,uv_index,precipitation,pressure_msl"
                 ),
+                "hourly": ",".join(HOURLY_WEATHER_API_FIELDS),
                 "daily": "sunrise,sunset",
+                "forecast_days": 1,
                 "temperature_unit": resolved_unit.value,
                 "wind_speed_unit": "kmh",
                 "precipitation_unit": "mm",
@@ -615,28 +819,67 @@ class WeatherService:
             raise WeatherPayloadError("Forecast response omitted the current data object.")
         raw_daily = payload.get("daily")
         daily = raw_daily if isinstance(raw_daily, dict) else {}
-        daily_sunrise = _field_array(daily, "sunrise")
-        daily_sunset = _field_array(daily, "sunset")
-        code = _integer(raw_current.get("weather_code"))
+        canonical = canonicalize_weather_payload(
+            payload,
+            max_rows={"current": 1, "daily": 1, "hourly": MAX_HOURLY_ROWS_PER_LOCAL_DAY, "minutely_15": 0},
+        )
+
+        def current_value(name: str) -> Any:
+            item = canonical.get("current", name)
+            return item.value if item.status == ValueStatus.VALUE else None
+
+        code = _integer(current_value("weather_code"))
         description, emoji = describe_weather_code(code)
+        daily_sunrise = canonical.get("daily", "sunrise")
+        daily_sunset = canonical.get("daily", "sunset")
+        unit_fields = {
+            "temperature_2m": "temperature",
+            "apparent_temperature": "apparent_temperature",
+            "relative_humidity_2m": "humidity",
+            "wind_speed_10m": "wind_speed",
+            "wind_gusts_10m": "wind_gusts",
+            "precipitation": "precipitation",
+            "pressure_msl": "pressure_msl",
+            "uv_index": "uv_index",
+        }
+        units = tuple(
+            (field, item.unit)
+            for field, semantic_name in unit_fields.items()
+            if (item := canonical.get("current", semantic_name)).unit is not None
+        )
+        units_verified = all(field in dict(units) for field in unit_fields if field in raw_current)
+        raw_hourly = payload.get("hourly")
+        hourly, hourly_units, hourly_units_verified = _hourly_rows(
+            canonical,
+            raw_hourly if isinstance(raw_hourly, dict) else {},
+            payload.get("hourly_units"),
+            tz,
+        )
         result = WeatherCurrent(
             location_id=verified.location_id,
             timezone=timezone_name,
             unit=resolved_unit,
-            time=_local_datetime(raw_current.get("time"), tz),
-            temperature=_number(raw_current.get("temperature_2m")),
-            apparent_temperature=_number(raw_current.get("apparent_temperature")),
-            humidity=_number(raw_current.get("relative_humidity_2m")),
-            wind_speed=_number(raw_current.get("wind_speed_10m")),
+            time=_local_datetime(current_value("time"), tz),
+            temperature=_number(current_value("temperature")),
+            apparent_temperature=_number(current_value("apparent_temperature")),
+            humidity=_number(current_value("humidity")),
+            wind_speed=_number(current_value("wind_speed")),
             weather_code=code,
             weather_description=description,
             weather_emoji=emoji,
-            uv_index=_number(raw_current.get("uv_index")),
-            precipitation=_number(raw_current.get("precipitation")),
-            pressure=_number(raw_current.get("pressure_msl")),
-            sunrise=_local_datetime(daily_sunrise[0] if daily_sunrise else None, tz),
-            sunset=_local_datetime(daily_sunset[0] if daily_sunset else None, tz),
+            uv_index=_number(current_value("uv_index")),
+            precipitation=_number(current_value("precipitation")),
+            pressure=_number(current_value("pressure_msl")),
+            sunrise=_local_datetime(daily_sunrise.value if daily_sunrise.status == ValueStatus.VALUE else None, tz),
+            sunset=_local_datetime(daily_sunset.value if daily_sunset.status == ValueStatus.VALUE else None, tz),
             retrieved_at=self._retrieved_at(),
+            units=units,
+            units_verified=units_verified,
+            wind_gusts=_number(current_value("wind_gusts")),
+            is_day=(bool(current_value("is_day")) if current_value("is_day") in (0, 1) else None),
+            hourly=hourly,
+            hourly_units=hourly_units,
+            hourly_units_verified=hourly_units_verified,
         )
         await self._weather_cache.set(key, result, ttl_seconds=self._current_cache_ttl)
         return result
@@ -662,8 +905,10 @@ class WeatherService:
             {
                 "daily": (
                     "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,"
-                    "precipitation_probability_max,uv_index_max,sunrise,sunset"
+                    "precipitation_probability_max,uv_index_max,sunrise,sunset,"
+                    "wind_speed_10m_max,wind_gusts_10m_max"
                 ),
+                "hourly": ",".join(HOURLY_WEATHER_API_FIELDS),
                 "forecast_days": min(days, MAX_FORECAST_DAYS),
                 "temperature_unit": resolved_unit.value,
                 "wind_speed_unit": "kmh",
@@ -675,53 +920,82 @@ class WeatherService:
         raw_daily = payload.get("daily")
         if not isinstance(raw_daily, dict):
             raise WeatherPayloadError("Forecast response omitted the daily data object.")
-
+        canonical = canonicalize_weather_payload(
+            payload,
+            max_rows={
+                "current": 0,
+                "daily": days,
+                "hourly": days * MAX_HOURLY_ROWS_PER_LOCAL_DAY,
+                "minutely_15": 0,
+            },
+        )
+        raw_hourly = payload.get("hourly")
+        hourly, hourly_units, hourly_units_verified = _hourly_rows(
+            canonical,
+            raw_hourly if isinstance(raw_hourly, dict) else {},
+            payload.get("hourly_units"),
+            tz,
+        )
+        daily_semantics = (
+            "temperature_min", "temperature_max", "precipitation_sum", "precipitation_probability_max",
+            "uv_index_max", "wind_speed_max", "wind_gusts_max",
+        )
+        units = tuple(
+            (WEATHER_FIELD_DICTIONARY[("daily", name)].api_field, item.unit)
+            for name in daily_semantics
+            if (item := canonical.get("daily", name)).unit is not None
+        )
         raw_dates = _field_array(raw_daily, "time")[:days]
         forecast_days: list[WeatherDay] = []
         for index, raw_date in enumerate(raw_dates):
-            if not isinstance(raw_date, str):
+            day_value = canonical.get("daily", "date", index)
+            if day_value.status != ValueStatus.VALUE or not isinstance(day_value.value, str):
                 continue
             try:
-                local_date = date.fromisoformat(raw_date)
+                local_date = date.fromisoformat(day_value.value)
             except ValueError:
                 continue
-            code = _integer(_field_array(raw_daily, "weather_code")[index]) if index < len(_field_array(raw_daily, "weather_code")) else None
+
+            def daily_value(name: str) -> Any:
+                item = canonical.get("daily", name, index)
+                return item.value if item.status == ValueStatus.VALUE else None
+
+            code = _integer(daily_value("weather_code"))
             description, emoji = describe_weather_code(code)
             forecast_days.append(
                 WeatherDay(
                     date=local_date,
-                    temperature_min=_number(_field_array(raw_daily, "temperature_2m_min")[index])
-                    if index < len(_field_array(raw_daily, "temperature_2m_min"))
-                    else None,
-                    temperature_max=_number(_field_array(raw_daily, "temperature_2m_max")[index])
-                    if index < len(_field_array(raw_daily, "temperature_2m_max"))
-                    else None,
-                    precipitation_sum=_number(_field_array(raw_daily, "precipitation_sum")[index])
-                    if index < len(_field_array(raw_daily, "precipitation_sum"))
-                    else None,
-                    precipitation_probability_max=_number(
-                        _field_array(raw_daily, "precipitation_probability_max")[index]
-                    ) if index < len(_field_array(raw_daily, "precipitation_probability_max")) else None,
-                    uv_index_max=_number(_field_array(raw_daily, "uv_index_max")[index])
-                    if index < len(_field_array(raw_daily, "uv_index_max"))
-                    else None,
+                    temperature_min=_number(daily_value("temperature_min")),
+                    temperature_max=_number(daily_value("temperature_max")),
+                    precipitation_sum=_number(daily_value("precipitation_sum")),
+                    precipitation_probability_max=_number(daily_value("precipitation_probability_max")),
+                    uv_index_max=_number(daily_value("uv_index_max")),
+                    wind_speed_max=_number(daily_value("wind_speed_max")),
+                    wind_gusts_max=_number(daily_value("wind_gusts_max")),
                     weather_code=code,
                     weather_description=description,
                     weather_emoji=emoji,
-                    sunrise=_local_datetime(_field_array(raw_daily, "sunrise")[index], tz)
-                    if index < len(_field_array(raw_daily, "sunrise"))
-                    else None,
-                    sunset=_local_datetime(_field_array(raw_daily, "sunset")[index], tz)
-                    if index < len(_field_array(raw_daily, "sunset"))
-                    else None,
+                    sunrise=_local_datetime(daily_value("sunrise"), tz),
+                    sunset=_local_datetime(daily_value("sunset"), tz),
                 )
             )
+        retrieved_at = self._retrieved_at()
         result = WeatherForecast(
             location_id=verified.location_id,
             timezone=timezone_name,
             unit=resolved_unit,
             days=tuple(forecast_days[:MAX_FORECAST_DAYS]),
-            retrieved_at=self._retrieved_at(),
+            retrieved_at=retrieved_at,
+            units=units,
+            units_verified=all(
+                api_field in dict(units)
+                for api_field in (WEATHER_FIELD_DICTIONARY[("daily", name)].api_field for name in daily_semantics)
+                if api_field in raw_daily
+            ),
+            hourly=hourly,
+            hourly_units=hourly_units,
+            hourly_units_verified=hourly_units_verified,
+            reference_time=retrieved_at.astimezone(tz),
         )
         await self._weather_cache.set(key, result, ttl_seconds=self._forecast_cache_ttl)
         return result
@@ -746,7 +1020,11 @@ class WeatherService:
         raw_hourly = payload.get("hourly")
         if not isinstance(raw_hourly, dict):
             raise WeatherPayloadError("Air quality response omitted the hourly data object.")
-        raw_times = _field_array(raw_hourly, "time")
+        canonical = canonicalize_weather_payload(
+            payload,
+            max_rows={"current": 0, "daily": 0, "hourly": AIR_QUALITY_MAX_HOURLY_ROWS, "minutely_15": 0},
+        )
+        raw_times = _field_array(raw_hourly, "time")[:canonical.row_count("hourly")]
         now = _now_utc(self._now_fn)
         selected_index: int | None = None
         selected_instant: datetime | None = None
@@ -760,11 +1038,19 @@ class WeatherService:
                 selected_instant = instant
 
         def hourly_value(field: str) -> float | None:
-            values = _field_array(raw_hourly, field)
-            if selected_index is None or selected_index >= len(values):
+            if selected_index is None:
                 return None
-            return _number(values[selected_index])
+            item = canonical.get("hourly", {
+                "us_aqi": "us_aqi", "pm2_5": "pm2_5", "pm10": "pm10", "ozone": "ozone",
+            }[field], selected_index)
+            return _number(item.value) if item.status == ValueStatus.VALUE else None
 
+        hourly_units = payload.get("hourly_units")
+        units = tuple(
+            (field, item.unit)
+            for field in ("us_aqi", "pm2_5", "pm10", "ozone")
+            if (item := canonical.get("hourly", field)).unit is not None
+        )
         result = AirQuality(
             location_id=verified.location_id,
             timezone=timezone_name,
@@ -774,6 +1060,8 @@ class WeatherService:
             pm10=hourly_value("pm10"),
             ozone=hourly_value("ozone"),
             retrieved_at=self._retrieved_at(),
+            units=units,
+            units_verified=len(units) == 4,
         )
         await self._weather_cache.set(key, result, ttl_seconds=self._air_quality_cache_ttl)
         return result

@@ -203,8 +203,12 @@ def test_gemini_ai_gateway_http_options_include_optional_cloudflare_token():
     )
     options = build_gemini_http_options(settings, proxy_url="")
     assert options.base_url == settings.gemini_base_url
-    assert options.headers == {"cf-aig-authorization": "Bearer gateway-secret"}
+    assert options.headers == {
+        "cf-aig-authorization": "Bearer gateway-secret",
+        "cf-aig-max-attempts": "1",
+    }
     assert options.async_client_args["proxy"] is None
+    assert options.retry_options.attempts == 1
 
     no_token = AppSettings(
         discord_token="test-token",
@@ -213,7 +217,7 @@ def test_gemini_ai_gateway_http_options_include_optional_cloudflare_token():
     )
     no_token_options = build_gemini_http_options(no_token, proxy_url="")
     assert no_token_options.base_url == settings.gemini_base_url
-    assert no_token_options.headers is None
+    assert no_token_options.headers == {"cf-aig-max-attempts": "1"}
 
 
 @pytest.mark.asyncio

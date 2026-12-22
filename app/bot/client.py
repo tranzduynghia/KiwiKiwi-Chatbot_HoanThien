@@ -321,6 +321,7 @@ class AskBot(discord.Client):
             lifecycle_controller=getattr(c, "lifecycle_controller", None),
             maintenance_gate=getattr(c, "maintenance_gate", None),
             tos_gate=getattr(c, "tos_gate", None),
+            weather_advisor=getattr(c, "weather_advisor", None),
         )
         if getattr(c, "lifecycle_controller", None) is not None:
             config_mod.register_config_commands(
@@ -586,6 +587,9 @@ class AskBot(discord.Client):
             teardown_coros.append(weather_client.aclose())
         if hasattr(self.container, "close_drained_clients"):
             teardown_coros.append(self.container.close_drained_clients())
+        gemini_router = getattr(self.container, "gemini_router", None)
+        if gemini_router is not None:
+            teardown_coros.append(gemini_router.close())
         await asyncio.gather(*teardown_coros, return_exceptions=True)
         if self._web_server is not None:
             self._web_server.should_exit = True

@@ -2,22 +2,36 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 import pytest
 import discord
 import httpx
+from google.genai import errors as genai_errors
 from google.genai import types
 
 from app.core.errors import UserError
+from app.features.chat.ask_localization import VI
 from app.features.chat.ask_location_view import choose_ask_location
-from app.features.chat.ask_normalization import NormalizedAsk
-from app.features.chat.gemini_service import TIME_TOOL, GeminiChatService
+from app.features.chat.ask_normalization import NormalizedAsk, fallback_normalized_ask
+from app.features.chat.commands import register_chat_commands
+from app.features.chat.gemini_service import TIME_TOOL, GeminiChatService, NormalizationFailure
 from app.features.chat.parser import parse_response
 from app.features.models.cooldown import ModelCooldownTracker
-from app.features.weather.schemas import GeocodingCandidate, LocationSearchResult, WeatherLocation
+from app.features.weather.gemini_advisor import _field_metadata, _semantic_payload
+from app.features.weather.schemas import (
+    GeocodingCandidate,
+    LocationSearchResult,
+    TemperatureUnit,
+    WeatherCurrent,
+    WeatherHour,
+    WeatherLocation,
+)
 from app.features.weather.commands import LocationSelectionView
 from app.features.weather.service import WeatherService
 from app.features.world_time.geography import Geography
@@ -89,11 +103,130 @@ def build_service(candidates=()):
     return service, generate, weather, time_service
 
 
+def verified_current(*, timezone_name="Asia/Ho_Chi_Minh", hourly=()):
+    observed = datetime(2026, 12, 21, 19, 0, tzinfo=ZoneInfo(timezone_name))
+    return WeatherCurrent(
+        location_id="verified",
+        timezone=timezone_name,
+        unit=TemperatureUnit.CELSIUS,
+        time=observed,
+        temperature=36.0,
+        apparent_temperature=38.0,
+        humidity=71.0,
+        wind_speed=12.0,
+        weather_code=0,
+        weather_description="Clear sky",
+        weather_emoji="☀️",
+        uv_index=8.2,
+        precipitation=0.0,
+        pressure=1010.0,
+        sunrise=None,
+        sunset=None,
+        retrieved_at=observed,
+        units=(
+            ("temperature_2m", "°C"), ("apparent_temperature", "°C"),
+            ("relative_humidity_2m", "%"), ("wind_speed_10m", "km/h"),
+            ("wind_gusts_10m", "km/h"), ("weather_code", "wmo code"),
+            ("uv_index", ""), ("precipitation", "mm"), ("pressure_msl", "hPa"),
+        ),
+        units_verified=True,
+        wind_gusts=20.0,
+        is_day=True,
+        hourly=tuple(hourly),
+        hourly_units=(
+            ("temperature_2m", "°C"), ("apparent_temperature", "°C"),
+            ("relative_humidity_2m", "%"), ("precipitation_probability", "%"),
+            ("precipitation", "mm"), ("weather_code", "wmo code"),
+            ("wind_speed_10m", "km/h"), ("wind_gusts_10m", "km/h"), ("uv_index", "index"),
+        ) if hourly else (),
+        hourly_units_verified=bool(hourly),
+    )
+
+
+def verified_location(candidate):
+    return WeatherLocation(
+        "verified", candidate.name, candidate.admin, candidate.country,
+        candidate.latitude, candidate.longitude, candidate.timezone,
+    )
+
+
+def weather_final_response(config, current, location, language, *, invalid=None):
+    """Build a mocked output matching the existing final call's combined JSON contract."""
+    instruction = config.system_instruction
+    label_data = instruction.split("Strings: ", 1)[1].split("\n\n", 1)[0]
+    source_labels = json.loads(label_data)
+    labels = [VI.get(label, label) if language == "vi" else label for label in source_labels]
+    _payload, fields = _semantic_payload(current, None, locale=language, location=location)
+    evidence = []
+    refs = ["current.temperature", "current.uv_index"]
+    if "current.hour[1].temperature" in fields:
+        refs.append("current.hour[1].temperature")
+    for ref in refs:
+        value, unit, timestamp = fields[ref]
+        value_kind, meaning = _field_metadata(ref, value)
+        evidence.append({
+            "field": ref,
+            "value": str(value),
+            "value_kind": value_kind,
+            "meaning": meaning,
+            "unit": unit or "",
+            "timestamp": timestamp,
+        })
+    output = {
+        "labels": labels,
+        "advisory": (
+            "Trời nóng và chỉ số UV cao hôm nay; hãy ưu tiên bóng râm."
+            if language == "vi" else
+            "Hot conditions and a high UV index are present today; prefer shade."
+        ),
+        "language": language,
+        "severity": "moderate",
+        "condition_tags": ["heat", "uv"],
+        "evidence": evidence,
+    }
+    if invalid == "wrong_language":
+        output["language"] = "en" if language == "vi" else "vi"
+    elif invalid == "wrong_evidence":
+        output["evidence"][0]["timestamp"] = "2026-12-20T12:00:00+00:00"
+    return message_response(json.dumps(output, ensure_ascii=False))
+
+
+class _EnabledAskSessions:
+    enabled = True
+    ok = True
+
+    def __init__(self):
+        self.load = AsyncMock(return_value=None)
+        self.save_turn = AsyncMock(return_value=1)
+
+    @staticmethod
+    def cached_session_id(_uid):
+        return "saved-session"
+
+
+def register_test_ask(app_container, service, session_repo):
+    tree = discord.app_commands.CommandTree(discord.Client(intents=discord.Intents.none()))
+    register_chat_commands(
+        tree,
+        config_repo=app_container.config_repo,
+        model_registry=app_container.model_registry,
+        model_cooldowns=app_container.model_cooldowns,
+        gemini_service=service,
+        session_repo=session_repo,
+        usage_stats=app_container.usage_stats,
+        user_cooldowns=app_container.user_cooldowns,
+        user_locks=app_container.user_locks,
+        gemini_semaphore=app_container.gemini_semaphore,
+    )
+    return tree.get_command("ask")
+
+
 @pytest.mark.parametrize("prompt,result,candidates,expected_zone", [
     ("Mấy giờ rồi?", normalized("time", lang="vi"), (), "UTC"),
     ("What time is it?", normalized("time"), (), "UTC"),
     ("Thời tiết ở HCMC", normalized("weather", "HCMC", "Ho Chi Minh City", "VN", "vi"), (HCMC,), HCMC.timezone),
     ("Thời tiết ở TPHCM", normalized("weather", "TPHCM", "Ho Chi Minh City", "VN", "vi"), (HCMC,), HCMC.timezone),
+    ("Thời tiết ở Thành phố Hồ Chí Minh", normalized("weather", "Thành phố Hồ Chí Minh", "Ho Chi Minh City", "VN", "vi"), (HCMC,), HCMC.timezone),
     ("thoi tiet o hcm", normalized("weather", "hcm", "Ho Chi Minh City", "VN", "vi"), (HCMC,), HCMC.timezone),
     ("Weather in 東京", normalized("weather", "東京", "Tokyo", "JP"), (candidate("Tokyo", "Tokyo", "Japan", "JP", "Asia/Tokyo", 9_000_000),), "Asia/Tokyo"),
     ("東京の天気は？", normalized("weather", "東京", "Tokyo", "JP", "ja"), (candidate("Tokyo", "Tokyo", "Japan", "JP", "Asia/Tokyo", 9_000_000),), "Asia/Tokyo"),
@@ -127,13 +260,15 @@ async def test_normalize_route_and_bind_tool_calls(prompt, result, candidates, e
     assert question == result
     config = generate.await_args.kwargs["config"]
     assert config.tools is None and config.response_mime_type == "application/json"
+    assert config.automatic_function_calling.disable is True
     assert "location_original" in config.response_json_schema["required"]
     plan = await service.plan_ask(question, deadline=deadline(), request_id=1)
     assert plan.timezone == expected_zone and not plan.candidates
-    resp, _ = await service.call_model("gemini-helium", [types.Content(role="user", parts=[types.Part(text=prompt)])],
+    resp, _ = await service.call_model("gemini-3.1-flash-lite", [types.Content(role="user", parts=[types.Part(text=prompt)])],
                                        system="Policy", thinking_level=None, web_search=False,
                                        deadline=deadline(), ask_plan=plan)
     answer = parse_response(resp).text
+    assert getattr(resp, "weather_advisory", None) is None
     assert ("23°C" in answer) == wants_weather
     assert ("09:15:00" in answer) == wants_time
     if not wants_weather and not wants_time:
@@ -155,6 +290,9 @@ async def test_normalize_route_and_bind_tool_calls(prompt, result, candidates, e
         assert second_stage[-1].tools is None and second_stage[-1].response_json_schema
     if result.intent == "both":
         assert second_stage[1].tool_config.function_calling_config.allowed_function_names == ["get_current_weather"]
+    if wants_weather or wants_time:
+        assert second_stage[0].automatic_function_calling.disable is True
+        assert second_stage[0].tools is not None
 
 
 @pytest.mark.asyncio
@@ -250,7 +388,7 @@ async def test_parallel_both_calls_use_one_verified_location_and_return_both_res
         message_response("Weather and time"),
     ]
     result, _ = await service.call_model(
-        "gemini-helium", [types.Content(role="user", parts=[types.Part(text="Weather and time in New York")])],
+        "gemini-3.1-flash-lite", [types.Content(role="user", parts=[types.Part(text="Weather and time in New York")])],
         system=None, thinking_level=None, web_search=False, deadline=deadline(), ask_plan=plan,
     )
     assert "23°C" in parse_response(result).text and "09:15:00" in parse_response(result).text
@@ -268,27 +406,235 @@ async def test_weather_failure_does_not_report_unverified_model_text():
     weather.current.side_effect = TimeoutError()
     generate.side_effect = [tool_response(("get_current_weather", {"location_id": "verified"})), message_response("42 C")]
     result, _ = await service.call_model(
-        "gemini-helium", [types.Content(role="user", parts=[types.Part(text="Weather in London")])],
+        "gemini-3.1-flash-lite", [types.Content(role="user", parts=[types.Part(text="Weather in London")])],
         system=None, thinking_level=None, web_search=False, deadline=deadline(), ask_plan=plan,
     )
     assert "temporarily unavailable" in parse_response(result).text
 
 
-@pytest.mark.parametrize("failure", ["{bad json", TimeoutError()])
+def api_error(status=429, *, headers=None, provider_code="RESOURCE_EXHAUSTED", message="rate limited"):
+    response = httpx.Response(status, headers=headers or {}, json={"error": {"code": provider_code, "message": message}})
+    return genai_errors.APIError(status, {"error": {"code": provider_code, "message": message}}, response=response)
+
+
 @pytest.mark.asyncio
-async def test_failed_normalization_retries_then_uses_legacy_tools(failure, caplog):
-    service, generate, weather, _ = build_service()
-    output = failure if isinstance(failure, Exception) else message_response(failure)
-    generate.side_effect = [output, output, message_response("legacy answer")]
-    assert await service.normalize_ask("Hello", deadline=deadline(), request_id=5) is None
-    resp, _, _, _ = await service.call_with_fallback(
-        ["gemini-helium"], [types.Content(role="user", parts=[types.Part(text="Hello")])],
-        system="Policy", thinking_level=None, web_search=False, deadline=deadline(),
+async def test_normalization_429_retry_after_is_honored_and_not_a_location_error(monkeypatch):
+    service, generate, _, _ = build_service()
+    delays = []
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr("app.features.chat.gemini_service.asyncio.sleep", sleep)
+    monkeypatch.setattr("app.features.chat.gemini_service.random.uniform", lambda *_: 0.1)
+    expected = normalized("weather", "HCMC", "Ho Chi Minh City", "VN", "vi")
+    generate.side_effect = [api_error(headers={"Retry-After": "2.5", "cf-aig-request-id": "gw-test"}),
+                            message_response(expected.model_dump_json())]
+
+    result = await service.normalize_ask("weather in HCMC", deadline=deadline(), request_id=20)
+
+    assert result == expected
+    assert delays == [pytest.approx(2.6)]
+    assert generate.await_count == 2
+    assert generate.await_args_list[0].kwargs["config"].automatic_function_calling.disable is True
+
+
+@pytest.mark.asyncio
+async def test_normalization_429_without_retry_after_uses_exponential_backoff(monkeypatch):
+    service, generate, _, _ = build_service()
+    delays = []
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr("app.features.chat.gemini_service.asyncio.sleep", sleep)
+    monkeypatch.setattr("app.features.chat.gemini_service.random.uniform", lambda *_: 0.1)
+    expected = normalized("weather", "TPHCM", "Ho Chi Minh City", "VN", "vi")
+    generate.side_effect = [api_error(), api_error(), message_response(expected.model_dump_json())]
+
+    result = await service.normalize_ask("Thời tiết ở TPHCM", deadline=deadline(), request_id=21)
+
+    assert result == expected
+    assert delays == [pytest.approx(1.1), pytest.approx(2.1)]
+    assert generate.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_normalization_429_long_retry_after_skips_retry_and_keeps_provider_status(monkeypatch):
+    service, generate, _, _ = build_service()
+    monkeypatch.setattr("app.features.chat.gemini_service.random.uniform", lambda *_: 0.1)
+    generate.side_effect = api_error(headers={"Retry-After": "30"})
+
+    with pytest.raises(NormalizationFailure) as captured:
+        await service.normalize_ask("weather in HCMC", deadline=deadline(), request_id=22)
+
+    assert captured.value.status == "NORMALIZATION_RATE_LIMITED"
+    assert captured.value.http_status == 429
+    assert generate.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_gateway_429_is_classified_from_documented_gateway_error_code(monkeypatch, caplog):
+    service, generate, _, _ = build_service()
+    monkeypatch.setattr("app.features.chat.gemini_service.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("app.features.chat.gemini_service.random.uniform", lambda *_: 0.0)
+    generate.side_effect = api_error(headers={"cf-aig-request-id": "gateway-req-1"}, provider_code=2018)
+
+    with pytest.raises(NormalizationFailure) as captured:
+        await service.normalize_ask("weather in HCMC", deadline=deadline(), request_id=23)
+
+    assert captured.value.status == "NORMALIZATION_QUOTA_EXHAUSTED"
+    assert captured.value.source == "cloudflare_ai_gateway"
+    assert "source=cloudflare_ai_gateway" in caplog.text
+    assert "provider_request_id=gateway-req-1" in caplog.text
+    assert generate.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_google_rate_limit_source_is_not_guessed_without_provider_metadata(monkeypatch):
+    service, generate, _, _ = build_service()
+    monkeypatch.setattr("app.features.chat.gemini_service.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("app.features.chat.gemini_service.random.uniform", lambda *_: 0.0)
+    generate.side_effect = api_error(headers={"cf-aig-request-id": "gateway-path-1"})
+
+    with pytest.raises(NormalizationFailure) as captured:
+        await service.normalize_ask("weather in HCMC", deadline=deadline(), request_id=24)
+
+    assert captured.value.source == "gateway_path_source_unknown"
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_does_not_amplify_across_model_fallback_chain(monkeypatch):
+    service, generate, _, _ = build_service()
+    generate.side_effect = api_error()
+
+    with pytest.raises(genai_errors.APIError):
+        await service.call_with_fallback(
+            ["gemini-3.1-flash-lite", "gemini-4-hydrogen"],
+            [types.Content(role="user", parts=[types.Part(text="hello")])],
+            system=None, thinking_level=None, web_search=False, deadline=deadline(),
+        )
+
+    assert generate.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_gemini_unavailable_uses_geocoding_selector_then_direct_weather(app_container, monkeypatch):
+    service, generate, weather, _ = build_service(SPRINGFIELDS)
+    monkeypatch.setattr("app.features.chat.gemini_service.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("app.features.chat.gemini_service.random.uniform", lambda *_: 0.0)
+    generate.side_effect = api_error()
+    _, ask = _build(app_container.config_repo, None, service)
+    order = []
+    sent_kwargs = []
+    menu_message = SimpleNamespace(id=900, edit=AsyncMock(), delete=AsyncMock())
+    click_task = None
+
+    async def send(content=None, *, view=None, **kwargs):
+        nonlocal click_task
+        sent_kwargs.append(kwargs)
+        assert kwargs.get("ephemeral") is False
+        if view is not None:
+            order.append("public selector")
+            component = SimpleNamespace(
+                user=SimpleNamespace(id=42),
+                response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True),
+                data={"values": ["0"]}, message=menu_message, channel_id=2,
+            )
+            click_task = asyncio.create_task(view.children[0].callback(component))
+            return menu_message
+        order.append(content or "")
+        return menu_message
+
+    interaction = SimpleNamespace(
+        id=25, channel_id=2, user=SimpleNamespace(id=42, name="user", display_name="user", roles=[],
+                                                  display_avatar=SimpleNamespace(url="")),
+        guild=None, locale="en-US", extras={},
+        response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True),
+        followup=SimpleNamespace(send=send),
     )
-    assert parse_response(resp).text == "legacy answer"
-    assert "falling back to legacy /ask" in caplog.text
-    assert generate.await_count == 3 and generate.await_args.kwargs["config"].tools
+    await asyncio.wait_for(ask.callback(interaction, prompt="weather in Springfield"), 5)
+    assert click_task is not None
+    await click_task
+
+    assert order[0] == "public selector"
+    assert "Temperature: 23°C" in order[1]
+    assert weather.search_location.await_count == 1
+    weather.current.assert_awaited_once()
+    assert generate.await_count == 3  # Normalization attempts only; no legacy/model/tool retry.
+    assert sent_kwargs[-1].get("embed") is None
+    menu_message.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_invalid_normalization_never_falls_through_to_legacy_ask(monkeypatch, caplog):
+    service, generate, weather, _ = build_service()
+    delays = []
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr("app.features.chat.gemini_service.asyncio.sleep", sleep)
+    generate.side_effect = [message_response("{bad json")] * 3
+    with pytest.raises(NormalizationFailure) as captured:
+        await service.normalize_ask("Hello", deadline=deadline(), request_id=5)
+
+    assert captured.value.status == "NORMALIZATION_INVALID_RESPONSE"
+    assert len(delays) == 2 and delays[0] >= 1.0 and delays[1] >= 2.0
+    assert generate.await_count == 3
+    assert "NORMALIZATION_FALLBACK" in caplog.text
     weather.search_location.assert_not_awaited()
+
+
+@pytest.mark.parametrize("prompt,place,language", [
+    ("weather in HCMC", "HCMC", "en"),
+    ("Thời tiết ở TPHCM", "TPHCM", "vi"),
+    ("Thời tiết ở Thành phố Hồ Chí Minh", "Thành phố Hồ Chí Minh", "vi"),
+])
+def test_deterministic_provider_degradation_extracts_only_explicit_location(prompt, place, language):
+    fallback = fallback_normalized_ask(prompt)
+    assert fallback is not None
+    assert fallback.intent == "weather"
+    assert fallback.location_original == place
+    assert fallback.original_language == language
+    assert fallback.resolution_status == "unresolved"
+
+
+@pytest.mark.asyncio
+async def test_verified_location_is_reused_when_normalization_provider_is_unavailable():
+    service, _, weather, _ = build_service((HCMC,))
+    verified = await service.plan_ask(
+        normalized("weather", "HCMC", "Ho Chi Minh City", "VN", "en"),
+        deadline=deadline(), request_id=26,
+    )
+
+    fallback = fallback_normalized_ask("what about there?", verified=verified)
+    assert fallback is not None and fallback.uses_conversation_context
+    reused = await service.plan_ask(fallback, verified=verified, deadline=deadline(), request_id=27)
+
+    assert reused.location is verified.location
+    weather.search_location.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_reverse_translation_provider_failure_uses_deterministic_localization(caplog):
+    caplog.set_level(logging.INFO)
+    service, generate, weather, _ = build_service((LONDON,))
+    plan = await service.plan_ask(
+        normalized("weather", "Luân Đôn", "London", lang="vi"), deadline=deadline(), request_id=28,
+    )
+    weather.current.return_value = {"temperature": 31, "weather_description": "Clear sky"}
+    generate.side_effect = [tool_response(("get_current_weather", {"location_id": "verified"})),
+                            genai_errors.APIError(429, {"error": {"code": "RESOURCE_EXHAUSTED"}})]
+
+    response, _ = await service.call_model(
+        "gemini-3.1-flash-lite", [], system=None, thinking_level=None, web_search=False,
+        deadline=deadline(), ask_plan=plan,
+    )
+
+    answer = parse_response(response).text
+    assert "Thời tiết hiện tại" in answer and "31°C" in answer
+    assert "LOCALIZATION_FALLBACK" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -364,7 +710,7 @@ async def test_unsupported_geographic_tool_arguments_do_not_execute():
     plan = await service.plan_ask(normalized("both", "London", "London"), deadline=deadline(), request_id=12)
     generate.return_value = tool_response((TIME_TOOL, {"places": ["America/New_York"]}),
                                           ("get_current_weather", {"location_id": "fabricated"}))
-    resp, _ = await service.call_model("gemini-helium", [], system=None, thinking_level=None,
+    resp, _ = await service.call_model("gemini-3.1-flash-lite", [], system=None, thinking_level=None,
                                       web_search=False, deadline=deadline(), ask_plan=plan)
     assert resp.live_failed is True
     weather.current.assert_not_awaited()
@@ -379,10 +725,260 @@ async def test_localization_cannot_replace_numeric_data():
     generate.side_effect = [tool_response(("get_current_weather", {"location_id": "verified"})),
                             message_response(json.dumps({"labels": ["Luân Đôn", "Anh", "Vương quốc Anh",
                                                       "Thời tiết", "Trạng thái", "Trời quang", "Nhiệt độ 999"]}))]
-    response, _ = await service.call_model("gemini-helium", [], system=None, thinking_level=None,
+    response, _ = await service.call_model("gemini-3.1-flash-lite", [], system=None, thinking_level=None,
                                           web_search=False, deadline=deadline(), ask_plan=plan)
     answer = parse_response(response).text
     assert "Luân Đôn" in answer and "Trời quang" in answer and "31°C" in answer and "999" not in answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["vi", "en"])
+async def test_verified_weather_translation_and_advisory_share_one_existing_final_generation(language):
+    service, generate, weather, _ = build_service((LONDON,))
+    plan = await service.plan_ask(
+        normalized("weather", "London", "London", lang=language),
+        deadline=deadline(), request_id=70,
+    )
+    current_time = datetime(2026, 12, 21, 19, 0, tzinfo=ZoneInfo(LONDON.timezone))
+    current = verified_current(
+        timezone_name=LONDON.timezone,
+        hourly=(WeatherHour(
+            index=1,
+            time=current_time.replace(hour=20),
+            temperature=15.0,
+            apparent_temperature=15.0,
+            humidity=55.0,
+            precipitation_probability=20.0,
+            precipitation=0.0,
+            weather_code=0,
+            wind_speed=8.0,
+            wind_gusts=11.0,
+            uv_index=2.0,
+        ),),
+    )
+    weather.current.return_value = current
+    location = verified_location(LONDON)
+
+    async def generate_content(*, config, contents, **_kwargs):
+        if config.tools:
+            return tool_response(("get_current_weather", {"location_id": "verified"}))
+        assert config.response_json_schema["required"] == [
+            "labels", "advisory", "language", "severity", "condition_tags", "evidence",
+        ]
+        assert config.tools is None
+        return weather_final_response(config, current, location, language)
+
+    generate.side_effect = generate_content
+    response, _ = await service.call_model(
+        "gemini-3.1-flash-lite", [types.Content(role="user", parts=[types.Part(text="old history must not reach final")])],
+        system=None, thinking_level=None, web_search=False, deadline=deadline(), ask_plan=plan,
+    )
+
+    assert generate.await_count == 2  # one routed tool turn plus the existing final translation/advisory turn
+    final_call = generate.await_args_list[-1]
+    final_config = final_call.kwargs["config"]
+    assert final_config.response_mime_type == "application/json"
+    assert final_config.tools is None and final_config.tool_config is None
+    assert len(final_call.kwargs["contents"]) == 1
+    payload = json.loads(final_call.kwargs["contents"][0].parts[0].text)
+    assert payload["verified_location"]["name"] == "London"
+    assert "old history must not reach final" not in str(payload)
+    assert any(row["field"] == "current.temperature" and row["unit"] == "°C" for row in payload["fields"])
+    assert any(row["field"] == "current.weather_code" and "Clear sky" in row["meaning"] for row in payload["fields"])
+    assert payload["hourly_windows"]["next_1h"] == [1]
+    assert payload["hourly"]["rows"][0]["time"] == current_time.replace(hour=20).isoformat()
+    assert all("provider" not in key.casefold() and key != "source" for key in payload)
+
+    advisory = response.weather_advisory
+    assert advisory.language == language
+    assert advisory.severity.value == "moderate"
+    assert advisory.condition_tags == ("heat", "uv")
+    assert {item["field"] for item in advisory.evidence} == {
+        "current.temperature", "current.uv_index", "current.hour[1].temperature",
+    }
+    metrics = parse_response(response).text
+    assert "36°C" in metrics
+    assert advisory.text not in metrics
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["wrong_language", "wrong_evidence", "malformed"])
+async def test_invalid_weather_advisory_output_is_omitted_without_rule_fallback(invalid):
+    service, generate, weather, _ = build_service((LONDON,))
+    plan = await service.plan_ask(
+        normalized("weather", "London", "London", lang="en"), deadline=deadline(), request_id=71,
+    )
+    current = verified_current(timezone_name=LONDON.timezone)
+    weather.current.return_value = current
+    location = verified_location(LONDON)
+
+    async def generate_content(*, config, **_kwargs):
+        if config.tools:
+            return tool_response(("get_current_weather", {"location_id": "verified"}))
+        if invalid == "malformed":
+            return message_response("not-json")
+        return weather_final_response(config, current, location, "en", invalid=invalid)
+
+    generate.side_effect = generate_content
+    response, _ = await service.call_model(
+        "gemini-3.1-flash-lite", [], system=None, thinking_level=None, web_search=False,
+        deadline=deadline(), ask_plan=plan,
+    )
+
+    assert generate.await_count == 2
+    assert getattr(response, "weather_advisory", None) is None
+    assert "36°C" in parse_response(response).text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "language,prompt,field_name",
+    [
+        ("vi", "Thời tiết ở HCMC", "💡 Lời nhắc thời tiết"),
+        ("en", "Weather in HCMC", "💡 Weather Advisory"),
+    ],
+)
+async def test_ask_sends_verified_metrics_and_advisory_together_and_saves_once(
+    app_container, language, prompt, field_name,
+):
+    service, generate, weather, _ = build_service((HCMC,))
+    current = verified_current()
+    weather.current.return_value = current
+    location = verified_location(HCMC)
+    normalized_question = normalized("weather", "HCMC", "Ho Chi Minh City", "VN", language)
+
+    async def generate_content(*, config, contents, **_kwargs):
+        if isinstance(contents, str):
+            return message_response(normalized_question.model_dump_json())
+        if config.tools:
+            return tool_response(("get_current_weather", {"location_id": "verified"}))
+        return weather_final_response(config, current, location, language)
+
+    generate.side_effect = generate_content
+    sessions = _EnabledAskSessions()
+    ask = register_test_ask(app_container, service, sessions)
+    sent = []
+
+    async def send(content=None, **kwargs):
+        sent.append((content, kwargs))
+        return SimpleNamespace(id=500)
+
+    interaction = SimpleNamespace(
+        id=72,
+        channel_id=2,
+        user=SimpleNamespace(
+            id=42, name="user", display_name="user", roles=[], display_avatar=SimpleNamespace(url=""),
+        ),
+        guild=None,
+        locale="vi-VN" if language == "vi" else "en-US",
+        extras={},
+        response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True),
+        followup=SimpleNamespace(send=send),
+    )
+    await asyncio.wait_for(ask.callback(interaction, prompt=prompt), timeout=5)
+
+    assert len(sent) == 1
+    content, kwargs = sent[0]
+    assert "36°C" in content
+    assert kwargs["ephemeral"] is False and kwargs["wait"] is True
+    mentions = kwargs["allowed_mentions"]
+    assert mentions.everyone is False and mentions.users is False
+    assert mentions.roles is False and mentions.replied_user is False
+    embed = kwargs["embed"]
+    assert isinstance(embed, discord.Embed)
+    assert len(embed.fields) == 1
+    assert embed.fields[0].name == field_name
+    assert embed.fields[0].value == (
+        "Trời nóng và chỉ số UV cao hôm nay; hãy ưu tiên bóng râm."
+        if language == "vi" else
+        "Hot conditions and a high UV index are present today; prefer shade."
+    )
+    assert embed.fields[0].inline is False
+    assert generate.await_count == 3  # normalization, tool call, one final output; no advisor generation
+    sessions.save_turn.assert_awaited_once()
+    assert sessions.save_turn.await_args.args[2] == content
+    assert "bóng râm" not in sessions.save_turn.await_args.args[2]
+
+
+@pytest.mark.asyncio
+async def test_public_ask_selector_is_not_cleaned_when_same_final_send_fails(app_container):
+    service, generate, weather, _ = build_service(SPRINGFIELDS)
+    question = normalized(
+        "weather", "Springfield", "Springfield", lang="en", resolution_status="ambiguous",
+    )
+
+    async def generate_content(*, contents, config, **_kwargs):
+        if isinstance(contents, str):
+            return message_response(question.model_dump_json())
+        if config.tools:
+            return tool_response(("get_current_weather", {"location_id": "verified"}))
+        return message_response('{"labels": []}')
+
+    generate.side_effect = generate_content
+    _, ask = _build(app_container.config_repo, None, service)
+    menu_message = SimpleNamespace(id=901, edit=AsyncMock(), delete=AsyncMock())
+    callback_task = None
+    final_failed = False
+    menu_sent = asyncio.Event()
+
+    async def send(content=None, *, view=None, **kwargs):
+        nonlocal callback_task, final_failed
+        if view is not None:
+            component = SimpleNamespace(
+                user=SimpleNamespace(id=42),
+                response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True),
+                data={"values": ["0"]}, message=menu_message, channel_id=2,
+            )
+            callback_task = asyncio.create_task(view.children[0].callback(component))
+            menu_sent.set()
+            return menu_message
+        if content and "**Current weather" in content and not final_failed:
+            final_failed = True
+            raise RuntimeError("public final send failed")
+        return menu_message
+
+    interaction = SimpleNamespace(
+        id=73, channel_id=2,
+        user=SimpleNamespace(id=42, name="user", display_name="user", roles=[], display_avatar=SimpleNamespace(url="")),
+        guild=None, locale="en-US", extras={},
+        response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True),
+        followup=SimpleNamespace(send=send),
+    )
+    ask_task = asyncio.create_task(ask.callback(interaction, prompt="Weather in Springfield"))
+    await asyncio.wait_for(menu_sent.wait(), timeout=2)
+    assert callback_task is not None
+    await asyncio.wait_for(callback_task, timeout=2)
+
+    menu_message.delete.assert_not_awaited()
+    assert menu_message.edit.await_count >= 2  # disabled for the attempt, then restored after failed send
+    ask_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await ask_task
+
+
+@pytest.mark.asyncio
+async def test_unsupported_weather_advisory_locale_keeps_translation_only_final_schema():
+    service, generate, weather, _ = build_service((LONDON,))
+    plan = await service.plan_ask(
+        normalized("weather", "London", "London", lang="fr"), deadline=deadline(), request_id=74,
+    )
+    current = verified_current(timezone_name=LONDON.timezone)
+    weather.current.return_value = current
+
+    async def generate_content(*, config, **_kwargs):
+        if config.tools:
+            return tool_response(("get_current_weather", {"location_id": "verified"}))
+        assert set(config.response_json_schema["properties"]) == {"labels"}
+        return message_response('{"labels": []}')
+
+    generate.side_effect = generate_content
+    response, _ = await service.call_model(
+        "gemini-3.1-flash-lite", [], system=None, thinking_level=None, web_search=False,
+        deadline=deadline(), ask_plan=plan,
+    )
+
+    assert generate.await_count == 2
+    assert getattr(response, "weather_advisory", None) is None
 
 
 @pytest.mark.asyncio

@@ -9,6 +9,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import httpx
 import psutil
@@ -23,6 +24,7 @@ from app.core.cloudflare_tunnel import CloudflareTunnelService
 from app.core.concurrency import DynamicSemaphore, UserLockManager
 from app.core.database import MongoDatabaseManager
 from app.core.logging import configure_logging
+from app.core.gemini_routing import GeminiRoutingService
 from app.core.memory_watchdog import DEFAULT_RESERVE_BYTES, MemoryWatchdog
 from app.core.security import SessionTokenSigner
 from app.core.settings import AppSettings
@@ -52,6 +54,7 @@ from app.features.permissions.service import PermissionService
 from app.features.sessions.discord_lookup import DiscordUserLookupService
 from app.features.sessions.repository import SessionRepository
 from app.features.weather.repository import WeatherConfigRepository
+from app.features.weather.gemini_advisor import GeminiWeatherAdvisor
 from app.features.weather.service import WeatherService
 from app.features.world_time.geography import Geography
 from app.features.world_time.service import TimeService
@@ -80,6 +83,8 @@ class AppContainer:
     user_locks: UserLockManager
     gemini_semaphore: DynamicSemaphore
     gemini_client: Any
+    gemini_router: GeminiRoutingService
+    weather_advisor: GeminiWeatherAdvisor
     weather_http_client: httpx.AsyncClient
     weather_service: WeatherService
     weather_config_repo: WeatherConfigRepository
@@ -136,8 +141,15 @@ def build_gemini_http_options(
     kwargs: dict[str, Any] = {}
     if settings.gemini_base_url:
         kwargs["base_url"] = settings.gemini_base_url
+        headers: dict[str, str] = {}
         if settings.cf_aig_token:
-            kwargs["headers"] = {"cf-aig-authorization": f"Bearer {settings.cf_aig_token}"}
+            headers["cf-aig-authorization"] = f"Bearer {settings.cf_aig_token}"
+        hostname = (urlsplit(settings.gemini_base_url).hostname or "").lower()
+        if hostname == "gateway.ai.cloudflare.com":
+            # Prevent Gateway-side retries from multiplying the app's bounded retry policy.
+            headers["cf-aig-max-attempts"] = "1"
+        if headers:
+            kwargs["headers"] = headers
     if settings.gemini_api_version:
         kwargs["api_version"] = settings.gemini_api_version
     effective_proxy = (
@@ -164,11 +176,13 @@ def build_gemini_http_options(
         "proxy": effective_proxy or None,
         "limits": limits,
         "timeout": timeout,
+        "trust_env": False,
     }
     kwargs["async_client_args"] = {
         "proxy": effective_proxy or None,
         "limits": limits,
         "timeout": timeout,
+        "trust_env": False,
         "transport": async_transport,
     }
     return types.HttpOptions(**kwargs)
@@ -181,11 +195,41 @@ def _create_gemini_client(settings: AppSettings, proxy_url: str = "") -> Any:
     return genai.Client(api_key=settings.gemini_api_key, http_options=http_options)
 
 
+def _direct_gemini_settings(settings: AppSettings) -> AppSettings:
+    """Build a direct Google API transport config with no Gateway/WARP credentials."""
+    from dataclasses import replace
+
+    return replace(settings, gemini_base_url="", cf_aig_token="", outbound_proxy_url="")
+
+
+def _direct_fallback_configured(settings: AppSettings) -> bool:
+    """Only create Direct when an HTTPS primary Gateway and API key are configured."""
+    if (
+        not 8 <= len(settings.gemini_api_key) <= 256
+        or not settings.gemini_api_key.isprintable()
+        or not settings.gemini_base_url
+    ):
+        return False
+    try:
+        parsed = urlsplit(settings.gemini_base_url)
+        return bool(
+            parsed.scheme.casefold() == "https"
+            and parsed.hostname
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.hostname.casefold() != "generativelanguage.googleapis.com"
+        )
+    except ValueError:
+        return False
+
+
 def build_container(
     settings: AppSettings,
     *,
     gemini_client: Any = None,
     gemini_client_factory: Optional[Any] = None,
+    direct_gemini_client: Any = None,
+    direct_gemini_client_factory: Optional[Any] = None,
     start_time: Optional[float] = None,
     reserve_buffer_bytes: int = DEFAULT_RESERVE_BYTES,
     cloudflare_tunnel: Optional[CloudflareTunnelService] = None,
@@ -209,6 +253,19 @@ def build_container(
 
     if gemini_client is None:
         gemini_client = managed_gemini_factory(initial_proxy_url or None)
+
+    if direct_gemini_client is None and direct_gemini_client_factory is not None:
+        direct_gemini_client = direct_gemini_client_factory()
+    elif direct_gemini_client is None and _direct_fallback_configured(settings):
+        # This client uses the default Google endpoint, the same API key, TLS
+        # verification, and no WARP/explicit proxy or Gateway headers.
+        direct_gemini_client = _create_gemini_client(_direct_gemini_settings(settings), proxy_url="")
+
+    gemini_router = GeminiRoutingService(
+        gemini_client,
+        direct_gemini_client,
+        gateway_url=settings.gemini_base_url,
+    )
 
     db_manager = MongoDatabaseManager(uri=settings.mongodb_uri, db_name=settings.mongodb_db)
     weather_http_client = httpx.AsyncClient(
@@ -312,6 +369,7 @@ def build_container(
     # Model Gemini, phiên chat, dịch vụ hỏi đáp và giám sát
     model_cooldowns = ModelCooldownTracker()
     model_registry = ModelRegistry(gemini_client, config_repo, model_cooldowns)
+    weather_advisor = GeminiWeatherAdvisor(gemini_router, model_registry.default_text)
     session_repo = SessionRepository(db_manager, config_repo, user_locks)
     usage_stats = UsageStats()
     lifecycle_controller = LifecycleController(
@@ -329,7 +387,7 @@ def build_container(
         return await warp_service.fallback_to_direct(f"{type(exc).__name__}: {exc}")
 
     gemini_service = GeminiChatService(
-        gemini_client,
+        gemini_router.client,
         config_repo,
         model_cooldowns,
         weather_service=weather_service,
@@ -339,6 +397,7 @@ def build_container(
             weather_http_client,
         ),
         on_proxy_error=_on_gemini_proxy_error,
+        routing_service=gemini_router,
     )
 
     async def _sync_before_memory_purge() -> dict[str, int]:
@@ -473,6 +532,8 @@ def build_container(
         user_locks=user_locks,
         gemini_semaphore=gemini_semaphore,
         gemini_client=gemini_client,
+        gemini_router=gemini_router,
+        weather_advisor=weather_advisor,
         weather_http_client=weather_http_client,
         weather_service=weather_service,
         weather_config_repo=weather_config_repo,
@@ -537,6 +598,7 @@ def build_container(
             old_client = container.gemini_client
             new_client = managed_gemini_factory(new_proxy)
             container.gemini_client = new_client
+            gemini_router.set_gateway_client(new_client)
             gemini_service.set_client(new_client)
             model_registry.set_client(new_client)
             if old_client is not None and old_client is not new_client:

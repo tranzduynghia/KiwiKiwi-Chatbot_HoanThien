@@ -21,9 +21,11 @@ from app.features.weather import (
 )
 from app.features.weather.cache import BoundedTTLCache
 from app.features.weather.service import (
+    AIR_QUALITY_MAX_HOURLY_ROWS,
     AIR_QUALITY_URL,
     FORECAST_URL,
     GEOCODING_URL,
+    HOURLY_WEATHER_API_FIELDS,
     MAX_GEOCODING_ADMIN_LENGTH,
     MAX_GEOCODING_COUNTRY_CODE_LENGTH,
     MAX_GEOCODING_COUNTRY_LENGTH,
@@ -109,6 +111,35 @@ async def test_city_and_postcode_use_same_fixed_geocoder_and_preserve_ambiguity(
     assert all(str(request.url) .startswith(GEOCODING_URL) for request in requests)
     assert requests[1].url.params["name"] == "10001"
     assert "country" not in requests[1].url.params
+    assert requests[0].url.params["count"] == "25"
+
+
+@pytest.mark.asyncio
+async def test_geocoder_provider_id_feature_and_population_are_validated_and_retained():
+    def handler(_: httpx.Request) -> httpx.Response:
+        return _json_response({"results": [{
+            "id": 12345,
+            "name": "Example City",
+            "latitude": 12.5,
+            "longitude": 45.5,
+            "timezone": "Etc/GMT-3",
+            "country_code": "EX",
+            "country": "Exampleland",
+            "admin1": "Example Region",
+            "feature_code": "PPLA",
+            "population": 24680,
+        }]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = WeatherService(client)
+        result = await service.search_location("Example City")
+        candidate = result.candidates[0]
+        location = await service.register_location(candidate)
+
+    assert candidate.provider_id == 12345
+    assert candidate.feature_code == "PPLA"
+    assert candidate.population == 24680
+    assert (await service.resolve_location_id(location.location_id)) is location
 
 
 @pytest.mark.asyncio
@@ -416,6 +447,167 @@ async def test_weather_current_forecast_and_air_quality_parse_fields_missing_val
 
 
 @pytest.mark.asyncio
+async def test_current_and_forecast_request_bounded_real_hourly_rows_and_parse_units_by_index():
+    requests: list[httpx.Request] = []
+    fields = tuple(HOURLY_WEATHER_API_FIELDS)
+    hourly_units = {
+        "temperature_2m": "°C",
+        "apparent_temperature": "°C",
+        "relative_humidity_2m": "%",
+        "precipitation_probability": "%",
+        "precipitation": "mm",
+        "weather_code": "wmo code",
+        "wind_speed_10m": "km/h",
+        "wind_gusts_10m": "km/h",
+        "uv_index": "index",
+    }
+
+    def make_hourly(start_day: int, count: int):
+        return {
+            "time": [f"2026-12-{start_day + index // 24:02d}T{index % 24:02d}:00" for index in range(count)],
+            "temperature_2m": [20 + index for index in range(count)],
+            "apparent_temperature": [21 + index for index in range(count)],
+            "relative_humidity_2m": [50 + index for index in range(count)],
+            "precipitation_probability": [10 + index for index in range(count)],
+            "precipitation": [0.0 if index != 1 else None for index in range(count)],
+            "weather_code": [0 if index != 2 else None for index in range(count)],
+            "wind_speed_10m": [5 + index for index in range(count)],
+            "wind_gusts_10m": [8 + index for index in range(count)],
+            "uv_index": [2 + index for index in range(count)],
+        }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/v1/search":
+            return _json_response(_hcmc_geocoding_payload())
+        is_current = request.url.params.get("current") is not None
+        payload: dict[str, object] = {
+            "timezone": "Asia/Ho_Chi_Minh",
+            "hourly": make_hourly(19, 24 if is_current else 48),
+            "hourly_units": hourly_units,
+        }
+        if is_current:
+            payload["current"] = {"time": "2026-12-19T18:00", "temperature_2m": 32}
+            payload["daily"] = {"time": ["2026-12-19"], "sunrise": ["2026-12-19T06:00"], "sunset": ["2026-12-19T17:00"]}
+        else:
+            payload["daily"] = {
+                "time": ["2026-12-19", "2026-12-20"],
+                "temperature_2m_min": [20, 21],
+                "temperature_2m_max": [30, 31],
+            }
+        return _json_response(payload)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = WeatherService(client, now_fn=lambda: datetime(2026, 12, 19, 12, tzinfo=timezone.utc))
+        location = await _register_hcmc(service)
+        current = await service.current(location)
+        forecast = await service.forecast(location, days=2)
+
+    current_request, forecast_request = [request for request in requests if request.url.path == "/v1/forecast"]
+    assert current_request.url.params["hourly"] == ",".join(fields)
+    assert current_request.url.params["forecast_days"] == "1"
+    assert forecast_request.url.params["hourly"] == ",".join(fields)
+    assert forecast_request.url.params["forecast_days"] == "2"
+    assert len(current.hourly) == 24
+    assert len(forecast.hourly) == 48
+    assert current.hourly[1].index == 1 and current.hourly[1].time.isoformat() == "2026-12-19T01:00:00+07:00"
+    assert current.hourly[1].precipitation is None and current.hourly[1].null_fields == ("precipitation",)
+    assert current.hourly[2].weather_code is None and current.hourly[2].null_fields == ("weather_code",)
+    assert forecast.hourly[24].time.isoformat() == "2026-12-20T00:00:00+07:00"
+    assert dict(forecast.hourly_units)["temperature_2m"] == "°C"
+    assert forecast.hourly_units_verified is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "day,expected_count,expected_duplicate",
+    [
+        ("2026-10-25", 25, "2026-10-25T02:00"),
+        ("2026-03-29", 23, None),
+    ],
+)
+async def test_hourly_rows_preserve_real_dst_fall_back_and_spring_forward_day_lengths(
+    day, expected_count, expected_duplicate,
+):
+    if expected_count == 25:
+        wall_hours = ["00", "01", "02", "02", *[f"{hour:02d}" for hour in range(3, 24)]]
+    else:
+        wall_hours = ["00", "01", *[f"{hour:02d}" for hour in range(3, 24)]]
+    hourly = {
+        "time": [f"{day}T{hour}:00" for hour in wall_hours],
+        "temperature_2m": [10 + index for index in range(expected_count)],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/search":
+            return _json_response({"results": [{
+                "name": "Berlin", "country": "Germany", "latitude": 52.5, "longitude": 13.4,
+                "timezone": "Europe/Berlin",
+            }]})
+        return _json_response({
+            "timezone": "Europe/Berlin",
+            "current": {"time": f"{day}T00:00", "temperature_2m": 10},
+            "hourly": hourly,
+            "hourly_units": {"temperature_2m": "°C"},
+            "daily": {"time": [day], "sunrise": [None], "sunset": [None]},
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = WeatherService(client)
+        location = (await service.search_location("Berlin")).candidates[0]
+        registered = await service.register_location(location)
+        current = await service.current(registered)
+
+    assert len(current.hourly) == expected_count
+    local_times = [row.time.isoformat(timespec="minutes") if row.time else None for row in current.hourly]
+    if expected_duplicate is not None:
+        repeated = [value for value in local_times if value.startswith(expected_duplicate)]
+        assert len(repeated) == 2
+        assert current.hourly[2].time.utcoffset() != current.hourly[3].time.utcoffset()
+    else:
+        assert all(value != "2026-03-29T02:00+01:00" for value in local_times)
+
+
+@pytest.mark.asyncio
+async def test_air_quality_hourly_window_has_its_own_fifty_row_cap():
+    local_times = [
+        f"2026-12-{20 + index // 24:02d}T{index % 24:02d}:00"
+        for index in range(AIR_QUALITY_MAX_HOURLY_ROWS)
+    ]
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/v1/search":
+            return _json_response(_hcmc_geocoding_payload())
+        return _json_response({
+            "timezone": "Asia/Ho_Chi_Minh",
+            "hourly": {
+                "time": local_times,
+                "us_aqi": list(range(AIR_QUALITY_MAX_HOURLY_ROWS)),
+                "pm2_5": list(range(AIR_QUALITY_MAX_HOURLY_ROWS)),
+                "pm10": list(range(AIR_QUALITY_MAX_HOURLY_ROWS)),
+                "ozone": list(range(AIR_QUALITY_MAX_HOURLY_ROWS)),
+            },
+            "hourly_units": {"us_aqi": "US AQI", "pm2_5": "µg/m³", "pm10": "µg/m³", "ozone": "µg/m³"},
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = WeatherService(
+            client,
+            now_fn=lambda: datetime(2026, 12, 21, 12, tzinfo=timezone.utc),
+        )
+        location = await _register_hcmc(service)
+        air = await service.air_quality(location)
+
+    request = next(request for request in requests if request.url.path == "/v1/air-quality")
+    assert request.url.params["past_days"] == "1"
+    assert request.url.params["forecast_days"] == "1"
+    assert air.us_aqi == 43
+    assert air.time is not None and air.time.isoformat() == "2026-12-21T19:00:00+07:00"
+
+
+@pytest.mark.asyncio
 async def test_current_missing_fields_and_unknown_timezone_fail_without_zero_substitution():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/search":
@@ -442,6 +634,69 @@ async def test_current_missing_fields_and_unknown_timezone_fail_without_zero_sub
         location = await _register_hcmc(service)
         with pytest.raises(WeatherPayloadError):
             await service.current(location)
+
+
+@pytest.mark.asyncio
+async def test_actual_response_units_and_unknown_wmo_code_are_preserved_without_zero_or_unit_guessing():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/search":
+            return _json_response(_hcmc_geocoding_payload())
+        if request.url.params.get("current"):
+            return _json_response({
+                "timezone": "Asia/Ho_Chi_Minh",
+                "current": {
+                    "time": "2026-12-21T19:00", "temperature_2m": None,
+                    "apparent_temperature": 20, "relative_humidity_2m": 65,
+                    "wind_speed_10m": 12, "wind_gusts_10m": 18,
+                    "is_day": 0, "weather_code": 888, "uv_index": None,
+                    "precipitation": 0, "pressure_msl": 1008,
+                },
+                "current_units": {
+                    "temperature_2m": "°F", "apparent_temperature": "°F",
+                    "relative_humidity_2m": "%", "wind_speed_10m": "mph",
+                    "wind_gusts_10m": "mph", "precipitation": "inch", "pressure_msl": "hPa",
+                },
+                "daily": {"time": ["2026-12-21"], "sunrise": [None], "sunset": [None]},
+                "daily_units": {"sunrise": "iso8601", "sunset": "iso8601"},
+            })
+        return _json_response({
+            "timezone": "Asia/Ho_Chi_Minh",
+            "daily": {
+                "time": ["2026-12-21", "2026-12-22"],
+                "weather_code": [888, None],
+                "temperature_2m_min": [40, None],
+                "temperature_2m_max": [60],
+                "wind_speed_10m_max": [20, 30],
+                "wind_gusts_10m_max": [30, 45],
+            },
+            "daily_units": {
+                "time": "iso8601", "weather_code": "wmo code",
+                "temperature_2m_min": "°F", "temperature_2m_max": "°F",
+                "wind_speed_10m_max": "mph", "wind_gusts_10m_max": "mph",
+            },
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = WeatherService(client)
+        location = await _register_hcmc(service)
+        current = await service.current(location)
+        forecast = await service.forecast(location, days=2)
+
+    assert current.temperature is None
+    assert current.precipitation == 0
+    assert current.weather_code == 888
+    assert current.weather_description == "Unknown WMO code (888)"
+    assert current.is_day is False
+    assert dict(current.units)["wind_speed_10m"] == "mph"
+    assert dict(current.units)["precipitation"] == "inch"
+    assert current.units_verified is False  # The provider omitted one requested variable's unit.
+    assert forecast.days[0].temperature_min == 40
+    assert forecast.days[0].temperature_max == 60
+    assert forecast.days[1].temperature_min is None  # Missing/null stays missing, never shifted or set to zero.
+    assert forecast.days[1].temperature_max is None
+    assert forecast.days[1].wind_speed_max == 30
+    assert dict(forecast.units)["temperature_2m_min"] == "°F"
+    assert dict(forecast.units)["wind_speed_10m_max"] == "mph"
 
 
 @pytest.mark.asyncio
@@ -558,6 +813,54 @@ async def test_request_concurrency_is_bounded_and_service_does_not_close_injecte
         assert client.is_closed is False
 
     assert 1 < peak <= 2
+
+
+@pytest.mark.asyncio
+async def test_same_geocoding_query_is_coalesced_across_concurrent_waiters():
+    active = 0
+    calls = 0
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal active, calls
+        active += 1
+        calls += 1
+        entered.set()
+        await release.wait()
+        active -= 1
+        return _json_response({"results": [{
+            "name": request.url.params["name"], "admin1": "Region", "country": "Example",
+            "country_code": "EX", "latitude": 12.0, "longitude": 34.0, "timezone": "Etc/GMT-2",
+        }]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = WeatherService(client)
+        first = asyncio.create_task(service.search_location("Café", language="fr"))
+        await entered.wait()
+        second = asyncio.create_task(service.search_location("Cafe\u0301", language="fr"))
+        await asyncio.sleep(0)
+        release.set()
+        results = await asyncio.gather(first, second)
+
+    assert calls == 1
+    assert active == 0
+    assert results[0] == results[1]
+    assert results[0].candidates[0].provider_id is None
+
+
+@pytest.mark.asyncio
+async def test_geocoding_total_timeout_is_short_and_keeps_typed_error():
+    async def handler(_: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.1)
+        return _json_response({"results": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = WeatherService(client, geocoding_timeout_seconds=0.01)
+        started = asyncio.get_running_loop().time()
+        with pytest.raises(WeatherTimeoutError):
+            await service.search_location("Slow City")
+        assert asyncio.get_running_loop().time() - started < 0.08
 
 
 @pytest.mark.asyncio

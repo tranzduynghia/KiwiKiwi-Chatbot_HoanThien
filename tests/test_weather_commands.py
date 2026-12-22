@@ -8,6 +8,8 @@ import discord
 import pytest
 from discord import app_commands
 
+from app.features.weather.advisory import AdvisoryCode, AdvisoryMessage, Severity
+from app.features.weather import commands as weather_commands
 from app.features.weather.commands import (
     LocationSelectionView,
     MAX_EMBED_TEXT_CHARS,
@@ -24,6 +26,8 @@ from app.features.weather.schemas import (
     WeatherForecast,
     WeatherLocation,
 )
+from app.features.weather.errors import WeatherLocationError
+from app.features.weather.selection import encode_weather_location_value
 
 
 class _Response:
@@ -55,6 +59,9 @@ class _Service:
     def __init__(self, candidates: tuple[GeocodingCandidate, ...] = ()) -> None:
         self.candidates = candidates
         self.searches: list[str] = []
+        self.search_contexts: list[tuple[str, str | None]] = []
+        self.search_timeouts: list[float | None] = []
+        self.search_error: Exception | None = None
         self.registered: list[GeocodingCandidate] = []
         self.current_calls: list[tuple[WeatherLocation, Any]] = []
         self.forecast_calls: list[tuple[WeatherLocation, Any, Any]] = []
@@ -78,6 +85,12 @@ class _Service:
             sunrise=None,
             sunset=None,
             retrieved_at=datetime(2026, 12, 19, tzinfo=timezone.utc),
+            units=(
+                ("temperature_2m", "°C"), ("apparent_temperature", "°C"),
+                ("relative_humidity_2m", "%"), ("wind_speed_10m", "km/h"),
+                ("wind_gusts_10m", "km/h"), ("uv_index", ""), ("precipitation", "mm"),
+            ),
+            units_verified=True,
         )
         self.forecast_result = WeatherForecast(
             location_id="",
@@ -99,10 +112,28 @@ class _Service:
                 ),
             ),
             retrieved_at=datetime(2026, 12, 19, tzinfo=timezone.utc),
+            units=(
+                ("temperature_2m_min", "°C"), ("temperature_2m_max", "°C"),
+                ("precipitation_sum", "mm"), ("precipitation_probability_max", "%"),
+                ("uv_index_max", ""), ("wind_speed_10m_max", "km/h"),
+                ("wind_gusts_10m_max", "km/h"),
+            ),
+            units_verified=True,
         )
 
-    async def search_location(self, query: str):
+    async def search_location(
+        self,
+        query: str,
+        *,
+        language: str = "en",
+        country_code: str | None = None,
+        timeout_seconds: float | None = None,
+    ):
         self.searches.append(query)
+        self.search_contexts.append((language, country_code))
+        self.search_timeouts.append(timeout_seconds)
+        if self.search_error is not None:
+            raise self.search_error
         return SimpleNamespace(query=query, candidates=self.candidates)
 
     async def register_location(self, candidate: GeocodingCandidate) -> WeatherLocation:
@@ -120,6 +151,8 @@ class _Service:
         return location
 
     async def resolve_location_id(self, location_id: str) -> WeatherLocation:
+        if location_id not in self._locations:
+            raise WeatherLocationError("Unknown or expired location ID.")
         return self._locations[location_id]
 
     async def current(self, location: WeatherLocation, *, unit: Any):
@@ -141,6 +174,8 @@ class _Service:
             pm10=None,
             ozone=13.0,
             retrieved_at=datetime(2026, 12, 19, tzinfo=timezone.utc),
+            units=(("us_aqi", "US AQI"), ("pm2_5", "µg/m³"), ("pm10", "µg/m³"), ("ozone", "µg/m³")),
+            units_verified=True,
         )
 
 
@@ -270,12 +305,18 @@ async def test_register_weather_commands_and_weather_defers_then_uses_verified_e
 
     assert interaction.response.calls[0] == ("defer", {"thinking": True, "ephemeral": False})
     assert service.searches == ["Ho Chi Minh"]
+    assert service.registered == []
+    assert service.current_calls == []
+    assert interaction.followup.calls[0]["ephemeral"] is True
+    selection = interaction.followup.calls[0]["view"]
+    assert isinstance(selection, LocationSelectionView)
+    selected = _interaction()
+    selected.data = {"values": ["0"]}
+    await selection._select_candidate(selected)
     assert service.registered == [candidate]
     assert service.current_calls[0][0] is service.air_calls[0]
     assert service.current_calls[0][1] == "fahrenheit"
-    assert not interaction.followup.calls
-    [(action, result)] = interaction.original_calls
-    assert action == "edit"
+    [result] = [call for call in selected.followup.calls if "embed" in call]
     embed = result["embed"]
     assert "Thời tiết hiện tại" in embed.title
     assert embed.title.endswith("Ho Chi Minh City, Vietnam")
@@ -401,12 +442,19 @@ async def test_weather_both_posts_forecast_publicly_but_keeps_errors_private():
     _tree, weather, _group = _commands(service, _Repository())
     interaction = _interaction()
     await weather.callback(interaction, location="Ho Chi Minh City", view="both", unit=None)
-    assert "Thời tiết hiện tại" in interaction.original_calls[0][1]["embed"].title
-    [forecast] = interaction.followup.calls
+    selection = interaction.followup.calls[0]["view"]
+    assert isinstance(selection, LocationSelectionView)
+    assert service.current_calls == []
+    selected_interaction = _interaction()
+    selected_interaction.data = {"values": ["0"]}
+    await selection._select_candidate(selected_interaction)
+    current_result = selected_interaction.followup.calls[0]
+    assert "Thời tiết hiện tại" in current_result["embed"].title
+    forecast = selected_interaction.followup.calls[1]
     assert forecast["ephemeral"] is False
-    [day] = forecast["embed"].fields
-    assert "☁️ 19/12" in day.name and not day.inline
-    assert "Thấp / cao" in day.value and "\n🌧️ Khả năng mưa: 40% · Lượng mưa: 2.0 mm" in day.value
+    day_field = forecast["embed"].fields[0]
+    assert "☁️ 19/12" in day_field.name and not day_field.inline
+    assert "Thấp / cao" in day_field.value and "\n🌧️ Khả năng mưa: 40% · Lượng mưa: 2.0 mm" in day_field.value
 
     async def fail_forecast(*args, **kwargs):
         raise RuntimeError("provider-internal-detail")
@@ -414,14 +462,22 @@ async def test_weather_both_posts_forecast_publicly_but_keeps_errors_private():
     service.forecast = fail_forecast
     partial = _interaction()
     await weather.callback(partial, location="Ho Chi Minh City", view="both", unit=None)
-    assert "embed" in partial.original_calls[0][1]
-    [error] = partial.followup.calls
+    partial_selection = partial.followup.calls[0]["view"]
+    partial_selected = _interaction()
+    partial_selected.data = {"values": ["0"]}
+    await partial_selection._select_candidate(partial_selected)
+    assert "embed" in partial_selected.followup.calls[0]
+    error = partial_selected.followup.calls[-1]
     assert error["ephemeral"] is True and "provider-internal-detail" not in error["content"]
 
     failed = _interaction()
     await weather.callback(failed, location="Ho Chi Minh City", view="forecast", unit=None)
+    failed_selection = failed.followup.calls[0]["view"]
+    failed_selected = _interaction()
+    failed_selected.data = {"values": ["0"]}
+    await failed_selection._select_candidate(failed_selected)
     assert [action for action, _ in failed.original_calls] == ["edit", "delete"]
-    assert failed.followup.calls[0]["ephemeral"] is True
+    assert failed_selected.followup.calls[0]["ephemeral"] is True
 
 
 @pytest.mark.asyncio
@@ -537,7 +593,12 @@ async def test_weather_no_results_is_friendly_and_standalone_ignores_ask_weather
     repository.global_config["features"] = {"current": False, "forecast": False, "air_quality": False}
     _tree, weather, _group = _commands(service, repository)
     interaction = _interaction()
-    await weather.callback(interaction, location="HCMC", view="current", unit=None)
+    await weather.callback(interaction, location="Ho Chi Minh City", view="current", unit=None)
+    selection = interaction.followup.calls[0]["view"]
+    assert service.current_calls == []
+    selected = _interaction()
+    selected.data = {"values": ["0"]}
+    await selection._select_candidate(selected)
     assert service.current_calls
     assert service.air_calls
 
@@ -591,6 +652,27 @@ def test_weather_embed_construction_omits_missing_values_and_caps_forecast_field
     forecast = WeatherForecast("id", "Asia/Ho_Chi_Minh", TemperatureUnit.CELSIUS, days, datetime.now(timezone.utc))
     forecast_embed = _build_forecast_embed(location, forecast, "en")
     assert len(forecast_embed.fields) == 7
+
+
+def test_current_and_forecast_embeds_place_bilingual_advisory_after_main_metrics():
+    service = _Service()
+    location = WeatherLocation("id", "Hanoi", "Hanoi", "Vietnam", 21.0, 105.0, "Asia/Ho_Chi_Minh")
+    advisory_vi = AdvisoryMessage(
+        AdvisoryCode.HIGH_UV, Severity.MODERATE, 72, "Chỉ số UV cao theo dữ liệu hiện tại.",
+    )
+    advisory_en = AdvisoryMessage(
+        AdvisoryCode.HIGH_UV, Severity.MODERATE, 72, "The reported UV index is high.",
+    )
+
+    current_vi = _build_current_embed(location, service.current_result, None, "vi", (advisory_vi,))
+    forecast_en = _build_forecast_embed(location, service.forecast_result, "en", (advisory_en,))
+
+    assert current_vi.fields[0].name == "Điều kiện hiện tại"
+    assert current_vi.fields[1].name == "Nhận định"
+    assert advisory_vi.text in current_vi.fields[1].value
+    assert forecast_en.fields[-1].name == "Advisories"
+    assert advisory_en.text in forecast_en.fields[-1].value
+    assert all(not field.inline for field in (*current_vi.fields, *forecast_en.fields))
 
 
 def test_weather_embed_builders_bound_oversized_location_and_provider_text():
@@ -652,3 +734,106 @@ def test_weather_embed_builders_bound_oversized_location_and_provider_text():
         assert len(embed.description or "") <= 1024
         assert all(len(field.name) <= 256 and len(field.value) <= 1024 for field in embed.fields)
     assert "@everyone" not in (current_embed.description or "")
+
+
+@pytest.mark.asyncio
+async def test_weather_autocomplete_skips_short_unicode_queries_and_uses_discord_locale_without_gemini():
+    candidates = tuple(
+        _candidate(f"München {index}", "Bavaria", "Germany", 48.1 + index * 0.02, 11.5 + index * 0.02)
+        for index in range(12)
+    )
+    service = _Service(candidates)
+    _tree, weather, _group = _commands(service, _Repository())
+    autocomplete = weather._params["location"].autocomplete
+    interaction = _interaction(locale="de-DE")
+
+    assert await autocomplete(interaction, current=" \u0308 ") == []
+    assert await autocomplete(interaction, current=" 𝒜 ") == []
+    assert service.searches == []
+
+    choices = await autocomplete(interaction, current="München")
+    assert len(choices) == 8
+    assert all(len(choice.name) <= 100 and len(choice.value) <= 100 for choice in choices)
+    assert all(choice.value.startswith("wm1:") for choice in choices)
+    assert service.search_contexts == [("de", None)]
+    assert len(service.registered) == 8
+
+
+@pytest.mark.asyncio
+async def test_weather_autocomplete_runs_single_han_character_and_keeps_provider_timeout_headroom():
+    candidate = GeocodingCandidate(
+        "東", "Tokyo", "Japan", 35.68, 139.69, "Asia/Tokyo", country_code="JP",
+    )
+    service = _Service((candidate,))
+    _tree, weather, _group = _commands(service, _Repository())
+    autocomplete = weather._params["location"].autocomplete
+
+    choices = await autocomplete(_interaction(locale="ja-JP"), current="東")
+
+    assert len(choices) == 1
+    assert choices[0].name.startswith("東")
+    assert service.searches == ["東"]
+    assert service.search_contexts == [("ja", None)]
+    assert service.search_timeouts == [weather_commands.AUTOCOMPLETE_PROVIDER_TIMEOUT_SECONDS]
+    assert weather_commands.AUTOCOMPLETE_TOTAL_TIMEOUT_SECONDS <= 1.5
+
+
+@pytest.mark.asyncio
+async def test_weather_autocomplete_timeout_returns_empty_choices(monkeypatch):
+    class SlowService(_Service):
+        async def search_location(self, query: str, **kwargs):
+            self.search_timeouts.append(kwargs.get("timeout_seconds"))
+            await asyncio.sleep(0.05)
+            return await super().search_location(query, **kwargs)
+
+    service = SlowService((_candidate("Oslo", "Oslo", "Norway", 59.91, 10.75),))
+    _tree, weather, _group = _commands(service, _Repository())
+    autocomplete = weather._params["location"].autocomplete
+    monkeypatch.setattr(weather_commands, "AUTOCOMPLETE_TOTAL_TIMEOUT_SECONDS", 0.01)
+
+    assert await autocomplete(_interaction(locale="en-US"), current="Oslo") == []
+    assert service.search_timeouts == [weather_commands.AUTOCOMPLETE_PROVIDER_TIMEOUT_SECONDS]
+    assert service.registered == []
+
+
+@pytest.mark.asyncio
+async def test_autocomplete_opaque_id_bypasses_manual_selector_and_expired_id_never_falls_back_to_name():
+    candidate = _candidate("Oslo", "Oslo", "Norway", 59.91, 10.75)
+    service = _Service((candidate,))
+    _tree, weather, _group = _commands(service, _Repository())
+    autocomplete = weather._params["location"].autocomplete
+    choices = await autocomplete(_interaction(locale="en-US"), current="Oslo")
+    [choice] = choices
+
+    interaction = _interaction(locale="en-US")
+    await weather.callback(interaction, location=choice.value, view="current", unit=None)
+    assert service.searches == ["Oslo"]  # only autocomplete searched; selected ID did not search by name
+    assert len(service.current_calls) == 1
+    assert not interaction.followup.calls
+
+    expired_service = _Service((candidate,))
+    _tree, weather, _group = _commands(expired_service, _Repository(global_config={"language": "en"}))
+    expired = _interaction(locale="en-US")
+    await weather.callback(
+        expired,
+        location=encode_weather_location_value("not-registered"),
+        view="current",
+        unit=None,
+    )
+    assert expired_service.searches == []
+    assert expired_service.current_calls == []
+    assert "expired" in expired.followup.calls[0]["content"].lower()
+
+
+@pytest.mark.asyncio
+async def test_weather_provider_failure_keeps_provider_error_distinct_from_no_results():
+    from app.features.weather.errors import WeatherHTTPError
+
+    service = _Service(())
+    service.search_error = WeatherHTTPError(503)
+    _tree, weather, _group = _commands(service, _Repository(global_config={"language": "en"}))
+    interaction = _interaction(locale="en-US")
+    await weather.callback(interaction, location="Helsinki", view="current", unit=None)
+    message = interaction.followup.calls[0]["content"]
+    assert "temporarily unavailable" in message
+    assert "No relevant" not in message and "No matching" not in message

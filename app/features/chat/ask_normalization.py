@@ -129,6 +129,79 @@ def looks_like_live_lookup(prompt: str) -> bool:
     ))
 
 
+def fallback_normalized_ask(
+    prompt: str, *, locale: str = "", verified: AskPlan | None = None,
+) -> NormalizedAsk | None:
+    """Extract only explicit lookup intent/place spans when Gemini is unavailable.
+
+    This deliberately does not translate or invent a place. Geocoding remains the
+    authority for resolving the extracted span, and verified context is reused only
+    for clear deictic/date follow-ups.
+    """
+    normalized = place_key(prompt)
+    english = fallback_is_english(prompt, locale)
+    language = (locale.split("-", 1)[0].lower() if locale else "en")
+    if re.search(r"\b(?:thoi tiet|du bao|nhiet do|may gio|gio hien tai)\b", normalized):
+        language = "vi"
+    elif english:
+        language = "en"
+
+    weather = bool(re.search(
+        r"\b(?:weather|forecast|temperature|air quality|thoi tiet|du bao|nhiet do|chat luong khong khi)\b",
+        normalized,
+    ))
+    time = bool(re.search(
+        r"\b(?:time|clock|date|weekday|what day|may gio|gio hien tai|thu may|ngay hom nay)\b",
+        normalized,
+    ))
+    tomorrow = bool(re.search(r"\b(?:tomorrow|ngay mai)\b", normalized))
+
+    context_follow_up = bool(verified and re.search(
+        r"\b(?:there|downtown|same place|that city|tomorrow|today|there again|ngay mai|hom nay|o do|noi do)\b",
+        normalized,
+    ))
+    if context_follow_up and verified is not None:
+        intent = verified.question.intent
+        if weather and time:
+            intent = "both"
+        elif weather:
+            intent = "weather"
+        elif time:
+            intent = "time"
+        if intent in {"weather", "time", "both"}:
+            action = "forecast" if tomorrow and intent in {"weather", "both"} else verified.question.weather_action
+            return NormalizedAsk(
+                intent=intent, location_original=None, location_normalized=None, country_code=None,
+                needs_clarification=False, original_language=language, multiple_locations=False,
+                legal_links=False, resolution_status="resolved", location_type=verified.question.location_type,
+                uses_conversation_context=True, weather_action=action,
+                forecast_day=1 if tomorrow and intent in {"weather", "both"} else verified.question.forecast_day,
+            )
+
+    if not weather and not time:
+        return None
+    intent = "both" if weather and time else "weather" if weather else "time"
+    place_match = re.search(r"(?:\b(?:in|at|for)\s+|(?:ở|tại|cho)\s+)(?P<place>.+)$", prompt, re.IGNORECASE)
+    original = place_match.group("place").strip(" \t\r\n.,!?;:。！？") if place_match else None
+    if original and (len(original) > 100 or not original.isprintable()):
+        original = None
+
+    weather_action = None
+    forecast_day = None
+    if weather:
+        weather_action = "air_quality" if re.search(r"\b(?:air quality|chat luong khong khi)\b", normalized) else (
+            "forecast" if re.search(r"\b(?:forecast|du bao)\b", normalized) else "current"
+        )
+        forecast_day = 1 if weather_action == "forecast" and tomorrow else None
+
+    return NormalizedAsk(
+        intent=intent, location_original=original, location_normalized=original, country_code=None,
+        needs_clarification=False, original_language=language, multiple_locations=False, legal_links=False,
+        resolution_status="unresolved" if original else "missing", location_type="other",
+        weather_action=weather_action, forecast_day=forecast_day,
+    )
+
+
 def city_key(text: str) -> str:
     return place_key(text).removesuffix(" city")
 

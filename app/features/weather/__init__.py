@@ -18,6 +18,7 @@ from app.features.weather.schemas import (
     WeatherCurrent,
     WeatherDay,
     WeatherForecast,
+    WeatherHour,
     WeatherLocation,
 )
 from app.features.weather.service import (
@@ -37,6 +38,7 @@ __all__ = [
     "WeatherDay",
     "WeatherError",
     "WeatherForecast",
+    "WeatherHour",
     "WeatherHTTPError",
     "WeatherInputError",
     "WeatherLocation",

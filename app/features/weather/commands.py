@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import discord
 from discord import app_commands
 
-from app.features.weather.errors import WeatherError
+from app.features.weather.advisory import AdvisoryMessage, WeatherAdvisor, get_weather_advisories
+from app.features.weather.errors import WeatherError, WeatherInputError, WeatherLocationError
 from app.features.weather.repository import WEATHER_LANGUAGES
 from app.features.weather.schemas import (
     AirQuality,
@@ -23,46 +24,33 @@ from app.features.weather.schemas import (
     WeatherForecast,
     WeatherLocation,
 )
+from app.features.weather.selection import (
+    LOCATION_VALUE_PREFIX,
+    MAX_AUTOCOMPLETE_CHOICES,
+    decode_weather_location_value,
+    encode_weather_location_value,
+    normalize_autocomplete_query,
+    rank_weather_candidates,
+    weather_choice_labels,
+)
+from app.features.weather.semantics import WMO_DESCRIPTIONS, describe_wmo
 from app.features.weather.service import WeatherService
 
 log = logging.getLogger("gemini-bot.weather.commands")
 NO_MENTIONS = discord.AllowedMentions.none()
 MAX_EMBED_FIELDS = 25
 MAX_FORECAST_DAYS = 7
+AUTOCOMPLETE_TOTAL_TIMEOUT_SECONDS = 1.25
+AUTOCOMPLETE_PROVIDER_TIMEOUT_SECONDS = 0.8
+_GEOCODING_LANGUAGES = frozenset({
+    "af", "ar", "bg", "bn", "bs", "ca", "cs", "da", "de", "el", "en", "es", "et", "fa",
+    "fi", "fr", "he", "hi", "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "ms", "nl",
+    "no", "pl", "pt", "ro", "ru", "sk", "sl", "sq", "sr", "sv", "th", "tr", "uk", "ur",
+    "vi", "zh",
+})
 # Conservative internal aggregate text budget; not a claim about a verified platform limit.
 MAX_EMBED_TEXT_CHARS = 5000
 LOCATION_VIEW_TIMEOUT_SECONDS = 120.0
-_ENGLISH_WEATHER_CODES = {
-    0: "Clear sky",
-    1: "Mainly clear",
-    2: "Partly cloudy",
-    3: "Overcast",
-    45: "Fog",
-    48: "Depositing rime fog",
-    51: "Light drizzle",
-    53: "Moderate drizzle",
-    55: "Dense drizzle",
-    56: "Light freezing drizzle",
-    57: "Dense freezing drizzle",
-    61: "Slight rain",
-    63: "Moderate rain",
-    65: "Heavy rain",
-    66: "Light freezing rain",
-    67: "Heavy freezing rain",
-    71: "Slight snow fall",
-    73: "Moderate snow fall",
-    75: "Heavy snow fall",
-    77: "Snow grains",
-    80: "Slight rain showers",
-    81: "Moderate rain showers",
-    82: "Violent rain showers",
-    85: "Slight snow showers",
-    86: "Heavy snow showers",
-    95: "Thunderstorm",
-    96: "Thunderstorm with slight hail",
-    99: "Thunderstorm with heavy hail",
-}
-
 Locale = Literal["vi", "en"]
 SelectedCandidateHandler = Callable[
     [discord.Interaction, GeocodingCandidate], Awaitable[str]
@@ -116,6 +104,19 @@ def _number(value: float | None, suffix: str = "", *, digits: int = 1) -> str | 
     if value is None or not math.isfinite(float(value)):
         return None
     return f"{value:.{digits}f}{suffix}"
+
+
+def _api_unit(value: Any, field: str) -> str:
+    units = getattr(value, "units", ())
+    try:
+        return dict(units).get(field, "")
+    except (TypeError, ValueError):
+        return ""
+
+
+def _with_unit(value: float | None, unit: str, *, digits: int = 1) -> str | None:
+    separator = "" if unit in {"%", "°C", "°F"} else " "
+    return _number(value, f"{separator}{unit}" if unit else "", digits=digits)
 
 
 def _cap_embed_text(embed: discord.Embed) -> discord.Embed:
@@ -177,8 +178,8 @@ def _aqi_label(value: float | None, locale: Locale) -> str | None:
 
 
 def _condition(code: int | None, description: str | None, locale: Locale) -> str | None:
-    if locale == "en" and code in _ENGLISH_WEATHER_CODES:
-        return _ENGLISH_WEATHER_CODES[code]
+    if code is not None:
+        return describe_wmo(code, locale)[0]
     return description
 
 
@@ -188,13 +189,27 @@ def _add_metrics(embed: discord.Embed, title: str, metrics: list[tuple[str, str 
         embed.add_field(name=title, value="\n".join(lines), inline=False)
 
 
+def _add_advisory_field(
+    embed: discord.Embed,
+    advisories: tuple[AdvisoryMessage, ...],
+    locale: Locale,
+) -> None:
+    if not advisories:
+        return
+    title = "Nhận định" if locale == "vi" else "Advisories"
+    lines = [f"• {message.text}" for message in advisories[:2] if message.text]
+    if lines:
+        embed.add_field(name=title, value="\n".join(lines)[:1024], inline=False)
+
+
 def _build_current_embed(
     location: WeatherLocation,
     current: WeatherCurrent,
     air: AirQuality | None,
     locale: Locale,
+    advisories: tuple[AdvisoryMessage, ...] = (),
 ) -> discord.Embed:
-    unit_label = "°C" if current.unit == TemperatureUnit.CELSIUS else "°F"
+    temperature_unit = _api_unit(current, "temperature_2m")
     location_name = _location_label(location.name, location.admin, location.country)
     title = "Thời tiết hiện tại" if locale == "vi" else "Current weather"
     embed = discord.Embed(
@@ -210,22 +225,23 @@ def _build_current_embed(
         summary.append(f"{'Giờ địa phương' if vi else 'Local time'}: {time}")
     embed.description = "\n".join(summary) or None
 
-    temperature = _number(current.temperature, unit_label)
-    feels = _number(current.apparent_temperature, unit_label)
+    temperature = _with_unit(current.temperature, temperature_unit)
+    feels = _with_unit(current.apparent_temperature, _api_unit(current, "apparent_temperature"))
     thermal = " · ".join(filter(None, (temperature, f"{'cảm giác' if vi else 'feels like'} {feels}" if feels else None)))
     _add_metrics(embed, "Điều kiện hiện tại" if vi else "Current conditions", [
         ("🌡️ Nhiệt độ" if vi else "🌡️ Temperature", thermal or None),
-        ("💧 Độ ẩm" if vi else "💧 Humidity", _number(current.humidity, "%", digits=0)),
-        ("💨 Gió" if vi else "💨 Wind", _number(current.wind_speed, " km/h")),
-        ("☀️ UV", _number(current.uv_index)),
-        ("🌧️ Lượng mưa" if vi else "🌧️ Precipitation", _number(current.precipitation, " mm")),
+        ("💧 Độ ẩm" if vi else "💧 Humidity", _with_unit(current.humidity, _api_unit(current, "relative_humidity_2m"), digits=0)),
+        ("💨 Gió" if vi else "💨 Wind", _with_unit(current.wind_speed, _api_unit(current, "wind_speed_10m"))),
+        ("☀️ UV", _with_unit(current.uv_index, _api_unit(current, "uv_index"))),
+        ("🌧️ Lượng mưa" if vi else "🌧️ Precipitation", _with_unit(current.precipitation, _api_unit(current, "precipitation"))),
     ])
+    _add_advisory_field(embed, advisories, locale)
     if air is not None:
         _add_metrics(embed, "🌿 Chất lượng không khí" if vi else "🌿 Air quality", [
             ("US AQI", _aqi_label(air.us_aqi, locale)),
-            ("PM2.5", _number(air.pm2_5, " µg/m³")),
-            ("PM10", _number(air.pm10, " µg/m³")),
-            ("O₃", _number(air.ozone, " µg/m³")),
+            ("PM2.5", _with_unit(air.pm2_5, _api_unit(air, "pm2_5"))),
+            ("PM10", _with_unit(air.pm10, _api_unit(air, "pm10"))),
+            ("O₃", _with_unit(air.ozone, _api_unit(air, "ozone"))),
         ])
     _add_metrics(embed, "Mặt trời · giờ địa phương" if vi else "Sun · local time", [
         ("🌅 Bình minh" if vi else "🌅 Sunrise", _local_time(current.sunrise, current.timezone, clock_only=True)),
@@ -238,9 +254,10 @@ def _build_forecast_embed(
     location: WeatherLocation,
     forecast: WeatherForecast,
     locale: Locale,
+    advisories: tuple[AdvisoryMessage, ...] = (),
 ) -> discord.Embed:
     title = "Dự báo thời tiết" if locale == "vi" else "Weather forecast"
-    unit_label = "°C" if forecast.unit == TemperatureUnit.CELSIUS else "°F"
+    temperature_unit = _api_unit(forecast, "temperature_2m_min")
     location_name = _location_label(location.name, location.admin, location.country)
     embed = discord.Embed(title=f"{title} · {location_name}"[:256], color=0x3B9C8F)
     labels = {
@@ -254,12 +271,12 @@ def _build_forecast_embed(
         condition = _text(_condition(day.weather_code, day.weather_description, locale), limit=120)
         day_title = f"{emoji} {date_label}" + (f" · {condition}" if condition else "")
         lines: list[str] = []
-        low = _number(day.temperature_min, unit_label)
-        high = _number(day.temperature_max, unit_label)
+        low = _with_unit(day.temperature_min, temperature_unit)
+        high = _with_unit(day.temperature_max, _api_unit(forecast, "temperature_2m_max"))
         if low is not None or high is not None:
             lines.append(f"🌡️ {labels[0]}: {low or '—'} / {high or '—'}")
-        probability = _number(day.precipitation_probability_max, "%", digits=0)
-        precip = _number(day.precipitation_sum, " mm")
+        probability = _with_unit(day.precipitation_probability_max, _api_unit(forecast, "precipitation_probability_max"), digits=0)
+        precip = _with_unit(day.precipitation_sum, _api_unit(forecast, "precipitation_sum"))
         rain = " · ".join(f"{label}: {value}" for label, value in zip(labels[1:], (probability, precip)) if value is not None)
         if rain:
             lines.append(f"🌧️ {rain}")
@@ -268,6 +285,7 @@ def _build_forecast_embed(
             embed.add_field(name=day_title[:256], value=value[:1024], inline=False)
     if not days:
         embed.description = "Chưa có dữ liệu dự báo." if locale == "vi" else "Forecast data is unavailable."
+    _add_advisory_field(embed, advisories, locale)
     return _cap_embed_text(embed)
 
 
@@ -651,6 +669,17 @@ def _language_for_interaction(interaction: discord.Interaction, settings: dict[s
     return _locale(interaction, settings.get("language"), global_weather.get("language"))
 
 
+def _geocoding_language(interaction: discord.Interaction) -> str:
+    """Use a supported Discord locale language without inferring a country."""
+    raw_locale = str(
+        getattr(interaction, "locale", None)
+        or getattr(interaction, "user_locale", None)
+        or "en"
+    ).casefold().replace("_", "-")
+    language = raw_locale.split("-", 1)[0]
+    return language if re.fullmatch(r"[a-z]{2,3}", language) else "en"
+
+
 def _effective_unit(settings: dict[str, Any], global_weather: dict[str, Any], explicit: Any) -> TemperatureUnit:
     value = explicit or settings.get("unit") or global_weather.get("unit") or TemperatureUnit.CELSIUS.value
     return _unit(value)
@@ -665,26 +694,27 @@ async def _send_weather(
     unit: TemperatureUnit,
     forecast_days: int,
     locale: Locale,
+    weather_advisor: WeatherAdvisor | None = None,
 ) -> None:
     embeds: list[discord.Embed] = []
     errors: list[str] = []
     wants_current = view_mode in {"current", "both"}
     wants_forecast = view_mode in {"forecast", "both"}
+    current: WeatherCurrent | None = None
+    air: AirQuality | None = None
+    forecast: WeatherForecast | None = None
 
     if wants_current:
         try:
             current = await service.current(location, unit=unit)
         except Exception as exc:
             log.warning("Weather current request failed (%s).", type(exc).__name__)
-            current = None
             errors.append("current")
-        air = None
         if current is not None:
             try:
                 air = await service.air_quality(location)
             except Exception as exc:
                 log.info("Weather air-quality request unavailable (%s).", type(exc).__name__)
-            embeds.append(_build_current_embed(location, current, air, locale))
 
     if wants_forecast:
         try:
@@ -693,10 +723,20 @@ async def _send_weather(
                 days=max(1, min(MAX_FORECAST_DAYS, int(forecast_days))),
                 unit=unit,
             )
-            embeds.append(_build_forecast_embed(location, forecast, locale))
         except Exception as exc:
             log.warning("Weather forecast request failed (%s).", type(exc).__name__)
             errors.append("forecast")
+
+    # One shared advisor invocation for the whole slash-command invocation means
+    # /weather both can issue only one Gateway call and at most one Direct fallback.
+    advisories = (
+        await get_weather_advisories(current, forecast, locale=locale, advisor=weather_advisor, location=location)
+        if current is not None or forecast is not None else ()
+    )
+    if current is not None:
+        embeds.append(_build_current_embed(location, current, air, locale, advisories))
+    if forecast is not None:
+        embeds.append(_build_forecast_embed(location, forecast, locale, advisories))
 
     if embeds:
         await _followup_embeds(interaction, embeds)
@@ -723,6 +763,7 @@ def register_weather_commands(
     lifecycle_controller: Any = None,
     maintenance_gate: Any = None,
     tos_gate: Any = None,
+    weather_advisor: WeatherAdvisor | None = None,
 ) -> None:
     """Register `/weather` and the guild-scoped `/weatherconfig` command group."""
 
@@ -744,6 +785,7 @@ def register_weather_commands(
             unit=unit,
             forecast_days=days,
             locale=locale,
+            weather_advisor=weather_advisor,
         )
         return ""
 
@@ -764,6 +806,7 @@ def register_weather_commands(
         if not await _defer(interaction, ephemeral=False):
             return
         guild_id = _guild_id(interaction)
+        locale = _locale(interaction, None, "vi")
         try:
             guild_settings = await weather_config_repo.get_guild(guild_id) if guild_id else {}
             global_weather = await weather_config_repo.get_global()
@@ -778,16 +821,12 @@ def register_weather_commands(
             )
 
             if location is not None:
-                result = await weather_service.search_location(str(location))
-                candidates = result.candidates
-                if not candidates:
-                    await _safe_followup(
-                        interaction,
-                        "Không tìm thấy địa điểm đó. Hãy thử tên thành phố hoặc mã bưu chính khác." if locale == "vi" else "No matching location was found. Try another city name or postal code.",
-                    )
-                    return
-                if len(candidates) == 1:
-                    verified = await weather_service.register_location(candidates[0])
+                raw_location = str(location)
+                if raw_location.startswith(LOCATION_VALUE_PREFIX):
+                    location_id = decode_weather_location_value(raw_location)
+                    if location_id is None:
+                        raise WeatherLocationError("Autocomplete location ID is invalid or expired.")
+                    verified = await weather_service.resolve_location_id(location_id)
                     await _send_weather(
                         interaction,
                         service=weather_service,
@@ -796,6 +835,17 @@ def register_weather_commands(
                         unit=effective_unit,
                         forecast_days=forecast_days,
                         locale=locale,
+                        weather_advisor=weather_advisor,
+                    )
+                    return
+                result = await weather_service.search_location(
+                    raw_location, language=_geocoding_language(interaction),
+                )
+                candidates = rank_weather_candidates(raw_location, result.candidates)
+                if not candidates:
+                    await _safe_followup(
+                        interaction,
+                        "Không tìm thấy địa điểm phù hợp. Hãy thử tên thành phố hoặc mã bưu chính khác." if locale == "vi" else "No relevant location matched. Try another city name or postal code.",
                     )
                     return
                 handler = lambda selected_interaction, candidate: _weather_for_candidate(
@@ -815,10 +865,11 @@ def register_weather_commands(
                     maintenance_gate=maintenance_gate,
                     tos_gate=tos_gate,
                     public_result=True,
+                    labels=tuple((label, None) for label in weather_choice_labels(candidates)),
                 )
                 await _private_followup(
                     interaction,
-                    "Có nhiều địa điểm trùng tên. Chọn kết quả chính xác:" if locale == "vi" else "Several locations matched. Choose the exact result:",
+                    "Chọn đúng địa điểm để tiếp tục:" if locale == "vi" else "Choose the exact location to continue:",
                     view=selection,
                 )
                 return
@@ -861,14 +912,69 @@ def register_weather_commands(
                 unit=effective_unit,
                 forecast_days=forecast_days,
                 locale=locale,
+                weather_advisor=weather_advisor,
             )
         except Exception as exc:
             log.warning("Weather command failed (%s).", type(exc).__name__)
-            locale = _locale(interaction, None, "vi")
+            if isinstance(exc, WeatherLocationError):
+                message = (
+                    "Lựa chọn địa điểm đã hết hạn hoặc không hợp lệ. Hãy tìm lại địa điểm." if locale == "vi"
+                    else "That location selection is invalid or expired. Search for the location again."
+                )
+            elif isinstance(exc, WeatherInputError):
+                message = (
+                    "Tên địa điểm không hợp lệ. Hãy thử một tên ngắn hơn." if locale == "vi"
+                    else "That location query is invalid. Try a shorter name."
+                )
+            elif isinstance(exc, WeatherError):
+                # Keep the typed provider category in logs; never turn provider failure into a no-match result.
+                log.info("WEATHER_TYPED_PROVIDER_ERROR category=%s", type(exc).__name__)
+                message = (
+                    "Dịch vụ tra cứu địa điểm đang tạm thời không khả dụng. Vui lòng thử lại." if locale == "vi"
+                    else "Location lookup is temporarily unavailable. Please try again."
+                )
+            else:
+                message = (
+                    "Không thể lấy dữ liệu thời tiết lúc này. Vui lòng thử lại sau." if locale == "vi"
+                    else "Weather is temporarily unavailable. Please try again later."
+                )
             await _safe_followup(
                 interaction,
-                "Không thể lấy dữ liệu thời tiết lúc này. Vui lòng thử lại sau." if locale == "vi" else "Weather is temporarily unavailable. Please try again later.",
+                message,
             )
+
+    @weather_command.autocomplete("location")
+    async def weather_location_autocomplete(
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        query = normalize_autocomplete_query(current)
+        if query is None:
+            return []
+        try:
+            async with asyncio.timeout(AUTOCOMPLETE_TOTAL_TIMEOUT_SECONDS):
+                result = await weather_service.search_location(
+                    query,
+                    language=_geocoding_language(interaction),
+                    timeout_seconds=AUTOCOMPLETE_PROVIDER_TIMEOUT_SECONDS,
+                )
+                candidates = rank_weather_candidates(
+                    query, result.candidates, limit=MAX_AUTOCOMPLETE_CHOICES,
+                )
+                labels = weather_choice_labels(candidates)
+                choices: list[app_commands.Choice[str]] = []
+                for candidate, label in zip(candidates, labels):
+                    # The value is an app-issued opaque ID in the service's bounded registry,
+                    # not the display label or a provider ID supplied by the client.
+                    location = await weather_service.register_location(candidate)
+                    value = encode_weather_location_value(location.location_id)
+                    choices.append(app_commands.Choice(name=label[:100], value=value[:100]))
+                return choices[:MAX_AUTOCOMPLETE_CHOICES]
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.info("WEATHER_AUTOCOMPLETE_UNAVAILABLE error_type=%s", type(exc).__name__)
+            return []
 
     group = app_commands.Group(
         name="weatherconfig",
