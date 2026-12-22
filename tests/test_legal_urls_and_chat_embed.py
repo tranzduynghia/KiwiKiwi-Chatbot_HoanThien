@@ -112,6 +112,72 @@ def test_tool_triggered_answer_is_guaranteed_to_include_exact_tos_url(monkeypatc
     assert "https://exact.example.test/toslinks" in parsed.text
 
 
+def test_reply_tail_omits_overlong_grounding_url_and_caps_maximal_source_footer():
+    parsed = ParsedResponse(
+        text="Answer",
+        thoughts="",
+        sources=[("Oversized", "https://example.test/" + "x" * 1000)] + [
+            (f"Source {index}", f"https://example.test/{index}/" + "x" * 240)
+            for index in range(100)
+        ],
+        queries=["search"],
+        finish="STOP",
+        blocked=None,
+        tokens=None,
+    )
+
+    tail = chat_commands._build_reply_tail(
+        model_label="Gemini",
+        elapsed=1.0,
+        use_web=True,
+        thinking_used=None,
+        ocr=False,
+        parsed=parsed,
+        turns=1,
+        acfg={"show_sources": True},
+        notes=[],
+    )
+
+    source_lines = [line for line in tail.splitlines() if line.startswith("-# 📚 Nguồn:")]
+    assert "x" * 1000 not in tail
+    assert len(tail) <= chat_commands.MAX_REPLY_TAIL_CHARS
+    assert len(source_lines) == 1
+    assert len(source_lines[0]) <= chat_commands.MAX_SOURCE_FOOTER_CHARS
+
+
+@pytest.mark.asyncio
+async def test_send_reply_never_emits_over_2000_chars_or_drops_answer_for_oversized_tail():
+    class Followup:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, **kwargs):
+            self.sent.append(kwargs)
+
+    parsed = ParsedResponse(
+        text="A" * 2200,
+        thoughts="",
+        sources=[],
+        queries=[],
+        finish="STOP",
+        blocked=None,
+        tokens=None,
+    )
+    followup = Followup()
+    await chat_commands._send_reply(
+        SimpleNamespace(followup=followup),
+        parsed=parsed,
+        tail="oversized footer " + "x" * 3000,
+        acfg={"chunk_char_limit": 1900},
+    )
+
+    content = [item["content"] for item in followup.sent]
+    assert content
+    assert all(len(item) <= 2000 for item in content)
+    assert "oversized footer" not in "\n".join(content)
+    assert "A" in "\n".join(content)
+
+
 @pytest.mark.asyncio
 async def test_gemini_config_includes_manual_legal_tool_and_keeps_search(app_container):
     captured = []

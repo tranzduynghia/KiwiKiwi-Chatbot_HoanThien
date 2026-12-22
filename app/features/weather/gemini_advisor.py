@@ -11,15 +11,20 @@ import unicodedata
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
-from app.core.gemini_routing import GeminiRoutingService, RoutingDecision, stable_signature
+import httpx
+from google.genai import errors as genai_errors
+
+from app.core.gemini_routing import GeminiResponseError, GeminiRoutingService, RoutingDecision, stable_signature
 from app.features.weather.advisory import (
     DEFAULT_THRESHOLDS,
     AdvisoryCode,
     AdvisoryMessage,
     Severity,
+    advisory_emoji,
     rule_based_advisories,
 )
 from app.features.weather.cache import BoundedTTLCache
+from app.features.weather.rules_repository import WeatherAdvisoryRuleRepository
 from app.features.weather.schemas import WeatherCurrent, WeatherForecast, WeatherHour, WeatherLocation
 from app.features.weather.semantics import describe_wmo
 
@@ -852,7 +857,52 @@ def validate_ai_advisory(
         Severity.LOW: 40,
         Severity.INFO: 20,
     }[severity]
-    return (AdvisoryMessage(_legacy_code(tags), severity, priority, advisory),)
+    code = _legacy_code(tags)
+    return (AdvisoryMessage(
+        code,
+        severity,
+        priority,
+        advisory,
+        language=locale,
+        emoji=advisory_emoji(code, tags),
+        source="gemini",
+        condition_tags=tuple(tag.casefold() for tag in tags),
+        evidence=tuple(dict(item) for item in evidence),
+    ),)
+
+
+def advisory_validation_failure_code(exc: Exception) -> str:
+    """Map validator errors to bounded diagnostics without retaining source values/text."""
+    message = str(exc)
+    if message == "evidence field, value kind, meaning, unit, or timestamp differs from source":
+        return "evidence_mismatch"
+    if isinstance(exc, json.JSONDecodeError):
+        return "invalid_json"
+    if "language" in message:
+        return "language_mismatch"
+    if "evidence" in message:
+        return "invalid_evidence"
+    if "numeric" in message or "number" in message or "unit" in message:
+        return "unsupported_measurement_claim"
+    if "condition tag" in message or "tag" in message:
+        return "unsupported_condition_tag"
+    return "invalid_output"
+
+
+def advisory_request_failure_code(exc: Exception) -> str:
+    """Return safe route/stage categories; never emit provider messages or payload values."""
+    classification = getattr(exc, "classification", None)
+    kind = getattr(getattr(classification, "kind", None), "value", None)
+    if isinstance(kind, str) and kind.isascii():
+        return f"gemini_{kind[:48]}"
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return "request_timeout"
+    if isinstance(exc, genai_errors.APIError):
+        code = getattr(exc, "code", None)
+        return f"provider_http_{code}" if type(code) is int else "provider_api_error"
+    if isinstance(exc, httpx.HTTPError):
+        return "provider_transport_error"
+    return "provider_request_failed"
 
 
 class GeminiWeatherAdvisor:
@@ -865,11 +915,13 @@ class GeminiWeatherAdvisor:
         *,
         cache: BoundedTTLCache[str, tuple[AdvisoryMessage, ...]] | None = None,
         cache_ttl_seconds: float = ADVISORY_CACHE_TTL_SECONDS,
+        rule_repository: WeatherAdvisoryRuleRepository | None = None,
     ) -> None:
         self._router = router
         self._model_getter = model_getter
         self._cache = cache or BoundedTTLCache(max_entries=ADVISORY_CACHE_MAX_ENTRIES)
         self._cache_ttl = max(5 * 60.0, min(15 * 60.0, float(cache_ttl_seconds)))
+        self._rule_repository = rule_repository
 
     async def __call__(
         self,
@@ -905,14 +957,28 @@ class GeminiWeatherAdvisor:
         cached = await self._cache.get(signature)
         availability = await self._router.availability_check(model, cached=cached is not None)
         if availability.decision is RoutingDecision.USE_CACHED_AI_ADVISORY and cached is not None:
-            return cached
+            self._router.record_advisory_outcome(model, "cached_success")
+            return tuple(
+                AdvisoryMessage(
+                    item.code, item.severity, item.priority, item.text,
+                    language=response_language, emoji=item.emoji, source="gemini",
+                    rule_id=item.rule_id, condition_tags=item.condition_tags, evidence=item.evidence,
+                )
+                for item in cached
+            )
         if availability.decision not in {RoutingDecision.USE_GATEWAY, RoutingDecision.USE_DIRECT}:
-            log.info("WEATHER_ADVISORY_RULE_FALLBACK reason=%s source=%s", availability.reason, availability.source)
-            return rule_based_advisories(current, forecast, locale=response_language)
+            self._router.record_advisory_outcome(model, "availability_fallback")
+            log.info(
+                "WEATHER_ADVISORY_FALLBACK stage=availability failure_code=%s source=%s",
+                _safe_availability_code(availability.reason),
+                availability.source if availability.source in {"gateway", "direct", "unknown"} else "unknown",
+            )
+            return await self.resolve_fallback(current, forecast, locale=response_language)
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         if len(encoded.encode("utf-8")) > ADVISORY_INPUT_MAX_BYTES:
-            log.info("WEATHER_ADVISORY_RULE_FALLBACK reason=input_limit")
-            return rule_based_advisories(current, forecast, locale=response_language)
+            self._router.record_advisory_outcome(model, "input_limit_fallback")
+            log.info("WEATHER_ADVISORY_FALLBACK stage=payload failure_code=input_limit")
+            return await self.resolve_fallback(current, forecast, locale=response_language)
         try:
             # The single routed call owns Gateway + Direct failover. Keep one total
             # wall-clock budget around both attempts rather than restarting per route.
@@ -928,17 +994,67 @@ class GeminiWeatherAdvisor:
                         "automatic_function_calling": {"disable": True},
                     },
                 )
+        except asyncio.CancelledError:
+            raise
+        except (
+            GeminiResponseError,
+            genai_errors.APIError,
+            httpx.HTTPError,
+            asyncio.TimeoutError,
+            TimeoutError,
+        ) as exc:
+            self._router.record_advisory_outcome(model, "generation_fallback")
+            log.info(
+                "WEATHER_ADVISORY_FALLBACK stage=generation failure_code=%s",
+                advisory_request_failure_code(exc),
+            )
+            return await self.resolve_fallback(current, forecast, locale=response_language)
+        try:
             messages = validate_ai_advisory(
                 getattr(response, "text", None),
                 locale=response_language,
                 fields=evidence_fields,
                 hourly_windows=payload.get("hourly_windows"),
             )
-            await self._cache.set(signature, messages, ttl_seconds=self._cache_ttl)
-            log.info("WEATHER_ADVISORY_AI_SUCCESS model=%s locale=%s messages=%d", model, response_language, len(messages))
-            return messages
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            log.info("WEATHER_ADVISORY_RULE_FALLBACK reason=%s", type(exc).__name__)
-            return rule_based_advisories(current, forecast, locale=response_language)
+        except (ValueError, json.JSONDecodeError, RecursionError) as exc:
+            self._router.record_advisory_outcome(model, "validation_fallback")
+            log.info(
+                "WEATHER_ADVISORY_FALLBACK stage=validation failure_code=%s",
+                advisory_validation_failure_code(exc),
+            )
+            return await self.resolve_fallback(current, forecast, locale=response_language)
+        await self._cache.set(signature, messages, ttl_seconds=self._cache_ttl)
+        self._router.record_advisory_outcome(model, "success")
+        log.info("WEATHER_ADVISORY_AI_SUCCESS model=%s locale=%s messages=%d", model, response_language, len(messages))
+        return messages
+
+    async def resolve_fallback(
+        self,
+        current: WeatherCurrent | None,
+        forecast: WeatherForecast | None,
+        *,
+        locale: str,
+    ) -> tuple[AdvisoryMessage, ...]:
+        """Resolve MongoDB rules first, then the independent bilingual semantic rules."""
+        if self._rule_repository is not None:
+            try:
+                configured = await self._rule_repository.resolve(current, forecast, locale=locale)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.info("WEATHER_ADVISORY_FALLBACK stage=mongodb failure_code=repository_error")
+                configured = None
+            if configured is not None:
+                return configured
+        return rule_based_advisories(current, forecast, locale=locale)
+
+
+def _safe_availability_code(reason: str) -> str:
+    if not isinstance(reason, str):
+        return "route_unavailable"
+    allowed = {
+        "gateway_quota_cooldown", "gateway_provider_cooldown", "gateway_transport_breaker",
+        "direct_route_active", "model_not_available", "gateway_recovery_wait", "no_model",
+    }
+    normalized = reason.strip().casefold().replace(" ", "_")
+    return normalized if normalized in allowed else "route_unavailable"

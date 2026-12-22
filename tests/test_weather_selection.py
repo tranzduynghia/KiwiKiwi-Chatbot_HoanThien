@@ -102,6 +102,12 @@ def test_labels_include_admin_and_country_and_are_unique_bounded_disambiguators(
     assert disambiguated[0] != disambiguated[1]
     assert all(len(label) <= 100 for label in disambiguated)
 
+    duplicate_admin = candidate(
+        "Ho Chi Minh City", "Ho Chi Minh City (HCMC)", "Vietnam", 10.82, 106.63,
+        country_code="VN", timezone="Asia/Ho_Chi_Minh",
+    )
+    assert weather_choice_labels((duplicate_admin,)) == ("Ho Chi Minh City, Vietnam",)
+
 
 def test_autocomplete_accepts_one_letter_from_cjk_scripts_but_not_one_latin_character():
     for query in ("東", "あ", "ア", "한"):

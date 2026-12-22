@@ -816,6 +816,103 @@ async def test_request_concurrency_is_bounded_and_service_does_not_close_injecte
 
 
 @pytest.mark.asyncio
+async def test_provider_admission_caps_active_and_pending_requests():
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    active = 0
+    peak = 0
+
+    async def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        entered.set()
+        try:
+            await release.wait()
+            return _json_response({"ok": True})
+        finally:
+            active -= 1
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = WeatherService(client, max_concurrent_requests=1, max_admitted_requests=3)
+        requests = [
+            asyncio.create_task(service._request_json(FORECAST_URL, {}))
+            for _ in range(5)
+        ]
+        await entered.wait()
+        await asyncio.sleep(0)
+
+        assert service._admitted_requests == 3
+        rejected = [task for task in requests if task.done()]
+        assert len(rejected) == 2
+        assert all(isinstance(task.exception(), WeatherTransportError) for task in rejected)
+
+        release.set()
+        results = await asyncio.gather(*requests, return_exceptions=True)
+
+    assert sum(isinstance(result, dict) for result in results) == 3
+    assert peak == 1
+    assert service._admitted_requests == 0
+
+
+@pytest.mark.asyncio
+async def test_provider_admission_cleans_up_cancelled_active_and_waiting_requests():
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def handler(_: httpx.Request) -> httpx.Response:
+        entered.set()
+        await release.wait()
+        return _json_response({"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = WeatherService(client, max_concurrent_requests=1, max_admitted_requests=2)
+        active = asyncio.create_task(service._request_json(FORECAST_URL, {}))
+        await entered.wait()
+        waiting = asyncio.create_task(service._request_json(FORECAST_URL, {}))
+        await asyncio.sleep(0)
+        assert service._admitted_requests == 2
+
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert service._admitted_requests == 1
+
+        active.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await active
+        assert service._admitted_requests == 0
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_provider_deadline_includes_waiting_for_semaphore_slot():
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def handler(_: httpx.Request) -> httpx.Response:
+        entered.set()
+        await release.wait()
+        return _json_response({"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = WeatherService(
+            client, request_timeout_seconds=1.0, max_concurrent_requests=1, max_admitted_requests=2,
+        )
+        active = asyncio.create_task(service._request_json(FORECAST_URL, {}, timeout_seconds=0.5))
+        await entered.wait()
+        started = asyncio.get_running_loop().time()
+        with pytest.raises(WeatherTimeoutError):
+            await service._request_json(FORECAST_URL, {}, timeout_seconds=0.02)
+        assert asyncio.get_running_loop().time() - started < 0.15
+        assert service._admitted_requests == 1
+
+        release.set()
+        assert await active == {"ok": True}
+        assert service._admitted_requests == 0
+
+
+@pytest.mark.asyncio
 async def test_same_geocoding_query_is_coalesced_across_concurrent_waiters():
     active = 0
     calls = 0

@@ -7,6 +7,12 @@ from fastapi.testclient import TestClient
 from app.web.app import create_dashboard_app
 
 
+def _csrf_headers(client: TestClient) -> dict[str, str]:
+    response = client.get("/api/csrf-token")
+    assert response.status_code == 200
+    return {"X-CSRF-Token": response.json()["csrf_token"]}
+
+
 @pytest.mark.asyncio
 async def test_dashboard_end_to_end_routes_and_rbac(app_container, fake_db, fake_bot):
     """Xác minh /health, /login, /static, đăng nhập, phân quyền Admin/Operator và các API cấu hình."""
@@ -20,6 +26,7 @@ async def test_dashboard_end_to_end_routes_and_rbac(app_container, fake_db, fake
     web_app = create_dashboard_app(app_container, get_bot=lambda: fake_bot)
 
     with TestClient(web_app) as client:
+        client.headers.update(_csrf_headers(client))
         # 1) Health check & tài nguyên tĩnh công khai
         health_res = client.get("/health")
         assert health_res.status_code == 200
@@ -45,6 +52,7 @@ async def test_dashboard_end_to_end_routes_and_rbac(app_container, fake_db, fake
         # 3) Đăng nhập quyền Operator -> đọc được config nhưng bị chặn 403 ở API quản trị phân quyền & Test Watchdog
         op_login = client.post("/auth/login", json={"username": "operator1", "password": "OperPass123!"})
         assert op_login.status_code == 200
+        client.headers.update(_csrf_headers(client))
         assert client.get("/api/me").json()["user"]["role"] == "operator"
         assert client.post(
             "/api/permissions/discord",
@@ -68,6 +76,7 @@ async def test_dashboard_end_to_end_routes_and_rbac(app_container, fake_db, fake
         # 4) Đăng nhập quyền Admin -> render trang Dashboard + cập nhật toàn bộ cấu hình + phân quyền
         adm_login = client.post("/auth/login", json={"username": "admin", "password": "AdminPass123!"})
         assert adm_login.status_code == 200
+        client.headers.update(_csrf_headers(client))
 
         dash_html = client.get("/dashboard")
         assert dash_html.status_code == 200

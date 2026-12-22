@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -11,7 +12,12 @@ import httpx
 from google.genai import types as genai_types
 
 from app.core.gemini_routing import GeminiRoutingService, RoutingDecision
-from app.features.weather.advisory import AdvisoryCode, rule_based_advisories
+from app.features.weather.advisory import (
+    AdvisoryCode,
+    AdvisoryMessage,
+    Severity,
+    rule_based_advisories,
+)
 from app.features.weather.commands import _send_weather
 from app.features.weather.gemini_advisor import (
     ADVISORY_REQUEST_TIMEOUT_SECONDS,
@@ -19,6 +25,7 @@ from app.features.weather.gemini_advisor import (
     ADVISORY_CACHE_TTL_SECONDS,
     GeminiWeatherAdvisor,
     _ADVISORY_SCHEMA,
+    advisory_validation_failure_code,
     _semantic_payload,
     _field_metadata,
     validate_ai_advisory,
@@ -382,6 +389,8 @@ def test_forecast_context_contains_only_available_daily_dates_and_not_unprovided
 @pytest.mark.asyncio
 async def test_weather_advisor_checks_availability_on_each_call_and_cache_is_bounded(monkeypatch):
     router, gateway, direct = make_router(model_response(answer_for("Hôm nay nóng rõ rệt; chỉ số UV cũng cao.")))
+    probe = AsyncMock(return_value=True)
+    router._probe = probe
     original_check = router.availability_check
     checks = []
 
@@ -400,6 +409,9 @@ async def test_weather_advisor_checks_availability_on_each_call_and_cache_is_bou
     assert len(checks) == 2 and checks[0][1] is False and checks[1][1] is True
     assert gateway.generate_content.await_count == 1
     direct.generate_content.assert_not_awaited()
+    assert router.state.last_advisory_outcome == "cached_success"
+    assert (await router.availability_check("model-a")).last_advisory_outcome == "cached_success"
+    probe.assert_not_awaited()
     assert ADVISORY_CACHE_TTL_SECONDS == 600
     await router.close()
 
@@ -423,7 +435,8 @@ async def test_weather_advisory_cache_isolated_by_location_language_data_and_mod
 
 
 @pytest.mark.asyncio
-async def test_failed_or_invalid_ai_uses_local_bilingual_fallback_with_one_request_only():
+async def test_failed_or_invalid_ai_uses_local_bilingual_fallback_with_one_request_only(caplog):
+    caplog.set_level(logging.INFO)
     invalid = model_response(answer_for(evidence_overrides={"value": "35.0"}))
     router, gateway, direct = make_router(invalid)
     advisor = GeminiWeatherAdvisor(router, lambda: "model-a")
@@ -434,8 +447,64 @@ async def test_failed_or_invalid_ai_uses_local_bilingual_fallback_with_one_reque
     assert vi == rule_based_advisories(current(), locale="vi")
     assert en == rule_based_advisories(current(), locale="en")
     assert gateway.generate_content.await_count == 2
+    assert "stage=validation failure_code=evidence_mismatch" in caplog.text
+    assert "stage=generation failure_code" not in caplog.text
     direct.generate_content.assert_not_awaited()
+    assert router.state.last_advisory_outcome == "validation_fallback"
+    assert router.state.gateway_transport.state == "closed"
     await router.close()
+
+
+@pytest.mark.asyncio
+async def test_advisory_source_order_is_gemini_then_mongodb_then_emergency():
+    class Rules:
+        def __init__(self, result):
+            self.result = result
+            self.calls = 0
+
+        async def resolve(self, *_args, **_kwargs):
+            self.calls += 1
+            return self.result
+
+    configured = AdvisoryMessage(
+        AdvisoryCode.HIGH_TEMPERATURE, Severity.MODERATE, 76, "Admin-reviewed hot-weather note.",
+        language="en", emoji="🌡️", source="mongodb", rule_id="HIGH_TEMPERATURE",
+        condition_tags=("heat",),
+    )
+
+    good_router, _, _ = make_router(model_response(answer_for(language="en")))
+    rules = Rules((configured,))
+    good_advisor = GeminiWeatherAdvisor(good_router, lambda: "model-a", rule_repository=rules)
+    ai = await good_advisor.advise(current(), None, "en", location=LOCATION)
+    assert ai[0].source == "gemini"
+    assert rules.calls == 0
+    await good_router.close()
+
+    invalid = model_response(answer_for(language="en", evidence_overrides={"value": "999"}))
+    mongo_router, _, _ = make_router(invalid)
+    mongo_advisor = GeminiWeatherAdvisor(mongo_router, lambda: "model-a", rule_repository=rules)
+    mongo = await mongo_advisor.advise(current(temperature=37.0), None, "en", location=LOCATION)
+    assert mongo == (configured,)
+    assert mongo[0].source == "mongodb"
+    assert rules.calls == 1
+    await mongo_router.close()
+
+    missing_rules = Rules(None)
+    emergency_router, _, _ = make_router(invalid)
+    emergency_advisor = GeminiWeatherAdvisor(
+        emergency_router, lambda: "model-a", rule_repository=missing_rules,
+    )
+    emergency = await emergency_advisor.advise(current(temperature=38.0), None, "en", location=LOCATION)
+    assert emergency
+    assert emergency[0].source == "emergency"
+    assert missing_rules.calls == 1
+    await emergency_router.close()
+
+
+def test_evidence_mismatch_has_a_safe_specific_diagnostic_code():
+    mismatch = ValueError("evidence field, value kind, meaning, unit, or timestamp differs from source")
+    assert advisory_validation_failure_code(mismatch) == "evidence_mismatch"
+    assert advisory_validation_failure_code(ValueError("condition tag is unsupported")) == "unsupported_condition_tag"
 
 
 @pytest.mark.asyncio

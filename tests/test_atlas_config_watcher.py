@@ -143,7 +143,14 @@ async def test_atlas_external_tunnel_hot_reload_and_zero_cache_middleware(fake_d
     watcher = container.atlas_config_watcher
 
     with TestClient(web_app) as client:
-        client.post("/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+        csrf_res = client.get("/api/csrf-token")
+        assert csrf_res.status_code == 200
+        login_res = client.post(
+            "/auth/login",
+            json={"username": "admin", "password": "AdminPass123!"},
+            headers={"X-CSRF-Token": csrf_res.json()["csrf_token"]},
+        )
+        assert login_res.status_code == 200
         assert client.get("/api/status").status_code == 200
 
         # 1) Sửa trực tiếp trong MongoDB Atlas: bật Named Tunnel + bật khóa tunnel_only_inbound + đổi ask.max_concurrent
@@ -348,4 +355,3 @@ async def test_atlas_watcher_polls_never_mutate_tos_updated_at_or_log_external_s
     assert (final_doc.get("legal") or {}).get("tos_updated_at") == saved_ts
     final_logs = await container.audit_service.list_logs(limit=20)
     assert not [entry for entry in final_logs if entry.get("source") == ATLAS_EXTERNAL_SYNC_SOURCE]
-

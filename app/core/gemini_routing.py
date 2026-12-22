@@ -54,7 +54,11 @@ class FailureKind(str, enum.Enum):
     READ_TIMEOUT = "upstream_read_timeout"
     HTTP_REQUEST = "request_error"
     CONTEXT_LIMIT = "context_or_payload_limit"
+    INPUT_LIMIT = "input_token_limit"
+    OUTPUT_LIMIT = "output_token_limit"
+    ROUTE_BUSY = "route_half_open_busy"
     AUTH = "authentication_error"
+    PERMISSION = "permission_error"
     POLICY = "policy_error"
     MODEL = "invalid_or_unavailable_model"
     RATE_LIMIT = "rate_limit"
@@ -105,6 +109,7 @@ class AvailabilityCheck:
     model: str
     source: str
     reason: str
+    last_advisory_outcome: str = "not_attempted"
 
 
 @dataclass(slots=True)
@@ -113,6 +118,7 @@ class _Circuit:
     open_until: float = 0.0
     backoff_seconds: float = RECOVERY_INITIAL_BACKOFF_SECONDS
     state: str = "closed"
+    half_open_in_flight: bool = False
 
 
 @dataclass(slots=True)
@@ -136,6 +142,8 @@ class RoutingState:
     active_requests: int = 0
     last_activity_monotonic: float = 0.0
     last_error: ErrorClassification | None = None
+    last_advisory_model: str | None = None
+    last_advisory_outcome: str = "not_attempted"
 
 
 def _enum_text(value: Any) -> str:
@@ -220,22 +228,23 @@ def _walk_exception(exc: BaseException) -> tuple[BaseException, ...]:
 def classify_exception(exc: BaseException, *, route: Route, source: str = "unknown") -> ErrorClassification:
     """Classify actual SDK/transport metadata without guessing from generic status alone."""
     tagged = getattr(exc, "_gemini_error_classification", None)
-    if isinstance(tagged, ErrorClassification):
+    if isinstance(tagged, ErrorClassification) and tagged.route is route:
         return tagged
     nested = _walk_exception(exc)
     try:
         from google.genai.errors import APIError
     except ImportError:  # Import is present in production; keeping pure classifiers testable.
         APIError = ()  # type: ignore[assignment,misc]
-    if APIError and isinstance(exc, APIError):
-        status = getattr(exc, "code", None)
+    api_error = exc if APIError and isinstance(exc, APIError) else None
+    if api_error is not None:
+        status = getattr(api_error, "code", None)
         status = status if isinstance(status, int) else None
-        response = getattr(exc, "response", None)
+        response = getattr(api_error, "response", None)
         headers = getattr(response, "headers", None)
-        details = getattr(exc, "details", None)
+        details = getattr(api_error, "details", None)
         error = details.get("error", details) if isinstance(details, dict) else {}
         provider_code = None
-        message = str(getattr(exc, "message", "") or "")[:800]
+        message = str(getattr(api_error, "message", "") or "")[:800]
         if isinstance(error, dict):
             raw_code = error.get("status") or error.get("reason") or error.get("code")
             if isinstance(raw_code, (str, int)) and str(raw_code) != str(status):
@@ -255,16 +264,33 @@ def classify_exception(exc: BaseException, *, route: Route, source: str = "unkno
             "gateway_path_source_unknown" if gateway_request_id else source
         )
         context_hint = any(term in body_hint for term in (
-            "context length", "input token", "context window", "too many tokens", "token count",
+            "context length", "context window", "context limit", "context exceeds", "too many tokens",
+        ))
+        input_limit_hint = any(term in body_hint for term in (
+            "input token", "prompt token", "input_tokens", "input limit",
+        ))
+        output_limit_hint = any(term in body_hint for term in (
+            "output token", "maximum output", "max output", "output_tokens",
         ))
         if status == 413 or (status == 400 and context_hint):
             kind, scope = FailureKind.CONTEXT_LIMIT, "request_or_context"
+        elif status == 400 and input_limit_hint:
+            kind, scope = FailureKind.INPUT_LIMIT, "input"
+        elif status == 400 and output_limit_hint:
+            kind, scope = FailureKind.OUTPUT_LIMIT, "output"
         elif status == 400:
             kind, scope = FailureKind.HTTP_REQUEST, "request"
         elif status == 401:
             kind, scope = FailureKind.AUTH, "credentials"
         elif status == 403:
-            kind, scope = FailureKind.POLICY, "account_or_gateway_policy"
+            permission_denied = (
+                (provider_code or "").casefold() == "permission_denied"
+                or "permission denied" in body_hint
+            )
+            kind, scope = (
+                (FailureKind.PERMISSION, "permission")
+                if permission_denied else (FailureKind.POLICY, "account_or_gateway_policy")
+            )
         elif status == 404:
             kind, scope = FailureKind.MODEL, "model_or_endpoint"
         elif status == 429:
@@ -275,11 +301,15 @@ def classify_exception(exc: BaseException, *, route: Route, source: str = "unkno
             kind, scope = (FailureKind.QUOTA, "provider_quota") if known_quota else (FailureKind.RATE_LIMIT, "provider_rate_limit")
         elif status in (500, 502, 503, 504):
             # These status codes can also be passed through from Google. Only a
-            # Gateway-specific error marker proves the Gateway itself emitted one.
-            gateway_marker = _header(headers, "cf-aig-error", "cf-aig-error-type", "cf-aig-status")
-            kind = FailureKind.TCP_CONNECT if gateway_marker and status in (502, 503, 504) else FailureKind.UPSTREAM
-            scope = "gateway_transport" if gateway_marker else "upstream"
-            if gateway_marker:
+            # established Gateway-connect marker makes the response transport-eligible.
+            transport_marker = _header(headers, "cf-aig-error-type")
+            normalized_transport_marker = (transport_marker or "").casefold().replace("-", "_").strip()
+            gateway_transport_failure = (
+                status in (502, 503, 504) and normalized_transport_marker == "gateway_connect"
+            )
+            kind = FailureKind.TCP_CONNECT if gateway_transport_failure else FailureKind.UPSTREAM
+            scope = "gateway_transport" if gateway_transport_failure else "upstream"
+            if gateway_transport_failure:
                 source_name = "cloudflare_ai_gateway"
         else:
             kind, scope = FailureKind.UNKNOWN, "provider"
@@ -419,11 +449,35 @@ class GeminiRoutingService:
 
     @property
     def direct_enabled(self) -> bool:
-        return self._direct_client is not None and self._gateway_configured
+        return self._client_ready(self._direct_client) and self._gateway_configured
+
+    @staticmethod
+    def _client_ready(client: Any) -> bool:
+        try:
+            return callable(client.aio.models.generate_content)
+        except (AttributeError, TypeError):
+            return False
 
     def set_gateway_client(self, client: Any) -> None:
         """Swap the primary client after an outbound-proxy reconfiguration."""
         self._gateway_client = client
+
+    def record_advisory_outcome(self, model: str, outcome: str) -> None:
+        """Record the real weather-advisor result without changing transport breakers."""
+        allowed = {
+            "success", "cached_success", "availability_fallback", "input_limit_fallback",
+            "generation_fallback", "validation_fallback",
+        }
+        safe_outcome = outcome if outcome in allowed else "unknown"
+        self.state.last_advisory_model = str(model or "")[:120] or None
+        self.state.last_advisory_outcome = safe_outcome
+
+    def _availability(
+        self, decision: RoutingDecision, model: str, source: str, reason: str,
+    ) -> AvailabilityCheck:
+        return AvailabilityCheck(
+            decision, model, source, reason, self.state.last_advisory_outcome,
+        )
 
     async def availability_check(self, model: str, *, cached: bool = False) -> AvailabilityCheck:
         """Return a per-request decision; this is a state check, not a health claim."""
@@ -431,21 +485,58 @@ class GeminiRoutingService:
         now = self._monotonic()
         if self.state.gateway_transport.state == "open" and self.direct_enabled:
             self._ensure_recovery_task()
-        if not model or self.state.config_status != "valid" or self.state.model_status.get(model) == "invalid":
-            return AvailabilityCheck(RoutingDecision.USE_RULE_BASED_ADVISORY, model, "local_state", "configuration_or_model_unavailable")
+        if (
+            not model
+            or self.state.config_status != "valid"
+            or self.state.model_status.get(model) == "invalid"
+            or not self._client_ready(self._gateway_client)
+        ):
+            return self._availability(
+                RoutingDecision.USE_RULE_BASED_ADVISORY, model, "local_state",
+                "configuration_or_model_unavailable",
+            )
         if cached:
-            return AvailabilityCheck(RoutingDecision.USE_CACHED_AI_ADVISORY, model, "bounded_cache", "cache_hit_after_state_check")
+            return self._availability(
+                RoutingDecision.USE_CACHED_AI_ADVISORY, model, "bounded_cache", "cache_hit_after_state_check",
+            )
         if self.state.quota_cooldown_until > now or self.state.rate_cooldown_until > now:
-            return AvailabilityCheck(RoutingDecision.USE_RULE_BASED_ADVISORY, model, "provider_metadata", "provider_cooldown")
+            return self._availability(
+                RoutingDecision.USE_RULE_BASED_ADVISORY, model, "provider_metadata", "provider_cooldown",
+            )
         if self.state.gateway_transport.state == "open":
-            if self.direct_enabled and self.state.direct_transport.open_until <= now:
-                return AvailabilityCheck(RoutingDecision.USE_DIRECT, model, "gateway_transport_breaker", "gateway_transport_open")
-            return AvailabilityCheck(RoutingDecision.USE_RULE_BASED_ADVISORY, model, "local_state", "transport_routes_unavailable")
-        return AvailabilityCheck(RoutingDecision.USE_GATEWAY, model, "primary_route", "gateway_preferred")
+            direct = self.state.direct_transport
+            direct_available = (
+                self.direct_enabled
+                and (
+                    direct.state == "closed"
+                    or (direct.state == "open" and direct.open_until <= now)
+                    or (direct.state == "half_open" and not direct.half_open_in_flight)
+                )
+            )
+            if direct_available:
+                return self._availability(
+                    RoutingDecision.USE_DIRECT, model, "gateway_transport_breaker", "gateway_transport_open",
+                )
+            return self._availability(
+                RoutingDecision.USE_RULE_BASED_ADVISORY, model, "local_state", "transport_routes_unavailable",
+            )
+        if self.state.gateway_transport.state == "half_open":
+            if self.state.gateway_transport.half_open_in_flight:
+                return self._availability(
+                    RoutingDecision.USE_RULE_BASED_ADVISORY, model, "local_state", "gateway_half_open_busy",
+                )
+            return self._availability(
+                RoutingDecision.USE_GATEWAY, model, "gateway_half_open", "gateway_transport_reachable",
+            )
+        return self._availability(
+            RoutingDecision.USE_GATEWAY, model, "primary_route", "gateway_preferred",
+        )
 
     async def generate_content(self, *args: Any, **kwargs: Any) -> Any:
         model = str(kwargs.get("model") or (args[0] if args else ""))
         now = self._monotonic()
+        gateway_half_open = False
+        direct_half_open = False
         async with self._state_lock:
             if self.state.quota_cooldown_until > now or self.state.rate_cooldown_until > now:
                 kind = FailureKind.QUOTA if self.state.quota_cooldown_until > now else FailureKind.RATE_LIMIT
@@ -453,12 +544,22 @@ class GeminiRoutingService:
                 self.state.last_error = error
                 raise GeminiResponseError(error)
             if self.state.gateway_transport.state == "open":
-                if self.direct_enabled and self.state.direct_transport.open_until <= now:
-                    route = Route.DIRECT
-                else:
-                    route = Route.GATEWAY
-                    error = ErrorClassification(FailureKind.TCP_CONNECT, "gateway_transport_breaker", "transport", route)
+                route = Route.DIRECT
+                if not self._reserve_direct_route(now):
+                    error = ErrorClassification(
+                        FailureKind.ROUTE_BUSY, "transport_breaker", "transport", route,
+                    )
                     raise GeminiResponseError(error)
+                direct_half_open = self.state.direct_transport.state == "half_open"
+            elif self.state.gateway_transport.state == "half_open":
+                route = Route.GATEWAY
+                if self.state.gateway_transport.half_open_in_flight:
+                    error = ErrorClassification(
+                        FailureKind.ROUTE_BUSY, "gateway_transport_breaker", "transport", route,
+                    )
+                    raise GeminiResponseError(error)
+                self.state.gateway_transport.half_open_in_flight = True
+                gateway_half_open = True
             else:
                 route = Route.GATEWAY
             self.state.active_requests += 1
@@ -472,7 +573,11 @@ class GeminiRoutingService:
                 response = await self._request(self._gateway_client, Route.GATEWAY, model, args, kwargs)
                 self.state.gateway_route_ready = True
                 self.state.gateway_transport_reachable = True
-                if self.state.recovery_status == "transport_reachable":
+                if gateway_half_open:
+                    self.state.gateway_transport = _Circuit(state="closed")
+                    self.state.recovery_status = "route_ready"
+                    self.state.direct_in_use = False
+                elif self.state.recovery_status == "transport_reachable":
                     self.state.recovery_status = "route_ready"
                 self.state.preferred_route = Route.GATEWAY
                 return response
@@ -490,7 +595,12 @@ class GeminiRoutingService:
                     _attach_classification(exc, classification)
                     raise
                 self._open_gateway_transport(classification)
-                if not self.direct_enabled or self.state.direct_transport.open_until > self._monotonic():
+                async with self._state_lock:
+                    if not self._reserve_direct_route(self._monotonic()):
+                        _attach_classification(exc, classification)
+                        raise
+                    direct_half_open = self.state.direct_transport.state == "half_open"
+                if not self.direct_enabled:
                     _attach_classification(exc, classification)
                     raise
                 self.state.direct_in_use = True
@@ -504,11 +614,30 @@ class GeminiRoutingService:
                     raise
         finally:
             async with self._state_lock:
+                if gateway_half_open and self.state.gateway_transport.state == "half_open":
+                    self.state.gateway_transport.half_open_in_flight = False
+                if direct_half_open and self.state.direct_transport.state == "half_open":
+                    self.state.direct_transport.half_open_in_flight = False
                 self.state.active_requests = max(0, self.state.active_requests - 1)
                 self.state.last_activity_monotonic = self._monotonic()
                 self._activity_event.set()
             async with self._idle_condition:
                 self._idle_condition.notify_all()
+
+    def _reserve_direct_route(self, now: float) -> bool:
+        """Reserve Direct only after Gateway transport failure, with one half-open trial."""
+        if not self.direct_enabled:
+            return False
+        circuit = self.state.direct_transport
+        if circuit.state == "open":
+            if circuit.open_until > now:
+                return False
+            circuit.state = "half_open"
+        if circuit.state == "half_open":
+            if circuit.half_open_in_flight:
+                return False
+            circuit.half_open_in_flight = True
+        return True
 
     async def _request(self, client: Any, route: Route, model: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         try:
@@ -556,11 +685,14 @@ class GeminiRoutingService:
         }:
             circuit = self.state.direct_transport
             circuit.failures += 1
+            was_half_open = circuit.state == "half_open"
             circuit.state = "open"
-            circuit.backoff_seconds = min(
-                RECOVERY_MAX_BACKOFF_SECONDS,
-                max(RECOVERY_INITIAL_BACKOFF_SECONDS, circuit.backoff_seconds * 2),
-            )
+            circuit.half_open_in_flight = False
+            if was_half_open:
+                circuit.backoff_seconds = min(
+                    RECOVERY_MAX_BACKOFF_SECONDS,
+                    max(RECOVERY_INITIAL_BACKOFF_SECONDS, circuit.backoff_seconds * 2),
+                )
             circuit.open_until = now + circuit.backoff_seconds
         elif classification.kind is FailureKind.MODEL and model:
             self.state.model_status[model] = "invalid"
@@ -569,18 +701,26 @@ class GeminiRoutingService:
             self.state.quota_cooldown_until = now + (wait if wait is not None else QUOTA_RECHECK_SECONDS)
             self.state.quota_reset_is_exact = classification.retry_after_is_exact
         elif classification.kind is FailureKind.RATE_LIMIT:
-            self.state.rate_cooldown_until = now + (classification.retry_after_seconds or QUOTA_RECHECK_SECONDS)
+            wait = classification.retry_after_seconds
+            self.state.rate_cooldown_until = now + (wait if wait is not None else QUOTA_RECHECK_SECONDS)
         elif classification.kind is FailureKind.POLICY:
             if classification.source == "cloudflare_ai_gateway":
                 self.state.gateway_policy_status = "blocked"
-        elif classification.status in (413, 429) and classification.source == "cloudflare_ai_gateway":
+        if classification.status in (413, 429) and classification.source == "cloudflare_ai_gateway":
             self.state.gateway_limit_status = classification.kind.value
 
     def _open_gateway_transport(self, classification: ErrorClassification) -> None:
         now = self._monotonic()
         circuit = self.state.gateway_transport
+        was_half_open = circuit.state == "half_open"
         circuit.failures += 1
         circuit.state = "open"
+        circuit.half_open_in_flight = False
+        if was_half_open:
+            circuit.backoff_seconds = min(
+                RECOVERY_MAX_BACKOFF_SECONDS,
+                max(RECOVERY_INITIAL_BACKOFF_SECONDS, circuit.backoff_seconds * 2),
+            )
         circuit.open_until = now + max(1.0, circuit.backoff_seconds)
         self.state.gateway_transport_reachable = False
         self.state.gateway_route_ready = False
@@ -588,7 +728,7 @@ class GeminiRoutingService:
         self.state.direct_in_use = self.direct_enabled
         self.state.last_error = classification
         self.state.preferred_route = Route.DIRECT if self.direct_enabled else Route.GATEWAY
-        self._next_recovery_at = now + RECOVERY_INITIAL_BACKOFF_SECONDS
+        self._next_recovery_at = now + max(RECOVERY_INITIAL_BACKOFF_SECONDS, circuit.backoff_seconds)
         self._last_idle_probe_activity = -1.0
         self._ensure_recovery_task()
 
@@ -641,7 +781,13 @@ class GeminiRoutingService:
             reachable = await self._probe_gateway_transport()
             now = self._monotonic()
             if reachable:
-                self.state.gateway_transport = _Circuit(state="closed")
+                previous = self.state.gateway_transport
+                self.state.gateway_transport = _Circuit(
+                    failures=previous.failures,
+                    open_until=0.0,
+                    backoff_seconds=previous.backoff_seconds,
+                    state="half_open",
+                )
                 self.state.gateway_transport_reachable = True
                 self.state.gateway_route_ready = None
                 self.state.preferred_route = Route.GATEWAY
@@ -671,7 +817,7 @@ class GeminiRoutingService:
             idle_for > GATEWAY_IDLE_RECOVERY_SECONDS
             and self._last_idle_probe_activity != self.state.last_activity_monotonic
         )
-        return idle_due or current >= self._next_recovery_at
+        return idle_due or current > self._next_recovery_at
 
     async def _recovery_loop(self) -> None:
         try:

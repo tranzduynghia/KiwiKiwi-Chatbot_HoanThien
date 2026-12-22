@@ -266,7 +266,11 @@ def test_weather_modules_are_served_with_runtime_versioning(app_container, fake_
         dashboard = client.get(f"/static/js/dashboard.js?v={ASSET_VERSION}")
         assert dashboard.status_code == 200
         assert f'./features/config/weatherConfig.js?v={ASSET_VERSION}' in dashboard.text
+        assert f'./features/weather/weatherAdvisoriesTab.js?v={ASSET_VERSION}' in dashboard.text
         weather = client.get(f"/static/js/features/config/weatherConfig.js?v={ASSET_VERSION}")
         assert weather.status_code == 200
         assert "javascript" in weather.headers["content-type"]
         assert f'../../core/api.js?v={ASSET_VERSION}' in weather.text
+        advisory = client.get(f"/static/js/features/weather/weatherAdvisoriesTab.js?v={ASSET_VERSION}")
+        assert advisory.status_code == 200
+        assert "weather-advisory-rules" in advisory.text

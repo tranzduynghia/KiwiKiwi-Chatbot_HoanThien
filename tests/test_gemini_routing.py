@@ -126,23 +126,30 @@ async def test_read_timeout_is_not_gateway_transport_proof_and_never_uses_direct
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status,provider_code,headers,kind", [
-    (400, "INVALID_ARGUMENT", {}, FailureKind.HTTP_REQUEST),
-    (401, "UNAUTHENTICATED", {}, FailureKind.AUTH),
-    (403, "PERMISSION_DENIED", {}, FailureKind.POLICY),
-    (404, "NOT_FOUND", {}, FailureKind.MODEL),
-    (413, "", {}, FailureKind.CONTEXT_LIMIT),
-    (429, "RESOURCE_EXHAUSTED", {}, FailureKind.RATE_LIMIT),
-    (429, 2018, {"cf-aig-request-id": "gw-id"}, FailureKind.QUOTA),
-    (500, "INTERNAL", {"cf-aig-request-id": "gateway-path"}, FailureKind.UPSTREAM),
-    (502, "", {}, FailureKind.UPSTREAM),
-    (503, "", {"cf-aig-request-id": "gateway-path"}, FailureKind.UPSTREAM),
-    (504, "", {"cf-aig-error-type": "gateway_connect"}, FailureKind.TCP_CONNECT),
+@pytest.mark.parametrize("status,provider_code,headers,kind,message", [
+    (400, "INVALID_ARGUMENT", {}, FailureKind.HTTP_REQUEST, "provider error"),
+    (401, "UNAUTHENTICATED", {}, FailureKind.AUTH, "provider error"),
+    (403, "PERMISSION_DENIED", {}, FailureKind.PERMISSION, "provider error"),
+    (403, "", {}, FailureKind.POLICY, "provider error"),
+    (404, "NOT_FOUND", {}, FailureKind.MODEL, "provider error"),
+    (413, "", {}, FailureKind.CONTEXT_LIMIT, "provider error"),
+    (400, "", {}, FailureKind.CONTEXT_LIMIT, "context window exceeded"),
+    (400, "", {}, FailureKind.INPUT_LIMIT, "input token limit reached"),
+    (400, "", {}, FailureKind.OUTPUT_LIMIT, "maximum output tokens exceeded"),
+    (429, "RESOURCE_EXHAUSTED", {}, FailureKind.RATE_LIMIT, "provider error"),
+    (429, 2018, {"cf-aig-request-id": "gw-id"}, FailureKind.QUOTA, "provider error"),
+    (500, "INTERNAL", {"cf-aig-request-id": "gateway-path"}, FailureKind.UPSTREAM, "provider error"),
+    (502, "", {}, FailureKind.UPSTREAM, "provider error"),
+    (503, "", {"cf-aig-request-id": "gateway-path"}, FailureKind.UPSTREAM, "provider error"),
+    (504, "", {"cf-aig-error-type": "gateway_connect"}, FailureKind.TCP_CONNECT, "provider error"),
+    (504, "", {"cf-aig-error-type": "gateway_internal"}, FailureKind.UPSTREAM, "provider error"),
 ])
 async def test_provider_http_errors_are_classified_and_only_explicit_gateway_transport_fails_over(
-    status, provider_code, headers, kind,
+    status, provider_code, headers, kind, message,
 ):
-    gateway = client(AsyncMock(side_effect=api_error(status, provider_code=provider_code, headers=headers)))
+    gateway = client(AsyncMock(side_effect=api_error(
+        status, provider_code=provider_code, headers=headers, message=message,
+    )))
     direct = client(AsyncMock(return_value=response("direct")))
     router = GeminiRoutingService(gateway, direct, gateway_url="https://gateway.invalid/v1/project/name")
 
@@ -155,6 +162,10 @@ async def test_provider_http_errors_are_classified_and_only_explicit_gateway_tra
             await router.generate_content(model="m", contents="p")
         direct.aio.models.generate_content.assert_not_awaited()
     assert router.state.last_error.kind is kind
+    if kind is not FailureKind.TCP_CONNECT:
+        assert router.state.gateway_transport.state == "closed"
+    if kind is FailureKind.MODEL:
+        assert router.state.model_status["m"] == "invalid"
     await router.close()
 
 
@@ -173,6 +184,7 @@ async def test_empty_safety_and_truncated_success_responses_are_not_accepted_or_
         await router.generate_content(model="m", contents="p")
 
     assert raised.value.classification.kind is kind
+    assert router.state.gateway_transport.state == "closed"
     direct.aio.models.generate_content.assert_not_awaited()
     await router.close()
 
@@ -189,6 +201,7 @@ async def test_invalid_json_is_not_accepted_or_rerouted():
         )
 
     assert raised.value.classification.kind is FailureKind.INVALID_RESPONSE
+    assert router.state.gateway_transport.state == "closed"
     direct.aio.models.generate_content.assert_not_awaited()
     await router.close()
 
@@ -199,12 +212,18 @@ def test_retry_after_metadata_marks_exact_or_unknown_without_inventing_reset():
         route=Route.GATEWAY,
     )
     unknown = classify_exception(api_error(429, provider_code="RESOURCE_EXHAUSTED"), route=Route.GATEWAY)
+    rate = classify_exception(
+        api_error(429, headers={"Retry-After": "7"}, message="per-minute rate limit"), route=Route.GATEWAY,
+    )
 
     assert known.kind is FailureKind.QUOTA
     assert known.retry_after_seconds == 12
     assert known.retry_after_is_exact is True
     assert unknown.kind is FailureKind.RATE_LIMIT
     assert unknown.retry_after_seconds is None
+    assert rate.kind is FailureKind.RATE_LIMIT
+    assert rate.retry_after_seconds == 7
+    assert rate.retry_after_is_exact is True
 
 
 def test_direct_client_options_use_official_google_endpoint_without_gateway_headers_or_proxy():
@@ -263,6 +282,33 @@ async def test_availability_and_quota_cooldown_are_independent_from_transport_re
 
 
 @pytest.mark.asyncio
+async def test_availability_tracks_runtime_config_and_actual_advisory_outcome_without_generation_probe():
+    now = [10.0]
+    gateway = client(AsyncMock(return_value=response("ok")))
+    direct = client(AsyncMock(return_value=response("must not run")))
+    probe = AsyncMock(return_value=True)
+    router = GeminiRoutingService(
+        gateway, direct, gateway_url="https://gateway.invalid/v1/project/name",
+        monotonic_fn=lambda: now[0], probe=probe,
+    )
+
+    initial = await router.availability_check("m")
+    assert initial.decision is RoutingDecision.USE_GATEWAY
+    assert initial.last_advisory_outcome == "not_attempted"
+    router.record_advisory_outcome("m", "validation_fallback")
+    actual = await router.availability_check("m")
+    assert actual.decision is RoutingDecision.USE_GATEWAY
+    assert actual.last_advisory_outcome == "validation_fallback"
+    router.state.config_status = "invalid"
+    invalid_config = await router.availability_check("m")
+    assert invalid_config.decision is RoutingDecision.USE_RULE_BASED_ADVISORY
+    assert invalid_config.last_advisory_outcome == "validation_fallback"
+    assert gateway.aio.models.generate_content.await_count == 0
+    assert probe.await_count == 0
+    await router.close()
+
+
+@pytest.mark.asyncio
 async def test_gateway_recovery_is_transport_only_then_next_generate_proves_route_ready():
     now = [0.0]
     probe = AsyncMock(return_value=True)
@@ -280,6 +326,7 @@ async def test_gateway_recovery_is_transport_only_then_next_generate_proves_rout
     router._closing = True  # Disable the real-time background wait; exercise one probe deterministically.
     router._closing = False
     assert await router.recover_gateway_once() is True
+    assert router.state.gateway_transport.state == "half_open"
     assert router.state.gateway_transport_reachable is True
     assert router.state.gateway_route_ready is None
     assert router.state.quota_cooldown_until == 0
@@ -287,7 +334,189 @@ async def test_gateway_recovery_is_transport_only_then_next_generate_proves_rout
 
     assert (await router.generate_content(model="m", contents="second")).text == "route ready"
     assert router.state.gateway_route_ready is True
+    assert router.state.gateway_transport.state == "closed"
     assert probe.await_count == 1
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_gateway_idle_recovery_triggers_only_after_60_seconds_and_has_no_generation_probe():
+    now = [0.0]
+    probe_started = asyncio.Event()
+
+    async def probe():
+        probe_started.set()
+        return True
+
+    gateway = client(AsyncMock(side_effect=[httpx.ConnectError("gateway down"), response("recovered")]))
+    direct = client(AsyncMock(return_value=response("direct response")))
+    router = GeminiRoutingService(
+        gateway, direct, gateway_url="https://gateway.invalid/v1/project/name",
+        monotonic_fn=lambda: now[0], probe=probe,
+    )
+
+    assert (await router.generate_content(model="m", contents="first")).text == "direct response"
+    assert router.state.direct_in_use is True
+    await asyncio.sleep(0)  # Let the one shared recovery task reach its bounded wait.
+
+    now[0] = 60.0
+    router._activity_event.set()
+    await asyncio.sleep(0.02)
+    assert not probe_started.is_set()
+    assert gateway.aio.models.generate_content.await_count == 1
+    assert direct.aio.models.generate_content.await_count == 1
+
+    now[0] = 60.01
+    router._activity_event.set()
+    await asyncio.wait_for(probe_started.wait(), timeout=1)
+    for _ in range(10):
+        if router.state.gateway_transport.state == "half_open":
+            break
+        await asyncio.sleep(0)
+    assert router.state.gateway_transport.state == "half_open"
+    assert router.state.direct_in_use is False
+    assert gateway.aio.models.generate_content.await_count == 1
+    assert direct.aio.models.generate_content.await_count == 1
+
+    assert (await router.generate_content(model="m", contents="next")).text == "recovered"
+    assert gateway.aio.models.generate_content.await_count == 2
+    assert direct.aio.models.generate_content.await_count == 1
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_gateway_half_open_request_failure_is_classified_without_direct_or_false_recovery():
+    now = [100.0]
+    gateway_error = api_error(429, provider_code="RESOURCE_EXHAUSTED", message="per-minute rate limit")
+    gateway = client(AsyncMock(side_effect=gateway_error))
+    direct = client(AsyncMock(return_value=response("must not run")))
+    router = GeminiRoutingService(
+        gateway, direct, gateway_url="https://gateway.invalid/v1/project/name",
+        monotonic_fn=lambda: now[0], probe=AsyncMock(return_value=True),
+    )
+    router.state.gateway_transport.state = "open"
+    router._next_recovery_at = 0
+    assert await router.recover_gateway_once() is True
+
+    with pytest.raises(genai_errors.APIError):
+        await router.generate_content(model="m", contents="half-open")
+
+    assert router.state.gateway_transport.state == "half_open"
+    assert router.state.gateway_route_ready is None
+    assert router.state.rate_cooldown_until > now[0]
+    assert gateway.aio.models.generate_content.await_count == 1
+    direct.aio.models.generate_content.assert_not_awaited()
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_gateway_half_open_transport_failure_reopens_with_bounded_backoff_and_one_direct_retry():
+    now = [0.0]
+    gateway = client(AsyncMock(side_effect=[
+        httpx.ConnectError("initial Gateway connect failed"),
+        httpx.ConnectError("half-open Gateway connect failed"),
+    ]))
+    direct = client(AsyncMock(return_value=response("direct")))
+    router = GeminiRoutingService(
+        gateway, direct, gateway_url="https://gateway.invalid/v1/project/name",
+        monotonic_fn=lambda: now[0], probe=AsyncMock(return_value=True),
+    )
+
+    assert (await router.generate_content(model="m", contents="initial")).text == "direct"
+    assert await router.recover_gateway_once() is True
+    assert router.state.gateway_transport.state == "half_open"
+    now[0] = 1.0
+
+    assert (await router.generate_content(model="m", contents="half-open")).text == "direct"
+    assert router.state.gateway_transport.state == "open"
+    assert router.state.gateway_transport.failures == 2
+    assert router.state.gateway_transport.backoff_seconds == 120.0
+    assert router._next_recovery_at == 121.0
+    assert gateway.aio.models.generate_content.await_count == 2
+    assert direct.aio.models.generate_content.await_count == 2
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_gateway_transport_probe_failure_keeps_breaker_open_and_exponentially_backs_off():
+    now = [100.0]
+    probe = AsyncMock(return_value=False)
+    router = GeminiRoutingService(
+        client(AsyncMock()), client(AsyncMock()), gateway_url="https://gateway.invalid",
+        monotonic_fn=lambda: now[0], probe=probe,
+    )
+    router.state.gateway_transport.state = "open"
+
+    assert await router.recover_gateway_once() is False
+    assert router.state.gateway_transport.state == "open"
+    assert router.state.gateway_transport.backoff_seconds == 120.0
+    assert router.state.gateway_transport.open_until == 220.0
+    assert router._next_recovery_at == 220.0
+    assert router.recovery_due(now=160.01)  # One idle recovery is allowed after >60s.
+    assert not router.recovery_due(now=160.0)
+    assert probe.await_count == 1
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_gateway_half_open_allows_one_in_flight_generation_only():
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def gateway_request(**_kwargs):
+        entered.set()
+        await release.wait()
+        return response("gateway recovered")
+
+    gateway = client(AsyncMock(side_effect=gateway_request))
+    direct = client(AsyncMock(return_value=response("must not run")))
+    router = GeminiRoutingService(gateway, direct, gateway_url="https://gateway.invalid")
+    router.state.gateway_transport.state = "half_open"
+    first = asyncio.create_task(router.generate_content(model="m", contents="half-open probe"))
+    await entered.wait()
+
+    with pytest.raises(GeminiResponseError) as busy:
+        await router.generate_content(model="m", contents="bounded concurrent request")
+    assert busy.value.classification.kind is FailureKind.ROUTE_BUSY
+    assert gateway.aio.models.generate_content.await_count == 1
+    direct.aio.models.generate_content.assert_not_awaited()
+
+    release.set()
+    assert (await first).text == "gateway recovered"
+    assert router.state.gateway_transport.state == "closed"
+    assert router.state.gateway_route_ready is True
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_gateway_and_direct_transport_breakers_are_independent_and_direct_call_is_bounded():
+    now = [1.0]
+    gateway = client(AsyncMock(side_effect=httpx.ConnectError("gateway connect failed")))
+    direct = client(AsyncMock(side_effect=[httpx.ConnectError("direct connect failed"), response("direct recovered")]))
+    router = GeminiRoutingService(
+        gateway, direct, gateway_url="https://gateway.invalid/v1/project/name",
+        monotonic_fn=lambda: now[0], probe=AsyncMock(return_value=False),
+    )
+
+    with pytest.raises(httpx.ConnectError):
+        await router.generate_content(model="m", contents="first")
+    assert router.state.gateway_transport.state == "open"
+    assert router.state.direct_transport.state == "open"
+    assert gateway.aio.models.generate_content.await_count == 1
+    assert direct.aio.models.generate_content.await_count == 1
+
+    with pytest.raises(GeminiResponseError) as busy:
+        await router.generate_content(model="m", contents="too soon")
+    assert busy.value.classification.kind is FailureKind.ROUTE_BUSY
+    assert gateway.aio.models.generate_content.await_count == 1
+    assert direct.aio.models.generate_content.await_count == 1
+
+    now[0] = router.state.direct_transport.open_until + 0.01
+    assert (await router.generate_content(model="m", contents="half-open direct")).text == "direct recovered"
+    assert router.state.gateway_transport.state == "open"
+    assert router.state.direct_transport.state == "closed"
+    assert gateway.aio.models.generate_content.await_count == 1
+    assert direct.aio.models.generate_content.await_count == 2
     await router.close()
 
 

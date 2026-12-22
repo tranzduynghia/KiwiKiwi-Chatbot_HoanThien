@@ -18,7 +18,7 @@ from app.features.monitoring.stats import UsageStats
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SPA_DIR = PROJECT_ROOT / "static" / "spa"
 PUBLIC_LEGAL_CACHE_CONTROL = "public, s-maxage=86400, stale-while-revalidate=60"
-ASSET_VERSION = "".join(ch for ch in (os.getenv("BUILD_SHA") or "spa-20261220-time") if ch.isalnum() or ch in "_-")[:24]
+ASSET_VERSION = "".join(ch for ch in (os.getenv("BUILD_SHA") or "spa-20261222-weather") if ch.isalnum() or ch in "_-")[:24]
 
 
 def create_pages_router(

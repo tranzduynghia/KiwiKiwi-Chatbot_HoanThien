@@ -78,7 +78,14 @@ async def test_rendered_pages_and_static_endpoints_strip_all_developer_comments(
         assert login_res.status_code == 200
         assert "<!--" not in login_res.text
 
-        assert client.post("/auth/login", json={"username": "admin", "password": "AdminPass123!"}).status_code == 200
+        csrf_res = client.get("/api/csrf-token")
+        assert csrf_res.status_code == 200
+        login_res = client.post(
+            "/auth/login",
+            json={"username": "admin", "password": "AdminPass123!"},
+            headers={"X-CSRF-Token": csrf_res.json()["csrf_token"]},
+        )
+        assert login_res.status_code == 200
         dash_res = client.get("/dashboard")
         assert dash_res.status_code == 200
         assert "<!--" not in dash_res.text
@@ -110,6 +117,7 @@ async def test_rendered_pages_and_static_endpoints_strip_all_developer_comments(
         with tempfile.TemporaryDirectory() as tmpdir:
             for js_file in sorted(STATIC_DIR.rglob("*.js")):
                 rel = js_file.relative_to(STATIC_DIR).as_posix()
+                source_bytes = js_file.read_bytes()
                 res = client.get(f"/static/{rel}")
                 assert res.status_code == 200
                 assert "javascript" in res.headers["content-type"]
@@ -132,8 +140,7 @@ async def test_rendered_pages_and_static_endpoints_strip_all_developer_comments(
                 assert check.returncode == 0, f"Lỗi cú pháp JS sau khi lọc /static/{rel}: {check.stderr}"
 
                 # Đảm bảo mã nguồn trên đĩa vẫn còn comment phát triển
-                disk_text = js_file.read_text(encoding="utf-8")
-                assert ("/*" in disk_text) or ("//" in disk_text), f"Tệp nguồn {rel} bị mất comment trên đĩa"
+                assert js_file.read_bytes() == source_bytes, f"Tệp nguồn {rel} bị thay đổi khi phục vụ static"
 
             # Đảm bảo import ES module tương đối được gắn tự động `?v=<ASSET_VERSION>` khi phục vụ runtime
             dash_js = client.get("/static/js/dashboard.js").text

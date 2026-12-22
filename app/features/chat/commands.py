@@ -9,6 +9,7 @@ from dataclasses import replace
 from collections import OrderedDict
 from datetime import datetime
 from typing import Any, Literal, Optional
+from urllib.parse import urlsplit
 
 import discord
 from discord import app_commands
@@ -22,7 +23,12 @@ from app.core.settings import PACIFIC_TZ
 from app.core.utils import chunk_text, clean_title
 from app.features.chat.attachments import read_attachment
 from app.features.chat.ask_location_view import choose_ask_location
-from app.features.chat.ask_normalization import fallback_is_english, fallback_normalized_ask, looks_like_live_lookup
+from app.features.chat.ask_normalization import (
+    fallback_is_english,
+    fallback_normalized_ask,
+    looks_like_live_lookup,
+    resolve_ask_language,
+)
 from app.features.chat.cooldown import UserCooldownTracker
 from app.features.chat.gemini_service import GeminiChatService, NormalizationFailure
 from app.features.chat.parser import ParsedResponse, explain_error, parse_response
@@ -33,6 +39,7 @@ from app.features.models.validators import normalize_model_id
 from app.features.monitoring.stats import UsageStats
 from app.features.sessions.history import history_to_contents
 from app.features.sessions.repository import SessionRepository
+from app.features.weather.presentation import WeatherEmbedRenderer
 from app.features.legal.defaults import LEGAL_DOC_LABELS
 from app.features.legal.urls import get_legal_urls
 from app.features.world_time.presentation import build_time_embeds
@@ -40,6 +47,9 @@ from app.features.world_time.service import is_direct_time_request
 
 log = logging.getLogger("gemini-bot.chat")
 NO_MENTIONS = discord.AllowedMentions.none()
+MAX_GROUNDING_URI_LENGTH = 384
+MAX_SOURCE_FOOTER_CHARS = 1000
+MAX_REPLY_TAIL_CHARS = 1800
 LEGAL_POLICY_INSTRUCTION = (
     "Khi người dùng hỏi về chính sách sử dụng, Điều khoản Dịch vụ (ToS), quyền riêng tư, "
     "quy tắc hoặc nội quy của bot, BẮT BUỘC gọi function tool get_tos_policy_links trước khi "
@@ -120,6 +130,23 @@ def _ensure_tos_link_in_answer(parsed: ParsedResponse) -> None:
     parsed.text = f"{parsed.text.rstrip()}\n\nTài liệu pháp lý: {link}".strip()
 
 
+def _safe_grounding_uri(uri: Any) -> str | None:
+    """Accept only short HTTP(S) grounding links safe for Discord markdown."""
+    if not isinstance(uri, str) or not uri or len(uri) > MAX_GROUNDING_URI_LENGTH:
+        return None
+    if any(ord(char) < 33 or char in "<>\\" for char in uri):
+        return None
+    try:
+        parts = urlsplit(uri)
+        hostname = parts.hostname
+        if (parts.scheme.lower() not in {"http", "https"} or not parts.netloc or not hostname
+                or parts.username is not None or parts.password is not None):
+            return None
+    except ValueError:
+        return None
+    return uri
+
+
 def _build_reply_tail(
     *,
     model_label: str,
@@ -152,12 +179,34 @@ def _build_reply_tail(
     extras: list[str] = []
     if acfg.get("show_sources", True):
         if parsed.queries:
-            extras.append("-# 🔎 Đã tìm: " + "; ".join(query[:60] for query in parsed.queries[:3]))
+            queries = [query[:60] for query in parsed.queries[:3] if isinstance(query, str)]
+            if queries:
+                extras.append("-# 🔎 Đã tìm: " + "; ".join(queries))
         if parsed.sources:
-            links = " · ".join(f"[{clean_title(title)}](<{uri}>)" for title, uri in parsed.sources[:4])
-            extras.append("-# 📚 Nguồn: " + links)
+            source_prefix = "-# 📚 Nguồn: "
+            links: list[str] = []
+            for source in parsed.sources[:4]:
+                if not isinstance(source, (tuple, list)) or len(source) != 2:
+                    continue
+                title, uri = source
+                safe_uri = _safe_grounding_uri(uri)
+                if safe_uri is None:
+                    continue
+                safe_title = clean_title(title if isinstance(title, str) else safe_uri)
+                link = f"[{safe_title}](<{safe_uri}>)"
+                candidate = source_prefix + " · ".join((*links, link))
+                if len(candidate) > MAX_SOURCE_FOOTER_CHARS:
+                    break
+                links.append(link)
+            if links:
+                extras.append(source_prefix + " · ".join(links))
     extras += [f"-# ⚠️ {note}" for note in notes]
-    return "\n".join([footer] + extras)
+    tail_parts = [footer[:MAX_REPLY_TAIL_CHARS]]
+    for extra in extras:
+        candidate = "\n".join((*tail_parts, extra))
+        if len(candidate) <= MAX_REPLY_TAIL_CHARS:
+            tail_parts.append(extra)
+    return "\n".join(tail_parts)
 
 
 async def _send_reply(
@@ -184,11 +233,14 @@ async def _send_reply(
     chunks = chunk_text(parsed.text, limit=chunk_limit)
     if len(chunks) > max_chunks:
         files.append(discord.File(io.BytesIO(parsed.text.encode()), filename="answer.md"))
-        chunks = [chunks[0] + "\n…\n*(Câu trả lời dài — xem đầy đủ trong file `answer.md`)*"]
-    if chunks and len(chunks[-1]) + len(tail) + 1 <= 2000:
-        chunks[-1] += "\n" + tail
-    else:
-        chunks.append(tail)
+        marker = "\n…\n*(Câu trả lời dài — xem đầy đủ trong file `answer.md`)*"
+        chunks = [chunks[0][:max(0, 2000 - len(marker))] + marker]
+    safe_tail = tail if len(tail) <= MAX_REPLY_TAIL_CHARS else ""
+    if safe_tail:
+        if chunks and len(chunks[-1]) + len(safe_tail) + 1 <= 2000:
+            chunks[-1] += "\n" + safe_tail
+        else:
+            chunks.append(safe_tail)
 
     for idx, content in enumerate(chunks):
         is_last = idx == len(chunks) - 1
@@ -407,6 +459,21 @@ def register_chat_commands(
                     if english else "Không thể xác định yêu cầu tra cứu. Hãy thử lại với tên thành phố hoặc khu vực."
                 ), public=True)
             if question is not None:
+                preference = (
+                    acfg.get("response_language")
+                    or acfg.get("preferred_language")
+                    or acfg.get("language")
+                )
+                app_default = cfg.get("default_language") or acfg.get("default_language") or "vi"
+                resolved_language = resolve_ask_language(
+                    prompt,
+                    question_language=question.original_language,
+                    preference=preference if isinstance(preference, str) else None,
+                    discord_locale=str(getattr(interaction, "locale", "") or getattr(interaction, "user_locale", "")),
+                    app_default=app_default if isinstance(app_default, str) else "vi",
+                )
+                question = question.model_copy(update={"original_language": resolved_language})
+            if question is not None:
                 if ocr:
                     question = question.model_copy(update={"intent": "other", "legal_links": False})
                 plan = await gemini_service.plan_ask(question, deadline=deadline, request_id=request_id, verified=verified)
@@ -491,10 +558,19 @@ def register_chat_commands(
                 if weather_advisory is not None:
                     # Keep Gemini's prose outside the deterministic metric/session text.
                     parsed.weather_advisory = weather_advisory
+                weather_data = getattr(resp, "weather_data", None)
+                if weather_data is not None:
+                    parsed.weather_data = weather_data
+                    parsed.weather_advisories = getattr(resp, "weather_advisories", None)
                 if getattr(resp, "live_failed", False) is True:
                     raise UserError(parsed.text)
                 live_result = bool(ready_plan and ready_plan.question.intent != "other")
-                time_embeds = build_time_embeds(getattr(resp, "time_results", ()) or ())
+                time_embeds = build_time_embeds(
+                    getattr(resp, "time_results", ()) or (),
+                    language=question.original_language if question else (
+                        "en" if fallback_is_english(prompt, str(getattr(interaction, "locale", ""))) else "vi"
+                    ),
+                )
                 triggered_legal_embed = bool(question and question.legal_links and question.intent == "other") or _response_triggered_legal_embed(resp)
                 if triggered_legal_embed:
                     _ensure_tos_link_in_answer(parsed)
@@ -518,26 +594,40 @@ def register_chat_commands(
                 if live_result:
                     # One awaited message is the commit point for selector cleanup. Do not
                     # send speculative model text, intermediate embeds or partial chunks.
-                    advisory_embed = None
-                    if getattr(parsed, "weather_advisory", None) is not None:
-                        advisory_embed = discord.Embed()
-                        language = question.original_language.split("-", 1)[0].casefold()
-                        advisory_embed.add_field(
-                            name="💡 Lời nhắc thời tiết" if language == "vi" else "💡 Weather Advisory",
-                            value=parsed.weather_advisory.text,
-                            inline=False,
+                    display_text = parsed.text
+                    if (getattr(parsed, "weather_data", None) is not None
+                            and question is not None and question.intent == "weather"):
+                        display_text = question.message(
+                            "Chi tiết thời tiết đã được hiển thị bên dưới.",
+                            "Weather details are shown below.",
                         )
                     send_kwargs = {
-                        "content": parsed.text if len(parsed.text) <= 2000 else None,
-                        "files": [] if len(parsed.text) <= 2000 else [
-                            discord.File(io.BytesIO(parsed.text.encode()), filename="lookup.txt")
+                        "content": display_text if len(display_text) <= 2000 else None,
+                        "files": [] if len(display_text) <= 2000 else [
+                            discord.File(io.BytesIO(display_text.encode()), filename="lookup.txt")
                         ],
                         "ephemeral": False,
                         "wait": True,
                         "allowed_mentions": NO_MENTIONS,
                     }
-                    if advisory_embed is not None:
-                        send_kwargs["embed"] = advisory_embed
+                    if getattr(parsed, "weather_data", None) is not None:
+                        weather_data = parsed.weather_data
+                        locale = "vi" if question and question.original_language.split("-", 1)[0].casefold() == "vi" else "en"
+                        advisories = getattr(parsed, "weather_advisories", None)
+                        if advisories is None and getattr(parsed, "weather_advisory", None) is not None:
+                            advisories = (parsed.weather_advisory,)
+                        embeds = WeatherEmbedRenderer.render(
+                            location=weather_data.location,
+                            locale=locale,
+                            current=weather_data.current,
+                            forecast=weather_data.forecast,
+                            air_quality=weather_data.air_quality,
+                            advisories=advisories,
+                            forecast_day=weather_data.forecast_day,
+                            include_empty_advisory=True,
+                        )
+                        if embeds:
+                            send_kwargs["embeds"] = list(embeds)
                     await interaction.followup.send(**send_kwargs)
 
                 # Lưu lượt hội thoại kèm thông tin người dùng (username, avatar, vai trò server) vào MongoDB

@@ -441,6 +441,8 @@ class AskBot(discord.Client):
             await self.container.tos_acceptance_repo.attach_db(db)
         if getattr(self.container, "weather_config_repo", None) is not None:
             await self.container.weather_config_repo.attach_db(db)
+        if getattr(self.container, "weather_advisory_rule_repo", None) is not None:
+            await self.container.weather_advisory_rule_repo.attach_db(db)
         if getattr(self.container, "login_history_repo", None) is not None:
             await self.container.login_history_repo.attach_db(db)
         if getattr(self.container, "blacklist_repo", None) is not None:

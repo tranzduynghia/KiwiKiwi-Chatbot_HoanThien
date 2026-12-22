@@ -7,6 +7,7 @@ weather warnings. Keep the values configurable through ``AdvisoryThresholds``.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Awaitable, Callable, Sequence
@@ -98,6 +99,74 @@ class AdvisoryMessage:
     severity: Severity
     priority: int
     text: str
+    language: str = "en"
+    emoji: str = ""
+    source: str = "emergency"
+    rule_id: str | None = None
+    condition_tags: tuple[str, ...] = ()
+    evidence: tuple[dict[str, Any], ...] = ()
+
+
+# Public provider-independent contract; retain the historic name for existing call sites.
+AdvisoryResult = AdvisoryMessage
+
+
+_ADVISORY_EMOJIS: dict[AdvisoryCode, str] = {
+    AdvisoryCode.RAIN_EXPECTED: "🌧️",
+    AdvisoryCode.ONGOING: "🌧️",
+    AdvisoryCode.HEAVY_RAIN: "🌧️",
+    AdvisoryCode.THUNDERSTORM: "⛈️",
+    AdvisoryCode.HAIL: "🌨️",
+    AdvisoryCode.EXTREME_HEAT: "🌡️",
+    AdvisoryCode.HIGH_TEMPERATURE: "🌡️",
+    AdvisoryCode.HIGH_UV: "☀️",
+    AdvisoryCode.COLD_WEATHER: "❄️",
+    AdvisoryCode.TEMPERATURE_DROP: "🌡️",
+    AdvisoryCode.STRONG_WIND: "💨",
+    AdvisoryCode.STRONG_WIND_GUSTS: "💨",
+    AdvisoryCode.FOG: "🌫️",
+    AdvisoryCode.SNOW: "❄️",
+    AdvisoryCode.FREEZING_CONDITIONS: "🧊",
+    AdvisoryCode.HIGH_HUMIDITY: "💧",
+    AdvisoryCode.PLEASANT_WEATHER: "🌤️",
+    AdvisoryCode.CLEAR_NIGHT: "🌙",
+    AdvisoryCode.INSUFFICIENT_DATA: "ℹ️",
+}
+
+_ADVISORY_TAGS: dict[AdvisoryCode, tuple[str, ...]] = {
+    AdvisoryCode.RAIN_EXPECTED: ("rain",),
+    AdvisoryCode.ONGOING: ("precipitation",),
+    AdvisoryCode.HEAVY_RAIN: ("rain",),
+    AdvisoryCode.THUNDERSTORM: ("thunderstorm",),
+    AdvisoryCode.HAIL: ("hail",),
+    AdvisoryCode.EXTREME_HEAT: ("heat", "temperature"),
+    AdvisoryCode.HIGH_TEMPERATURE: ("heat", "temperature"),
+    AdvisoryCode.HIGH_UV: ("uv",),
+    AdvisoryCode.COLD_WEATHER: ("cold", "temperature"),
+    AdvisoryCode.TEMPERATURE_DROP: ("cold", "temperature"),
+    AdvisoryCode.STRONG_WIND: ("wind",),
+    AdvisoryCode.STRONG_WIND_GUSTS: ("wind",),
+    AdvisoryCode.FOG: ("fog",),
+    AdvisoryCode.SNOW: ("snow",),
+    AdvisoryCode.FREEZING_CONDITIONS: ("freezing",),
+    AdvisoryCode.HIGH_HUMIDITY: ("humidity",),
+    AdvisoryCode.PLEASANT_WEATHER: ("mild",),
+    AdvisoryCode.CLEAR_NIGHT: ("clear",),
+    AdvisoryCode.INSUFFICIENT_DATA: (),
+}
+
+
+def advisory_emoji(code: AdvisoryCode | None = None, tags: Sequence[str] = ()) -> str:
+    """Return backend-owned emoji; model and database emoji values are never trusted."""
+    if code is not None:
+        return _ADVISORY_EMOJIS.get(code, "ℹ️")
+    tag_emojis = {
+        "rain": "🌧️", "precipitation": "🌧️", "thunder": "⛈️", "thunderstorm": "⛈️",
+        "hail": "🌨️", "snow": "❄️", "fog": "🌫️", "freezing": "🧊", "heat": "🌡️",
+        "temperature": "🌡️", "uv": "☀️", "wind": "💨", "humidity": "💧", "cold": "❄️",
+        "cloud": "☁️", "mild": "🌤️", "clear": "☀️",
+    }
+    return next((tag_emojis[tag.casefold()] for tag in tags if tag.casefold() in tag_emojis), "ℹ️")
 
 
 _MESSAGES: dict[AdvisoryCode, tuple[str, str, Severity, int]] = {
@@ -167,9 +236,20 @@ def _to_mm(value: float | None, unit: str | None) -> float | None:
 
 
 def _messages(codes: set[AdvisoryCode], locale: str) -> tuple[AdvisoryMessage, ...]:
-    language_index = 0 if locale == "vi" else 1
+    language = "vi" if locale.split("-", 1)[0].casefold() == "vi" else "en"
+    language_index = 0 if language == "vi" else 1
     selected = [
-        AdvisoryMessage(code, _MESSAGES[code][2], _MESSAGES[code][3], _MESSAGES[code][language_index])
+        AdvisoryMessage(
+            code,
+            _MESSAGES[code][2],
+            _MESSAGES[code][3],
+            _MESSAGES[code][language_index],
+            language=language,
+            emoji=advisory_emoji(code),
+            source="emergency",
+            rule_id=code.value,
+            condition_tags=_ADVISORY_TAGS[code],
+        )
         for code in codes
     ]
     selected.sort(key=lambda item: (-item.priority, item.code.value))
@@ -348,5 +428,16 @@ async def get_weather_advisories(
             result = await result  # type: ignore[assignment,misc]
         messages = tuple(item for item in result if isinstance(item, AdvisoryMessage))
         return messages[:MAX_ADVISORY_MESSAGES] or fallback
+    except asyncio.CancelledError:
+        raise
     except Exception:
+        resolve_fallback = getattr(advisor, "resolve_fallback", None)
+        if callable(resolve_fallback):
+            try:
+                messages = await resolve_fallback(current, forecast, locale=locale)
+                return tuple(item for item in messages if isinstance(item, AdvisoryMessage))[:MAX_ADVISORY_MESSAGES]
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
         return fallback

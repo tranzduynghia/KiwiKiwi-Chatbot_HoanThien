@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 from app.features.chat import commands as chat_commands
@@ -98,6 +99,40 @@ def _service(app_container, config=None, weather=None):
 def test_app_container_shares_weather_service_and_global_config_with_gemini(app_container):
     assert app_container.gemini_service._weather_service is app_container.weather_service
     assert app_container.gemini_service._weather_config is app_container.weather_config_repo
+
+
+@pytest.mark.asyncio
+async def test_thinking_config_retry_does_not_log_provider_message_or_prompt(caplog, app_container):
+    secret_text = "SENTINEL_PROVIDER_SECRET_AND_PROMPT_TEXT"
+    calls = 0
+
+    async def generate_content(*, model, contents, config):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            error_body = {"error": {"code": "INVALID_ARGUMENT", "message": secret_text}}
+            raise genai_errors.APIError(400, error_body, response=httpx.Response(400, json=error_body))
+        return _response(text="safe reply")
+
+    app_container.gemini_client.aio.models.generate_content = generate_content
+    service = app_container.gemini_service
+    with caplog.at_level("INFO", logger="gemini-bot.chat"):
+        response, thinking = await service.call_model(
+            "gemini-2.5-flash",
+            [],
+            system=secret_text,
+            thinking_level="low",
+            web_search=False,
+            max_retries=1,
+            timeout_sec=1,
+            allow_legacy_live=False,
+        )
+
+    assert calls == 2
+    assert thinking is None
+    assert response.candidates[0].content.parts[0].text == "safe reply"
+    assert secret_text not in caplog.text
+    assert "GEMINI_THINKING_CONFIG_REJECTED status=400 error_type=APIError" in caplog.text
 
 
 def test_manual_tool_declarations_serialize_compatible_gemini_payload():

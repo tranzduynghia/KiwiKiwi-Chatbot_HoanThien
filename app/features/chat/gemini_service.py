@@ -15,10 +15,12 @@ from types import SimpleNamespace
 from enum import Enum
 from typing import Any, Awaitable, Callable, Optional
 
+import httpx
 from google.genai import errors as genai_errors
 from google.genai import types
 
 from app.core.security import redact_secrets
+from app.features.location_format import format_location_label
 from app.core.gemini_routing import (
     ErrorClassification,
     FailureKind,
@@ -44,9 +46,13 @@ from app.features.weather.gemini_advisor import (
     ADVISORY_SYSTEM_INSTRUCTION,
     _ADVISORY_SCHEMA,
     _semantic_payload,
+    advisory_request_failure_code,
+    advisory_validation_failure_code,
     validate_ai_advisory,
 )
+from app.features.weather.advisory import AdvisoryMessage, advisory_emoji, rule_based_advisories
 from app.features.weather.schemas import (
+    AirQuality,
     GeocodingCandidate,
     TemperatureUnit,
     WeatherCurrent,
@@ -55,6 +61,7 @@ from app.features.weather.schemas import (
     WeatherHour,
     WeatherLocation,
 )
+from app.features.weather.presentation import WeatherPresentationData
 from app.features.world_time.geography import Place, parse_zone, zone_city
 from app.features.world_time.service import (
     DISABLED_POLICY, MAX_TARGETS, TOOL_NAME as TIME_TOOL, TOOL_POLICY as TIME_TOOL_POLICY,
@@ -214,6 +221,8 @@ class _ResponseWithToolHistory:
         time_results: tuple[dict[str, Any], ...] | None = None,
         live_failed: bool | None = None,
         weather_advisory: Any = None,
+        weather_advisories: tuple[AdvisoryMessage, ...] | None = None,
+        weather_data: WeatherPresentationData | None = None,
     ):
         self._response = response
         self.manual_tool_calls = tool_names
@@ -222,6 +231,12 @@ class _ResponseWithToolHistory:
         weather_advisory = weather_advisory or getattr(response, "weather_advisory", None)
         if weather_advisory is not None:
             self.weather_advisory = weather_advisory
+        weather_advisories = weather_advisories or getattr(response, "weather_advisories", None)
+        if weather_advisories is not None:
+            self.weather_advisories = weather_advisories
+        weather_data = weather_data or getattr(response, "weather_data", None)
+        if weather_data is not None:
+            self.weather_data = weather_data
         self._fallback_candidates = (
             [
                 SimpleNamespace(
@@ -563,6 +578,49 @@ def _verified_weather_objects(
     return current, forecast
 
 
+def _verified_air_quality_object(
+    verified_results: dict[str, dict[str, Any]],
+) -> AirQuality | None:
+    result = verified_results.get("get_air_quality")
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        return None
+    try:
+        values = dict(result["data"])
+        values["time"] = _wire_datetime(values.get("time"))
+        values["retrieved_at"] = _wire_datetime(values.get("retrieved_at"), required=True)
+        values["units"] = _wire_units(values.get("units"))
+        for key in ("us_aqi", "pm2_5", "pm10", "ozone"):
+            value = values.get(key)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value))
+            ):
+                values[key] = None
+        return AirQuality(**values)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _weather_presentation_data(
+    verified_results: dict[str, dict[str, Any]],
+    location: WeatherLocation | None,
+    *,
+    forecast_day: int | None = None,
+) -> WeatherPresentationData | None:
+    if location is None:
+        return None
+    current, forecast = _verified_weather_objects(verified_results)
+    air_quality = _verified_air_quality_object(verified_results)
+    if current is None and forecast is None and air_quality is None:
+        return None
+    return WeatherPresentationData(
+        location=location,
+        current=current,
+        forecast=forecast,
+        air_quality=air_quality,
+        forecast_day=forecast_day,
+    )
+
+
 def _weather_translation_schema() -> dict[str, Any]:
     return {
         "type": "object",
@@ -583,17 +641,26 @@ def _localized_weather_final(
     *,
     request_id: int,
     hourly_windows: dict[str, list[int]] | None = None,
-) -> tuple[dict[str, str], Any]:
-    """Keep existing deterministic label fallbacks and return advisory only after validation."""
+) -> tuple[dict[str, str], AdvisoryMessage | None, str | None]:
+    """Keep label fallbacks; accept advisory prose only after exact semantic validation."""
     fallback = translate_labels(labels, None, language)
+
+    def rejected(translations: dict[str, str], failure_code: str):
+        log.info(
+            "WEATHER_ADVISORY_FALLBACK id=%s stage=validation failure_code=%s",
+            request_id,
+            failure_code,
+        )
+        return translations, None, failure_code
+
     if not isinstance(text, str) or len(text) > 16000:
-        return fallback, None
+        return rejected(fallback, "missing_or_oversized_json")
     try:
         output = json.loads(text)
     except (ValueError, RecursionError):
-        return fallback, None
+        return rejected(fallback, "invalid_json")
     if type(output) is not dict:
-        return fallback, None
+        return rejected(fallback, "invalid_schema")
 
     translations = translate_labels(
         labels,
@@ -602,7 +669,7 @@ def _localized_weather_final(
     )
     expected = {"labels", *_ADVISORY_SCHEMA["required"]}
     if set(output) != expected:
-        return translations, None
+        return rejected(translations, "invalid_schema")
     advisory_text = json.dumps(
         {key: output[key] for key in _ADVISORY_SCHEMA["required"]}, ensure_ascii=False,
     )
@@ -613,18 +680,11 @@ def _localized_weather_final(
             fields=evidence_fields,
             hourly_windows=hourly_windows,
         )
-    except Exception as exc:
-        log.info("WEATHER_ADVISORY_REJECTED id=%s reason=%s", request_id, type(exc).__name__)
-        return translations, None
+    except (ValueError, json.JSONDecodeError, RecursionError) as exc:
+        return rejected(translations, advisory_validation_failure_code(exc))
     if not validated:
-        return translations, None
-    return translations, SimpleNamespace(
-        text=validated[0].text,
-        language=language,
-        severity=validated[0].severity,
-        condition_tags=tuple(output["condition_tags"]),
-        evidence=tuple(output["evidence"]),
-    )
+        return rejected(translations, "empty_advisory")
+    return translations, validated[0], None
 
 
 def _weather_failure_message(error: dict[str, Any], *, english: bool = False) -> str:
@@ -691,6 +751,7 @@ class GeminiChatService:
         *,
         weather_service: Any = None,
         weather_config_repo: Any = None,
+        weather_advisor: Any = None,
         time_service: TimeService | None = None,
         routing_service: GeminiRoutingService | None = None,
         on_proxy_error: Optional[Callable[[Exception], Awaitable[bool]]] = None,
@@ -701,6 +762,7 @@ class GeminiChatService:
         self._cooldowns = model_cooldowns
         self._weather_service = weather_service
         self._weather_config = weather_config_repo
+        self._weather_advisor = weather_advisor
         self._time_service = time_service
         self._routing_service = routing_service
         self._on_proxy_error = on_proxy_error
@@ -789,7 +851,11 @@ class GeminiChatService:
                     FailureKind.QUOTA: "NORMALIZATION_QUOTA_EXHAUSTED",
                     FailureKind.RATE_LIMIT: "NORMALIZATION_RATE_LIMITED",
                     FailureKind.AUTH: "NORMALIZATION_PROVIDER_ERROR",
+                    FailureKind.PERMISSION: "NORMALIZATION_PROVIDER_ERROR",
                     FailureKind.POLICY: "NORMALIZATION_PROVIDER_ERROR",
+                    FailureKind.CONTEXT_LIMIT: "NORMALIZATION_INVALID_RESPONSE",
+                    FailureKind.INPUT_LIMIT: "NORMALIZATION_INVALID_RESPONSE",
+                    FailureKind.OUTPUT_LIMIT: "NORMALIZATION_INVALID_RESPONSE",
                     FailureKind.SAFETY: "NORMALIZATION_SAFETY_BLOCKED",
                     FailureKind.TRUNCATED: "NORMALIZATION_TRUNCATED",
                     FailureKind.EMPTY: "NORMALIZATION_EMPTY_RESPONSE",
@@ -947,8 +1013,12 @@ class GeminiChatService:
             matches = ()
             tentative = ()
             language = question.original_language.split("-", 1)[0]
-            variants = [(query, "en"), *((v, "en") for v in question.alternative_queries),
-                        (question.normalized_local, language), (original, language)]
+            # Try normalized English names against Open-Meteo first. Only when
+            # those yield no verified exact match do one bounded original/local
+            # spelling attempt in the source language.
+            english_variants = (query, *question.alternative_queries)
+            native_variant = question.normalized_local or original
+            variants = [*((variant, "en") for variant in english_variants), (native_variant, language)]
             attempts: set[tuple[str, str]] = set()
             end = min(deadline, time.monotonic() + 10)
             for variant, search_language in variants:
@@ -1120,11 +1190,36 @@ class GeminiChatService:
             if not rendered:
                 raise UserError(question.message("Không thể lấy dữ liệu tra cứu lúc này. Hãy thử lại sau.",
                                                  "The requested live data is unavailable. Please try again later."))
+            advisory_locale = "vi" if question.original_language.split("-", 1)[0].casefold() == "vi" else "en"
+            weather_data = _weather_presentation_data(
+                results,
+                plan.location,
+                forecast_day=question.forecast_day,
+            )
+            weather_advisories: tuple[AdvisoryMessage, ...] | None = None
+            if weather_data is not None:
+                if self._weather_advisor is not None:
+                    weather_advisories = await self._weather_advisor.resolve_fallback(
+                        weather_data.current,
+                        weather_data.forecast,
+                        locale=advisory_locale,
+                    )
+                else:
+                    weather_advisories = rule_based_advisories(
+                        weather_data.current,
+                        weather_data.forecast,
+                        locale=advisory_locale,
+                    )
+                if question.intent == "both":
+                    time_only = {TIME_TOOL: time_result} if time_result and time_result.get("ok") is True else {}
+                    rendered, _ = live_lines(plan, time_only, {})
             log.info("DEGRADED_RESPONSE id=%s result=verified_direct_data", plan.request_id)
             return _ResponseWithToolHistory(
                 None, (), fallback_text=rendered,
                 time_results=(time_result,) if time_result and time_result.get("ok") is True else (),
                 live_failed=False,
+                weather_data=weather_data,
+                weather_advisories=weather_advisories,
             )
         except asyncio.CancelledError:
             raise
@@ -1158,6 +1253,18 @@ class GeminiChatService:
         if isinstance(forecast_days, bool) or not isinstance(forecast_days, int) or not 1 <= forecast_days <= 7:
             forecast_days = 7
         return config.get("enabled") is True, features, unit, forecast_days
+
+    async def _resolve_weather_advisory_fallback(
+        self,
+        current: WeatherCurrent | None,
+        forecast: WeatherForecast | None,
+        *,
+        locale: str,
+    ) -> tuple[AdvisoryMessage, ...]:
+        resolver = getattr(self._weather_advisor, "resolve_fallback", None)
+        if callable(resolver):
+            return await resolver(current, forecast, locale=locale)
+        return rule_based_advisories(current, forecast, locale=locale)
 
     @staticmethod
     def _tool_error(code: str, message: str) -> dict[str, Any]:
@@ -1200,7 +1307,11 @@ class GeminiChatService:
             if not zone:
                 return self._tool_error("invalid_timezone", "No verified timezone is available.")
             loc = plan.location
-            place = Place(loc.name if loc else zone[0], zone[0], plan.verified_country_code or "")
+            place = Place(
+                format_location_label(loc.name, loc.admin, loc.country) if loc else zone[0],
+                zone[0],
+                plan.verified_country_code or "",
+            )
             return await self._time_service.get_current_time({}, settings, turn, verified=place)
         evidence = _conversation_user_text(contents)
         latest = _latest_user_text(contents)
@@ -1450,6 +1561,20 @@ class GeminiChatService:
                 question.intent in {"time", "both"} and ask_plan.timezone and d.name == TIME_TOOL
                 or question.intent in {"weather", "both"} and ask_plan.location and d.name in WEATHER_DATA_TOOLS
             )]
+            if question.intent in {"time", "both"} and ask_plan.timezone:
+                # /ask has already bound this tool to the backend-verified plan.
+                # Do not invite Gemini to substitute a place or timezone argument.
+                declarations = [
+                    types.FunctionDeclaration(
+                        name=d.name,
+                        description=(
+                            "Return current time for the location already verified and bound by the application. "
+                            "Call with no arguments; do not provide a place or timezone."
+                        ),
+                        parameters=_object_schema({}, ()),
+                    ) if d.name == TIME_TOOL else d
+                    for d in declarations
+                ]
             action = question.weather_action or ("forecast" if question.forecast_day is not None else None)
             if action:
                 requested_weather = {"current": "get_current_weather", "forecast": "get_weather_forecast",
@@ -1540,6 +1665,7 @@ class GeminiChatService:
             final_weather_fields: dict[str, tuple[Any, str | None, str]] | None = None
             final_weather_windows: dict[str, list[int]] = {}
             weather_advisory = None
+            weather_advisory_failure: str | None = None
             while True:
                 function_calls = getattr(response, "function_calls", None) or ()
                 if not function_calls:
@@ -1547,7 +1673,7 @@ class GeminiChatService:
                         labels = {}
                         if final_words:
                             if final_weather_fields is not None:
-                                labels, weather_advisory = _localized_weather_final(
+                                labels, weather_advisory, weather_advisory_failure = _localized_weather_final(
                                     getattr(response, "text", None), final_words,
                                     question.original_language.split("-", 1)[0].casefold(),
                                     final_weather_fields, request_id=ask_plan.request_id,
@@ -1557,11 +1683,37 @@ class GeminiChatService:
                                 labels = translate_labels(
                                     final_words, getattr(response, "text", None), question.original_language,
                                 )
-                        rendered, _ = live_lines(ask_plan, verified_results, labels)
+                        weather_data = _weather_presentation_data(
+                            verified_results,
+                            ask_plan.location,
+                            forecast_day=question.forecast_day,
+                        )
+                        advisory_locale = (
+                            "vi" if question.original_language.split("-", 1)[0].casefold() == "vi" else "en"
+                        )
+                        weather_advisories: tuple[AdvisoryMessage, ...] | None = None
+                        if weather_data is not None:
+                            if weather_advisory is not None:
+                                weather_advisories = (weather_advisory,)
+                            else:
+                                weather_advisories = await self._resolve_weather_advisory_fallback(
+                                    weather_data.current,
+                                    weather_data.forecast,
+                                    locale=advisory_locale,
+                                )
+                            if question.intent == "both":
+                                time_only = {
+                                    TIME_TOOL: verified_results[TIME_TOOL]
+                                } if verified_results.get(TIME_TOOL, {}).get("ok") is True else {}
+                                rendered, _ = live_lines(ask_plan, time_only, labels)
+                        else:
+                            rendered, _ = live_lines(ask_plan, verified_results, labels)
                         return _ResponseWithToolHistory(
-                            response, tuple(called_names), time_results=(),
+                            response, tuple(called_names), time_results=tuple(time_turn.results),
                             fallback_text=rendered or live_error, live_failed=not bool(rendered),
                             weather_advisory=weather_advisory,
+                            weather_advisories=weather_advisories,
+                            weather_data=weather_data,
                         ), tuple(called_names)
                     if time_turn.results:
                         verified = any(result.get("ok") is True for result in time_turn.results)
@@ -1810,11 +1962,20 @@ class GeminiChatService:
                         self._gemini.aio.models.generate_content(model=model, contents=request_contents, config=next_cfg),
                         timeout=min(timeout, remaining) if deadline is not None else timeout,
                     )
-                except Exception as exc:
+                except (
+                    GeminiResponseError,
+                    genai_errors.APIError,
+                    httpx.HTTPError,
+                    asyncio.TimeoutError,
+                    TimeoutError,
+                ) as exc:
                     if not final_words:
                         raise
-                    log.info("LOCALIZATION_FALLBACK id=%s stage=reverse_translation reason=%s",
-                             ask_plan.request_id, type(exc).__name__)
+                    log.info(
+                        "WEATHER_ADVISORY_FALLBACK id=%s stage=final_generation failure_code=%s",
+                        ask_plan.request_id,
+                        advisory_request_failure_code(exc),
+                    )
                     response = SimpleNamespace(text=None, function_calls=[])
                 if final_words:
                     if isinstance(getattr(response, "text", None), str):
@@ -1848,7 +2009,10 @@ class GeminiChatService:
                         retry += 1
                         continue
                     if exc.code == 400 and idx < len(attempts) - 1:
-                        log.info("400 với thinking config, thử lại không thinking: %s", exc.message)
+                        log.info(
+                            "GEMINI_THINKING_CONFIG_REJECTED status=400 error_type=%s",
+                            type(exc).__name__,
+                        )
                         break
                     raise
                 except asyncio.TimeoutError as exc:

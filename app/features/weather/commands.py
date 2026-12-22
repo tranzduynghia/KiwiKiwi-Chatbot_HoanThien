@@ -5,10 +5,7 @@ import asyncio
 import logging
 import math
 import re
-import unicodedata
-from datetime import datetime
 from typing import Any, Awaitable, Callable, Literal, Optional
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
 from discord import app_commands
@@ -33,13 +30,21 @@ from app.features.weather.selection import (
     rank_weather_candidates,
     weather_choice_labels,
 )
-from app.features.weather.semantics import WMO_DESCRIPTIONS, describe_wmo
 from app.features.weather.service import WeatherService
+from app.features.weather.presentation import (
+    MAX_EMBED_TEXT_CHARS,
+    MAX_FORECAST_DAYS,
+    WeatherEmbedRenderer,
+    _build_current_embed,
+    _build_forecast_embed,
+    _location_label,
+    _normalize_city_name,
+    _text,
+    _unit,
+)
 
 log = logging.getLogger("gemini-bot.weather.commands")
 NO_MENTIONS = discord.AllowedMentions.none()
-MAX_EMBED_FIELDS = 25
-MAX_FORECAST_DAYS = 7
 AUTOCOMPLETE_TOTAL_TIMEOUT_SECONDS = 1.25
 AUTOCOMPLETE_PROVIDER_TIMEOUT_SECONDS = 0.8
 _GEOCODING_LANGUAGES = frozenset({
@@ -48,35 +53,11 @@ _GEOCODING_LANGUAGES = frozenset({
     "no", "pl", "pt", "ro", "ru", "sk", "sl", "sq", "sr", "sv", "th", "tr", "uk", "ur",
     "vi", "zh",
 })
-# Conservative internal aggregate text budget; not a claim about a verified platform limit.
-MAX_EMBED_TEXT_CHARS = 5000
 LOCATION_VIEW_TIMEOUT_SECONDS = 120.0
 Locale = Literal["vi", "en"]
 SelectedCandidateHandler = Callable[
     [discord.Interaction, GeocodingCandidate], Awaitable[str]
 ]
-
-
-def _text(value: Any, *, limit: int = 180) -> str:
-    """Escape provider-controlled display text and remove mention behavior."""
-    cleaned = " ".join(str(value or "").split())
-    cleaned = cleaned.replace("@", "@\u200b")
-    cleaned = discord.utils.escape_markdown(cleaned, as_needed=True)
-    return cleaned[:limit]
-
-
-def _location_label(name: str, admin: str | None, country: str | None) -> str:
-    parts: list[str] = []
-    seen: set[str] = set()
-    for part in (name, admin, country):
-        if not part:
-            continue
-        # A geocoder may return the city again as the region, with an acronym.
-        key = _normalize_city_name(re.sub(r"\s*\([^()]*\)\s*$", "", part))
-        if key and key not in seen:
-            seen.add(key)
-            parts.append(_text(part, limit=72))
-    return ", ".join(parts)
 
 
 def _locale(interaction: discord.Interaction, guild_language: Any, global_language: Any) -> Locale:
@@ -91,202 +72,6 @@ def _locale(interaction: discord.Interaction, guild_language: Any, global_langua
         or "en"
     ).casefold()
     return "vi" if discord_locale.startswith("vi") else "en"
-
-
-def _unit(unit: Any) -> TemperatureUnit:
-    try:
-        return TemperatureUnit(unit)
-    except (TypeError, ValueError):
-        return TemperatureUnit.CELSIUS
-
-
-def _number(value: float | None, suffix: str = "", *, digits: int = 1) -> str | None:
-    if value is None or not math.isfinite(float(value)):
-        return None
-    return f"{value:.{digits}f}{suffix}"
-
-
-def _api_unit(value: Any, field: str) -> str:
-    units = getattr(value, "units", ())
-    try:
-        return dict(units).get(field, "")
-    except (TypeError, ValueError):
-        return ""
-
-
-def _with_unit(value: float | None, unit: str, *, digits: int = 1) -> str | None:
-    separator = "" if unit in {"%", "°C", "°F"} else " "
-    return _number(value, f"{separator}{unit}" if unit else "", digits=digits)
-
-
-def _cap_embed_text(embed: discord.Embed) -> discord.Embed:
-    """Bound every text component and keep the embed's aggregate text conservative."""
-    # Builders escape provider text before composition; preserve authored line breaks.
-    title = (embed.title or "")[:256]
-    description = (embed.description or "")[:1024]
-    remaining = max(0, MAX_EMBED_TEXT_CHARS - len(title) - len(description))
-    fields: list[tuple[str, str, bool]] = []
-    for field in embed.fields:
-        if remaining < 2:
-            break
-        name = field.name[:min(256, remaining - 1)] or "—"
-        remaining -= len(name)
-        if remaining < 1:
-            break
-        value = field.value[:min(1024, remaining)] or "—"
-        fields.append((name, value, field.inline))
-        remaining -= len(value)
-
-    embed.title = title or None
-    embed.description = description or None
-    for index in range(len(embed.fields) - 1, -1, -1):
-        embed.remove_field(index)
-    for name, value, inline in fields:
-        embed.add_field(name=name, value=value, inline=inline)
-    return embed
-
-
-def _local_time(value: datetime | None, timezone_name: str | None = None, *, clock_only: bool = False) -> str | None:
-    if value is None or value.tzinfo is None:
-        return None
-    # WeatherService returns destination-local, timezone-aware datetimes. Do not
-    # convert through the host timezone or emit a guessed local clock value.
-    if timezone_name:
-        try:
-            value = value.astimezone(ZoneInfo(timezone_name))
-        except (ZoneInfoNotFoundError, ValueError, TypeError):
-            return None
-    return value.strftime("%H:%M" if clock_only else "%d/%m/%Y · %H:%M %Z")
-
-
-def _aqi_label(value: float | None, locale: Locale) -> str | None:
-    if value is None:
-        return None
-    if value <= 50:
-        category = "Tốt" if locale == "vi" else "Good"
-    elif value <= 100:
-        category = "Trung bình" if locale == "vi" else "Moderate"
-    elif value <= 150:
-        category = "Không tốt cho nhóm nhạy cảm" if locale == "vi" else "Unhealthy for sensitive groups"
-    elif value <= 200:
-        category = "Không tốt" if locale == "vi" else "Unhealthy"
-    elif value <= 300:
-        category = "Rất không tốt" if locale == "vi" else "Very unhealthy"
-    else:
-        category = "Nguy hại" if locale == "vi" else "Hazardous"
-    return f"{value:.0f} · {category}"
-
-
-def _condition(code: int | None, description: str | None, locale: Locale) -> str | None:
-    if code is not None:
-        return describe_wmo(code, locale)[0]
-    return description
-
-
-def _add_metrics(embed: discord.Embed, title: str, metrics: list[tuple[str, str | None]]) -> None:
-    lines = [f"{label}: {value}" for label, value in metrics if value is not None]
-    if lines:
-        embed.add_field(name=title, value="\n".join(lines), inline=False)
-
-
-def _add_advisory_field(
-    embed: discord.Embed,
-    advisories: tuple[AdvisoryMessage, ...],
-    locale: Locale,
-) -> None:
-    if not advisories:
-        return
-    title = "Nhận định" if locale == "vi" else "Advisories"
-    lines = [f"• {message.text}" for message in advisories[:2] if message.text]
-    if lines:
-        embed.add_field(name=title, value="\n".join(lines)[:1024], inline=False)
-
-
-def _build_current_embed(
-    location: WeatherLocation,
-    current: WeatherCurrent,
-    air: AirQuality | None,
-    locale: Locale,
-    advisories: tuple[AdvisoryMessage, ...] = (),
-) -> discord.Embed:
-    temperature_unit = _api_unit(current, "temperature_2m")
-    location_name = _location_label(location.name, location.admin, location.country)
-    title = "Thời tiết hiện tại" if locale == "vi" else "Current weather"
-    embed = discord.Embed(
-        title=f"{title} · {location_name}"[:256],
-        color=0x4F83CC,
-    )
-    vi = locale == "vi"
-    description = _text(_condition(current.weather_code, current.weather_description, locale), limit=160)
-    summary = []
-    if description:
-        summary.append(f"{_text(current.weather_emoji, limit=12) or '🌤️'} {'Trạng thái' if vi else 'Conditions'}: {description}")
-    if time := _local_time(current.time, current.timezone):
-        summary.append(f"{'Giờ địa phương' if vi else 'Local time'}: {time}")
-    embed.description = "\n".join(summary) or None
-
-    temperature = _with_unit(current.temperature, temperature_unit)
-    feels = _with_unit(current.apparent_temperature, _api_unit(current, "apparent_temperature"))
-    thermal = " · ".join(filter(None, (temperature, f"{'cảm giác' if vi else 'feels like'} {feels}" if feels else None)))
-    _add_metrics(embed, "Điều kiện hiện tại" if vi else "Current conditions", [
-        ("🌡️ Nhiệt độ" if vi else "🌡️ Temperature", thermal or None),
-        ("💧 Độ ẩm" if vi else "💧 Humidity", _with_unit(current.humidity, _api_unit(current, "relative_humidity_2m"), digits=0)),
-        ("💨 Gió" if vi else "💨 Wind", _with_unit(current.wind_speed, _api_unit(current, "wind_speed_10m"))),
-        ("☀️ UV", _with_unit(current.uv_index, _api_unit(current, "uv_index"))),
-        ("🌧️ Lượng mưa" if vi else "🌧️ Precipitation", _with_unit(current.precipitation, _api_unit(current, "precipitation"))),
-    ])
-    _add_advisory_field(embed, advisories, locale)
-    if air is not None:
-        _add_metrics(embed, "🌿 Chất lượng không khí" if vi else "🌿 Air quality", [
-            ("US AQI", _aqi_label(air.us_aqi, locale)),
-            ("PM2.5", _with_unit(air.pm2_5, _api_unit(air, "pm2_5"))),
-            ("PM10", _with_unit(air.pm10, _api_unit(air, "pm10"))),
-            ("O₃", _with_unit(air.ozone, _api_unit(air, "ozone"))),
-        ])
-    _add_metrics(embed, "Mặt trời · giờ địa phương" if vi else "Sun · local time", [
-        ("🌅 Bình minh" if vi else "🌅 Sunrise", _local_time(current.sunrise, current.timezone, clock_only=True)),
-        ("🌇 Hoàng hôn" if vi else "🌇 Sunset", _local_time(current.sunset, current.timezone, clock_only=True)),
-    ])
-    return _cap_embed_text(embed)
-
-
-def _build_forecast_embed(
-    location: WeatherLocation,
-    forecast: WeatherForecast,
-    locale: Locale,
-    advisories: tuple[AdvisoryMessage, ...] = (),
-) -> discord.Embed:
-    title = "Dự báo thời tiết" if locale == "vi" else "Weather forecast"
-    temperature_unit = _api_unit(forecast, "temperature_2m_min")
-    location_name = _location_label(location.name, location.admin, location.country)
-    embed = discord.Embed(title=f"{title} · {location_name}"[:256], color=0x3B9C8F)
-    labels = {
-        "vi": ("Thấp / cao", "Khả năng mưa", "Lượng mưa"),
-        "en": ("Low / high", "Rain chance", "Rain amount"),
-    }[locale]
-    days = tuple(forecast.days[:MAX_FORECAST_DAYS])
-    for day in days:
-        date_label = day.date.strftime("%d/%m" if locale == "vi" else "%a %d %b")
-        emoji = _text(day.weather_emoji, limit=12) or "🌤️"
-        condition = _text(_condition(day.weather_code, day.weather_description, locale), limit=120)
-        day_title = f"{emoji} {date_label}" + (f" · {condition}" if condition else "")
-        lines: list[str] = []
-        low = _with_unit(day.temperature_min, temperature_unit)
-        high = _with_unit(day.temperature_max, _api_unit(forecast, "temperature_2m_max"))
-        if low is not None or high is not None:
-            lines.append(f"🌡️ {labels[0]}: {low or '—'} / {high or '—'}")
-        probability = _with_unit(day.precipitation_probability_max, _api_unit(forecast, "precipitation_probability_max"), digits=0)
-        precip = _with_unit(day.precipitation_sum, _api_unit(forecast, "precipitation_sum"))
-        rain = " · ".join(f"{label}: {value}" for label, value in zip(labels[1:], (probability, precip)) if value is not None)
-        if rain:
-            lines.append(f"🌧️ {rain}")
-        value = "\n".join(lines) if lines else ("Không có dữ liệu chi tiết." if locale == "vi" else "No detailed data available.")
-        if len(embed.fields) < MAX_EMBED_FIELDS:
-            embed.add_field(name=day_title[:256], value=value[:1024], inline=False)
-    if not days:
-        embed.description = "Chưa có dữ liệu dự báo." if locale == "vi" else "Forecast data is unavailable."
-    _add_advisory_field(embed, advisories, locale)
-    return _cap_embed_text(embed)
 
 
 def _candidate_description(candidate: GeocodingCandidate) -> str:
@@ -482,12 +267,6 @@ class LocationSelectionView(discord.ui.View):
 
 def _is_vietnam_name(value: str | None) -> bool:
     return (value or "").strip().casefold() in {"vn", "vietnam", "viet nam"}
-
-
-def _normalize_city_name(value: Any) -> str:
-    decomposed = unicodedata.normalize("NFKD", str(value or "").casefold())
-    plain = "".join(char for char in decomposed if not unicodedata.combining(char))
-    return " ".join(plain.replace("_", " ").replace("-", " ").split())
 
 
 def _is_canonical_city(candidate: GeocodingCandidate, city: str) -> bool:
@@ -733,10 +512,14 @@ async def _send_weather(
         await get_weather_advisories(current, forecast, locale=locale, advisor=weather_advisor, location=location)
         if current is not None or forecast is not None else ()
     )
-    if current is not None:
-        embeds.append(_build_current_embed(location, current, air, locale, advisories))
-    if forecast is not None:
-        embeds.append(_build_forecast_embed(location, forecast, locale, advisories))
+    embeds.extend(WeatherEmbedRenderer.render(
+        location=location,
+        locale=locale,
+        current=current,
+        forecast=forecast,
+        air_quality=air,
+        advisories=advisories,
+    ))
 
     if embeds:
         await _followup_embeds(interaction, embeds)

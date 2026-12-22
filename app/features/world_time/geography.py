@@ -13,6 +13,7 @@ from zoneinfo import available_timezones
 from babel import Locale
 
 from app.core.timezone import validate_iana_timezone
+from app.features.location_format import format_location_label
 from app.features.weather.schemas import LocationSearchResult
 
 _OFFSET = re.compile(r"UTC([+-])(\d{1,2})(?::([0-5]\d))?", re.ASCII | re.I)
@@ -211,7 +212,7 @@ class Geography:
                 for q in qualifiers
             ):
                 continue
-            label = ", ".join(dict.fromkeys(v for v in (candidate.name, candidate.admin, candidate.country) if v))
+            label = format_location_label(candidate.name, candidate.admin, candidate.country)
             matched.append((label, candidate))
         if len(matched) > 1:
             return Resolution(issue="ambiguous_location", choices=tuple(dict.fromkeys(label[:120] for label, _ in matched))[:5])

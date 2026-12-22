@@ -67,6 +67,14 @@
       <span>Cấu hình /ask</span>
     </button>
 
+    <button type="button" class="tab-btn" data-tab="weather-advisories">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 15a4 4 0 0 1 4-4h.5A6 6 0 1 1 20 15H4z" />
+        <path d="M8 19l-1 2M13 19l-1 2M18 19l-1 2" />
+      </svg>
+      <span>Nhận định thời tiết</span>
+    </button>
+
     <button type="button" class="tab-btn" data-tab="prompt">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
@@ -1394,6 +1402,101 @@
   </div>
 </section>
         
+<section id="tab-weather-advisories" class="tab-panel hidden min-w-0 max-w-full space-y-5">
+  <div class="flex flex-wrap items-start justify-between gap-3">
+    <div class="min-w-0">
+      <h1 class="text-lg font-semibold tracking-tight text-white">Quy tắc nhận định thời tiết</h1>
+      <p class="mt-1 max-w-3xl text-xs leading-relaxed text-[#8b95a7]">Chỉnh sửa nhận định song ngữ được lưu trên MongoDB. Xem trước và kiểm tra mẫu chạy cục bộ, không gọi Gemini hoặc Discord.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <button id="weather-rules-unlock" type="button" class="btn-ghost hidden">Xác thực để chỉnh sửa</button>
+      <button id="weather-rules-new" type="button" class="btn-primary shrink-0">Tạo quy tắc tùy chỉnh</button>
+    </div>
+  </div>
+
+  <section class="card min-w-0 p-3 xs:p-4 sm:p-5" aria-labelledby="weather-rules-status-title">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="min-w-0">
+        <h2 id="weather-rules-status-title" class="text-sm font-semibold text-slate-100">Trạng thái MongoDB</h2>
+        <p id="weather-rules-status" class="mt-1 text-xs text-slate-400" role="status" aria-live="polite">Đang tải quy tắc nhận định…</p>
+      </div>
+      <button id="weather-rules-reload" type="button" class="btn-ghost">Tải bản mới nhất</button>
+    </div>
+    <p id="weather-rules-metadata" class="mt-3 text-[11px] text-slate-500"></p>
+  </section>
+
+  <section class="card min-w-0 p-3 xs:p-4 sm:p-5 space-y-3" aria-label="Weather advisory rule list">
+    <div class="grid min-w-0 gap-2 sm:grid-cols-[minmax(12rem,1fr)_10rem_10rem_auto]">
+      <label class="min-w-0"><span class="mb-1 block text-[11px] text-slate-400">Tìm kiếm</span><input id="weather-rules-search" class="inp min-w-0" type="search" maxlength="80" placeholder="Tên hoặc nội dung nhận định" /></label>
+      <label><span class="mb-1 block text-[11px] text-slate-400">Loại</span><select id="weather-rules-kind" class="inp"><option value="all">Tất cả</option><option value="default">Mặc định</option><option value="custom">Tùy chỉnh</option></select></label>
+      <label><span class="mb-1 block text-[11px] text-slate-400">Mức độ</span><select id="weather-rules-severity" class="inp"><option value="">Tất cả</option><option value="critical">Nghiêm trọng</option><option value="high">Cao</option><option value="moderate">Trung bình</option><option value="low">Thấp</option><option value="info">Thông tin</option></select></label>
+      <label><span class="mb-1 block text-[11px] text-slate-400">Trạng thái</span><select id="weather-rules-state" class="inp"><option value="">Tất cả</option><option value="true">Đang bật</option><option value="false">Đang tắt</option></select></label>
+    </div>
+    <p id="weather-rules-count" class="text-[11px] text-slate-500" aria-live="polite"></p>
+    <div id="weather-rules-list" class="min-w-0 space-y-2" aria-live="polite"></div>
+  </section>
+
+  <section id="weather-rule-editor" class="card hidden min-w-0 p-3 xs:p-4 sm:p-5 space-y-4" aria-labelledby="weather-rule-editor-title">
+    <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-3">
+      <div><h2 id="weather-rule-editor-title" class="text-sm font-semibold text-slate-100">Nhận định tùy chỉnh mới</h2><p class="mt-1 text-[11px] text-slate-500">Điều kiện được giới hạn và không lồng nhau. Mẫu chỉ nhận biến có tên cho phép.</p></div>
+      <button id="weather-rule-editor-close" type="button" class="btn-ghost">Đóng</button>
+    </div>
+    <div id="weather-rule-editor-status" class="text-xs text-slate-400" role="status" aria-live="polite"></div>
+    <fieldset id="weather-rule-fields" class="min-w-0 space-y-4" disabled>
+      <div class="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <label class="min-w-0"><span class="mb-1 block text-[11px] text-slate-400">Tên</span><input id="weather-rule-name" class="inp min-w-0" maxlength="80" required /></label>
+        <label><span class="mb-1 block text-[11px] text-slate-400">Mức độ</span><select id="weather-rule-severity" class="inp"><option value="critical">Nghiêm trọng</option><option value="high">Cao</option><option value="moderate" selected>Trung bình</option><option value="low">Thấp</option><option value="info">Thông tin</option></select></label>
+        <label><span class="mb-1 block text-[11px] text-slate-400">Ưu tiên (0–100)</span><input id="weather-rule-priority" class="inp" type="number" min="0" max="100" step="1" value="50" /></label>
+        <label><span class="mb-1 block text-[11px] text-slate-400">Emoji</span><input id="weather-rule-emoji" class="inp" maxlength="16" value="ℹ️" /></label>
+      </div>
+      <div class="grid min-w-0 gap-3 sm:grid-cols-2">
+        <label class="flex items-center gap-2 rounded-lg border border-slate-800 px-3 py-2 text-xs text-slate-300"><input id="weather-rule-enabled" type="checkbox" class="accent-sky-500" checked /> Đang bật</label>
+        <label><span class="mb-1 block text-[11px] text-slate-400">Cách ghép điều kiện</span><select id="weather-rule-condition-mode" class="inp"><option value="all">Tất cả điều kiện</option><option value="any">Ít nhất một điều kiện</option></select></label>
+      </div>
+
+      <div class="space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="text-xs font-semibold text-slate-200">Điều kiện</h3><button id="weather-rule-add-condition" type="button" class="btn-ghost">Thêm điều kiện</button></div>
+        <div id="weather-rule-conditions" class="space-y-2"></div>
+        <p class="text-[10px] text-slate-500">Hiện tại dùng giá trị mới nhất; cửa sổ theo giờ là 1–48 giờ; theo ngày là 1–7 ngày. Máy chủ xác thực trường, đơn vị, phép so sánh, phạm vi và cách tổng hợp.</p>
+      </div>
+
+      <div class="grid min-w-0 gap-3 lg:grid-cols-2">
+        <label class="min-w-0"><span class="mb-1 block text-[11px] text-slate-400">Nội dung tiếng Việt · tối đa 320 ký tự</span><textarea id="weather-rule-text-vi" class="inp min-h-24 min-w-0 resize-y" maxlength="320" required placeholder="Biến hỗ trợ: {value}, {threshold}, {unit}, {field}, {scope}, {window_hours}, {window_days}, {rule_name}"></textarea></label>
+        <label class="min-w-0"><span class="mb-1 block text-[11px] text-slate-400">Nội dung tiếng Anh · tối đa 320 ký tự</span><textarea id="weather-rule-text-en" class="inp min-h-24 min-w-0 resize-y" maxlength="320" required placeholder="Allowed variables: {value}, {threshold}, {unit}, {field}, {scope}, {window_hours}, {window_days}, {rule_name}"></textarea></label>
+      </div>
+      <label class="block"><span class="mb-1 block text-[11px] text-slate-400">Thẻ chủ đề · phân cách bằng dấu phẩy (không bắt buộc)</span><input id="weather-rule-tags" class="inp" maxlength="100" placeholder="rain, wind, temperature" /></label>
+
+      <div class="grid min-w-0 gap-3 lg:grid-cols-2">
+        <section class="min-w-0 border-t border-slate-800 pt-3" aria-labelledby="weather-rule-preview-title">
+          <h3 id="weather-rule-preview-title" class="text-xs font-semibold text-slate-200">Xem trước song ngữ</h3>
+          <p id="weather-rule-preview-vi" class="mt-2 break-words text-xs text-slate-300">Nội dung tiếng Việt sẽ hiển thị tại đây.</p>
+          <p id="weather-rule-preview-en" class="mt-2 break-words text-xs text-slate-300">English preview appears here.</p>
+          <button id="weather-rule-preview" type="button" class="btn-ghost mt-3">Xem trước hai ngôn ngữ</button>
+        </section>
+        <section class="min-w-0 border-t border-slate-800 pt-3" aria-labelledby="weather-rule-test-title">
+          <h3 id="weather-rule-test-title" class="text-xs font-semibold text-slate-200">Kiểm tra bằng dữ liệu mẫu</h3>
+          <p class="mt-1 text-[10px] text-slate-500">Nhập °C, mm, %, km/h và mã WMO. Không gọi dịch vụ bên ngoài.</p>
+          <div class="mt-2 grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3">
+            <label><span class="mb-1 block text-[10px] text-slate-500">Temperature °C</span><input id="weather-test-temperature" class="inp" type="number" step="any" value="36" /></label>
+            <label><span class="mb-1 block text-[10px] text-slate-500">Rain probability %</span><input id="weather-test-rain" class="inp" type="number" min="0" max="100" step="any" value="70" /></label>
+            <label><span class="mb-1 block text-[10px] text-slate-500">Precipitation mm</span><input id="weather-test-precipitation" class="inp" type="number" min="0" step="any" value="12" /></label>
+            <label><span class="mb-1 block text-[10px] text-slate-500">Humidity %</span><input id="weather-test-humidity" class="inp" type="number" min="0" max="100" step="any" value="82" /></label>
+            <label><span class="mb-1 block text-[10px] text-slate-500">Wind km/h</span><input id="weather-test-wind" class="inp" type="number" min="0" step="any" value="24" /></label>
+            <label><span class="mb-1 block text-[10px] text-slate-500">UV index</span><input id="weather-test-uv" class="inp" type="number" min="0" step="any" value="7" /></label>
+            <label><span class="mb-1 block text-[10px] text-slate-500">WMO code</span><input id="weather-test-code" class="inp" type="number" min="0" max="999" step="1" value="0" /></label>
+          </div>
+          <button id="weather-rule-test" type="button" class="btn-ghost mt-3">Chạy kiểm tra mẫu</button>
+          <div id="weather-rule-test-result" class="mt-3 text-xs text-slate-300" aria-live="polite"></div>
+        </section>
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3">
+        <p id="weather-rule-save-state" class="text-[11px] text-slate-500">Thay đổi chỉ được lưu sau khi xác nhận với MongoDB.</p>
+        <div class="flex gap-2"><button id="weather-rule-save" type="button" class="btn-primary">Lưu quy tắc</button><button id="weather-rule-cancel" type="button" class="btn-ghost">Hủy</button></div>
+      </div>
+    </fieldset>
+  </section>
+</section>
+
 <section id="tab-prompt" class="tab-panel hidden space-y-5">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div>
@@ -2298,6 +2401,6 @@
 
   
   <script src="/static/vendor/quill/quill.js?v=2.0.3"></script>
-  <script type="module" src="/static/js/dashboard.js?v=spa-20261220-time"></script>
+  <script type="module" src="/static/js/dashboard.js?v=spa-20261222-weather"></script>
 </body>
 </html>

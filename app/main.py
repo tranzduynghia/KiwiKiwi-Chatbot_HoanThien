@@ -55,6 +55,7 @@ from app.features.sessions.discord_lookup import DiscordUserLookupService
 from app.features.sessions.repository import SessionRepository
 from app.features.weather.repository import WeatherConfigRepository
 from app.features.weather.gemini_advisor import GeminiWeatherAdvisor
+from app.features.weather.rules_repository import WeatherAdvisoryRuleRepository
 from app.features.weather.service import WeatherService
 from app.features.world_time.geography import Geography
 from app.features.world_time.service import TimeService
@@ -88,6 +89,7 @@ class AppContainer:
     weather_http_client: httpx.AsyncClient
     weather_service: WeatherService
     weather_config_repo: WeatherConfigRepository
+    weather_advisory_rule_repo: WeatherAdvisoryRuleRepository
 
     audit_repo: AuditRepository
     audit_service: AuditService
@@ -281,6 +283,7 @@ def build_container(
         weather_http_client,
         request_timeout_seconds=8.0,
         max_concurrent_requests=4,
+        max_admitted_requests=12,
     )
     sync_coordinator = WriteBehindSyncCoordinator()
     user_locks = UserLockManager()
@@ -320,6 +323,7 @@ def build_container(
         config_service,
         location_resolver=weather_service.resolve_location_id,
     )
+    weather_advisory_rule_repo = WeatherAdvisoryRuleRepository(db_manager)
     permission_service = PermissionService(permission_repo, audit_service, sync_coordinator)
     auth_service = AuthService(user_repo, permission_service, audit_service, sync_coordinator)
     oauth_service = DiscordOAuthService()
@@ -369,7 +373,11 @@ def build_container(
     # Model Gemini, phiên chat, dịch vụ hỏi đáp và giám sát
     model_cooldowns = ModelCooldownTracker()
     model_registry = ModelRegistry(gemini_client, config_repo, model_cooldowns)
-    weather_advisor = GeminiWeatherAdvisor(gemini_router, model_registry.default_text)
+    weather_advisor = GeminiWeatherAdvisor(
+        gemini_router,
+        model_registry.default_text,
+        rule_repository=weather_advisory_rule_repo,
+    )
     session_repo = SessionRepository(db_manager, config_repo, user_locks)
     usage_stats = UsageStats()
     lifecycle_controller = LifecycleController(
@@ -392,6 +400,7 @@ def build_container(
         model_cooldowns,
         weather_service=weather_service,
         weather_config_repo=weather_config_repo,
+        weather_advisor=weather_advisor,
         time_service=TimeService(
             Geography(weather_service.search_location, lambda query: weather_service.search_location(query, language="vi")),
             weather_http_client,
@@ -537,6 +546,7 @@ def build_container(
         weather_http_client=weather_http_client,
         weather_service=weather_service,
         weather_config_repo=weather_config_repo,
+        weather_advisory_rule_repo=weather_advisory_rule_repo,
         audit_repo=audit_repo,
         audit_service=audit_service,
         config_repo=config_repo,

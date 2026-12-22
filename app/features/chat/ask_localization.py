@@ -9,6 +9,7 @@ from typing import Any
 from babel.dates import format_date
 from babel import UnknownLocaleError
 
+from app.features.location_format import format_location_parts
 from app.features.chat.ask_normalization import AskPlan
 
 TRANSLATIONS_SCHEMA = {
@@ -83,7 +84,9 @@ def live_lines(plan: AskPlan, results: dict[str, dict[str, Any]], labels: dict[s
         return labels.get(value, value)
 
     place = plan.location
-    heading = ", ".join(phrase(x) for x in dict.fromkeys((place.name, place.admin, place.country)) if x) if place else ""
+    heading = ", ".join(phrase(x) for x in format_location_parts(
+        place.name, place.admin, place.country,
+    )) if place else ""
     lines: list[str] = []
 
     for tool, result in results.items():

@@ -18,12 +18,13 @@ from google.genai import types
 from app.core.errors import UserError
 from app.features.chat.ask_localization import VI
 from app.features.chat.ask_location_view import choose_ask_location
-from app.features.chat.ask_normalization import NormalizedAsk, fallback_normalized_ask
+from app.features.chat.ask_normalization import NormalizedAsk, fallback_normalized_ask, resolve_ask_language
 from app.features.chat.commands import register_chat_commands
 from app.features.chat.gemini_service import TIME_TOOL, GeminiChatService, NormalizationFailure
 from app.features.chat.parser import parse_response
 from app.features.models.cooldown import ModelCooldownTracker
 from app.features.weather.gemini_advisor import _field_metadata, _semantic_payload
+from app.features.weather.presentation import WeatherEmbedRenderer
 from app.features.weather.schemas import (
     GeocodingCandidate,
     LocationSearchResult,
@@ -56,6 +57,24 @@ SPRINGFIELDS = (
 
 def deadline():
     return time.monotonic() + 30
+
+
+@pytest.mark.parametrize(("prompt", "question", "preference", "discord", "default", "expected"), [
+    ("Please answer in English: giờ ở Tokyo?", "vi", "fr", "ja-JP", "vi", "en"),
+    ("What time is it in Tokyo?", "en", "vi", "ja-JP", "vi", "en"),
+    ("Còn mấy giờ ở Tokyo?", None, "fr", "ja-JP", "vi", "fr"),
+    ("Question", None, None, "ja-JP", "vi", "ja-jp"),
+    ("Question", None, None, None, "en", "en"),
+    ("Mấy giờ ở Tokyo? Trả lời bằng tiếng Việt", "en", "fr", "ja-JP", "en", "vi"),
+])
+def test_ask_response_language_priority(prompt, question, preference, discord, default, expected):
+    assert resolve_ask_language(
+        prompt,
+        question_language=question,
+        preference=preference,
+        discord_locale=discord,
+        app_default=default,
+    ) == expected
 
 
 def normalized(intent, original=None, name=None, country=None, lang="en", **extra):
@@ -229,6 +248,10 @@ def register_test_ask(app_container, service, session_repo):
     ("Thời tiết ở Thành phố Hồ Chí Minh", normalized("weather", "Thành phố Hồ Chí Minh", "Ho Chi Minh City", "VN", "vi"), (HCMC,), HCMC.timezone),
     ("thoi tiet o hcm", normalized("weather", "hcm", "Ho Chi Minh City", "VN", "vi"), (HCMC,), HCMC.timezone),
     ("Weather in 東京", normalized("weather", "東京", "Tokyo", "JP"), (candidate("Tokyo", "Tokyo", "Japan", "JP", "Asia/Tokyo", 9_000_000),), "Asia/Tokyo"),
+    ("What time is it in Tokyo?", normalized("time", "Tokyo", "Tokyo"),
+     (candidate("Tokyo", "Tokyo", "Japan", "JP", "Asia/Tokyo", 9_000_000),), "Asia/Tokyo"),
+    ("What time is it in Sydney?", normalized("time", "Sydney", "Sydney"),
+     (candidate("Sydney", "New South Wales", "Australia", "AU", "Australia/Sydney", 5_000_000),), "Australia/Sydney"),
     ("東京の天気は？", normalized("weather", "東京", "Tokyo", "JP", "ja"), (candidate("Tokyo", "Tokyo", "Japan", "JP", "Asia/Tokyo", 9_000_000),), "Asia/Tokyo"),
     ("北京现在几点？", normalized("time", "北京", "Beijing", "CN", "zh"), (candidate("Beijing", "Beijing", "China", "CN", "Asia/Shanghai", 9_000_000),), "Asia/Shanghai"),
     ("Thời tiết ở Sài Gòn", normalized("weather", "Sài Gòn", "Ho Chi Minh City", "VN", "vi"), (HCMC,), HCMC.timezone),
@@ -397,6 +420,79 @@ async def test_parallel_both_calls_use_one_verified_location_and_return_both_res
     weather.search_location.assert_awaited_once()
     weather.current.assert_awaited_once()
     time_service.get_current_time.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_time_followup_reuses_previous_verified_zone_only_without_a_new_place():
+    service, _, weather, time_service = build_service((NY, NY_SMALL, LONDON))
+    previous = await service.plan_ask(
+        normalized("time", "New York", "New York"), deadline=deadline(), request_id=80,
+    )
+    searches_after_first = weather.search_location.await_count
+
+    contextual = normalized("time", lang="en", uses_conversation_context=True)
+    reused = await service.plan_ask(contextual, verified=previous, deadline=deadline(), request_id=81)
+    assert reused.timezone == "America/New_York"
+    assert reused.location is previous.location
+    assert weather.search_location.await_count == searches_after_first
+
+    explicit_new_place = normalized(
+        "time", "London, UK", "London, UK", "GB", "en", location_type="city",
+        uses_conversation_context=True,
+    )
+    changed = await service.plan_ask(
+        explicit_new_place, verified=previous, deadline=deadline(), request_id=82,
+    )
+    assert changed.timezone == "Europe/London"
+    assert changed.location.name == "London"
+    assert weather.search_location.await_count == searches_after_first + 1
+    assert time_service.get_current_time.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_time_geocoding_uses_english_first_then_one_native_name_attempt():
+    tokyo_native = candidate("東京", "東京都", "日本", "JP", "Asia/Tokyo", 9_000_000, "PPLC")
+    service, _, weather, _ = build_service()
+    weather.search_location.side_effect = [
+        LocationSearchResult("Tokyo", ()),
+        LocationSearchResult("東京", (tokyo_native,)),
+    ]
+    plan = await service.plan_ask(
+        normalized(
+            "time", "東京", "Tokyo", lang="ja", normalized_local="東京",
+            location_type="city",
+        ),
+        deadline=deadline(), request_id=83,
+    )
+    assert plan.timezone == "Asia/Tokyo"
+    assert plan.location.name == "東京"
+    assert [call.args[0] for call in weather.search_location.await_args_list] == ["Tokyo", "東京"]
+    assert weather.search_location.await_args_list[0].kwargs == {}
+    assert weather.search_location.await_args_list[1].kwargs == {"language": "ja"}
+
+
+@pytest.mark.asyncio
+async def test_live_time_tool_returns_backend_result_for_the_embed_and_has_bound_empty_schema():
+    service, generate, weather, time_service = build_service((LONDON,))
+    plan = await service.plan_ask(
+        normalized("time", "London", "London"), deadline=deadline(), request_id=84,
+    )
+    generate.side_effect = [tool_response((TIME_TOOL, {})), message_response("The time is shown below.")]
+
+    response, _ = await service.call_model(
+        "gemini-3.1-flash-lite",
+        [types.Content(role="user", parts=[types.Part(text="What time is it in London?")])],
+        system=None, thinking_level=None, web_search=False, deadline=deadline(), ask_plan=plan,
+    )
+
+    assert response.time_results[0]["groups"][0]["times"][0]["timezone"] == "UTC"
+    assert time_service.get_current_time.await_args.kwargs["verified"].timezone == "Europe/London"
+    declaration = next(
+        declaration for tool in generate.await_args_list[0].kwargs["config"].tools
+        for declaration in tool.function_declarations if declaration.name == TIME_TOOL
+    )
+    assert declaration.parameters.properties == {}
+    assert weather.register_location.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -634,7 +730,8 @@ async def test_reverse_translation_provider_failure_uses_deterministic_localizat
 
     answer = parse_response(response).text
     assert "Thời tiết hiện tại" in answer and "31°C" in answer
-    assert "LOCALIZATION_FALLBACK" in caplog.text
+    assert "WEATHER_ADVISORY_FALLBACK" in caplog.text
+    assert "stage=final_generation" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -803,7 +900,8 @@ async def test_verified_weather_translation_and_advisory_share_one_existing_fina
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", ["wrong_language", "wrong_evidence", "malformed"])
-async def test_invalid_weather_advisory_output_is_omitted_without_rule_fallback(invalid):
+async def test_invalid_weather_advisory_uses_semantic_fallback_without_losing_weather(invalid, caplog):
+    caplog.set_level(logging.INFO)
     service, generate, weather, _ = build_service((LONDON,))
     plan = await service.plan_ask(
         normalized("weather", "London", "London", lang="en"), deadline=deadline(), request_id=71,
@@ -828,18 +926,21 @@ async def test_invalid_weather_advisory_output_is_omitted_without_rule_fallback(
     assert generate.await_count == 2
     assert getattr(response, "weather_advisory", None) is None
     assert "36°C" in parse_response(response).text
+    assert response.weather_advisories
+    assert response.weather_advisories[0].source == "emergency"
+    assert "WEATHER_ADVISORY_FALLBACK" in caplog.text
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "language,prompt,field_name",
-    [
-        ("vi", "Thời tiết ở HCMC", "💡 Lời nhắc thời tiết"),
-        ("en", "Weather in HCMC", "💡 Weather Advisory"),
+        "language,prompt,field_name",
+        [
+        ("vi", "Thời tiết ở HCMC", "Nhận định"),
+        ("en", "Weather in HCMC", "Advisories"),
     ],
 )
 async def test_ask_sends_verified_metrics_and_advisory_together_and_saves_once(
-    app_container, language, prompt, field_name,
+    app_container, language, prompt, field_name, monkeypatch,
 ):
     service, generate, weather, _ = build_service((HCMC,))
     current = verified_current()
@@ -857,6 +958,18 @@ async def test_ask_sends_verified_metrics_and_advisory_together_and_saves_once(
     generate.side_effect = generate_content
     sessions = _EnabledAskSessions()
     ask = register_test_ask(app_container, service, sessions)
+    renderer_calls = []
+    shared_renderer = WeatherEmbedRenderer.render
+
+    def render_spy(**kwargs):
+        renderer_calls.append(kwargs)
+        return shared_renderer(**kwargs)
+
+    monkeypatch.setattr(
+        WeatherEmbedRenderer,
+        "render",
+        staticmethod(render_spy),
+    )
     sent = []
 
     async def send(content=None, **kwargs):
@@ -879,25 +992,31 @@ async def test_ask_sends_verified_metrics_and_advisory_together_and_saves_once(
 
     assert len(sent) == 1
     content, kwargs = sent[0]
-    assert "36°C" in content
+    assert "details" in content.casefold() or "chi tiết" in content.casefold()
     assert kwargs["ephemeral"] is False and kwargs["wait"] is True
     mentions = kwargs["allowed_mentions"]
     assert mentions.everyone is False and mentions.users is False
     assert mentions.roles is False and mentions.replied_user is False
-    embed = kwargs["embed"]
+    embeds = kwargs["embeds"]
+    assert len(embeds) == 1
+    embed = embeds[0]
     assert isinstance(embed, discord.Embed)
-    assert len(embed.fields) == 1
-    assert embed.fields[0].name == field_name
-    assert embed.fields[0].value == (
-        "Trời nóng và chỉ số UV cao hôm nay; hãy ưu tiên bóng râm."
+    assert len(embed.fields) >= 2
+    condition_field = next(field for field in embed.fields if "conditions" in field.name.casefold() or "điều kiện" in field.name.casefold())
+    assert "36.0°C" in condition_field.value
+    advisory_field = next(field for field in embed.fields if field.name == field_name)
+    assert advisory_field.value == (
+        "🌡️ Trời nóng và chỉ số UV cao hôm nay; hãy ưu tiên bóng râm."
         if language == "vi" else
-        "Hot conditions and a high UV index are present today; prefer shade."
+        "🌡️ Hot conditions and a high UV index are present today; prefer shade."
     )
-    assert embed.fields[0].inline is False
+    assert advisory_field.inline is False
+    assert len(renderer_calls) == 1 and renderer_calls[0]["include_empty_advisory"] is True
     assert generate.await_count == 3  # normalization, tool call, one final output; no advisor generation
     sessions.save_turn.assert_awaited_once()
-    assert sessions.save_turn.await_args.args[2] == content
-    assert "bóng râm" not in sessions.save_turn.await_args.args[2]
+    saved_answer = sessions.save_turn.await_args.args[2]
+    assert "36°C" in saved_answer
+    assert "bóng râm" not in saved_answer
 
 
 @pytest.mark.asyncio

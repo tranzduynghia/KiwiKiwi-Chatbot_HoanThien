@@ -29,6 +29,7 @@ from app.features.audit.router import create_audit_router
 from app.features.auth.dependencies import AccessDeniedError, STEP_UP_DETAIL, StepUpRequiredError
 from app.features.auth.router import create_auth_router
 from app.features.config.router import create_config_router
+from app.features.weather.dashboard_router import create_weather_advisory_router
 from app.features.legal.router import create_legal_router
 from app.features.models.router import create_models_router
 from app.features.monitoring.router import create_monitoring_router
@@ -446,6 +447,15 @@ def create_dashboard_app(container: Any, get_bot: Callable[[], Any]) -> FastAPI:
             get_tunnel_status_fn=container.cloudflare_tunnel.status_snapshot,
         )
     )
+    weather_advisory_rule_repo = getattr(container, "weather_advisory_rule_repo", None)
+    if weather_advisory_rule_repo is not None:
+        app.include_router(
+            create_weather_advisory_router(
+                repository=weather_advisory_rule_repo,
+                audit_service=getattr(container, "audit_service", None),
+                auth_deps=container.auth_deps,
+            )
+        )
     app.include_router(
         create_models_router(
             model_registry=container.model_registry,

@@ -15,6 +15,7 @@ import { createPresenceCardController } from "./features/config/presenceCard.js"
 import { createPromptConfigTabController } from "./features/config/promptConfigTab.js";
 import { createTunnelCardController } from "./features/config/tunnelCard.js";
 import { createWeatherConfigController } from "./features/config/weatherConfig.js";
+import { createWeatherAdvisoriesTabController } from "./features/weather/weatherAdvisoriesTab.js";
 import { createTimeConfigController } from "./features/config/timeConfig.js";
 import { createLegalCmsTabController, initWebTosConsentGate } from "./features/legal/legalCmsTab.js";
 import { createModelsTabController } from "./features/models/modelsTab.js";
@@ -58,7 +59,7 @@ const bootstrap = {
   lockedSections: Array.isArray(rawBootstrap.locked_sections) ? rawBootstrap.locked_sections : ["perms", "sessions", "temp"],
 };
 
-const VALID_TABS = new Set(["status", "ask", "prompt", "models", "perms", "sessions", "legal", "audit", "dashboard-settings"]);
+const VALID_TABS = new Set(["status", "ask", "weather-advisories", "prompt", "models", "perms", "sessions", "legal", "audit", "dashboard-settings"]);
 const DYNAMIC_LOCKABLE_TABS = ["prompt", "ask", "models", "legal", "audit", "status"];
 const TAB_ALIASES = {
   admin: "perms",
@@ -66,6 +67,7 @@ const TAB_ALIASES = {
   session: "sessions",
   security: "dashboard-settings",
   weather: "ask",
+  "weather-rules": "weather-advisories",
 };
 
 function normalizeTabName(rawTab) {
@@ -87,6 +89,7 @@ let permissionsTab;
 let sessionsTab;
 let dashboardSettingsTab;
 let weatherConfig;
+let weatherAdvisories;
 let timeConfig;
 
 function loadAskIntegrations() {
@@ -113,6 +116,7 @@ const stepUp = createStepUpController({
   getActiveTab: () => (activeTab === "legal" && legalCmsTab.isTempActive() ? "temp" : activeTab),
   onLockAll: () => {
     weatherConfig?.syncAccess();
+    weatherAdvisories?.syncAccess();
     timeConfig?.syncAccess();
     if (permissionsTab && stepUp.isSectionLocked("perms")) permissionsTab.destroyAndLock();
     if (sessionsTab && stepUp.isSectionLocked("sessions")) sessionsTab.destroyAndLock();
@@ -122,6 +126,7 @@ const stepUp = createStepUpController({
   },
   onUnlockedTab: (tab, afterUnlock) => {
     weatherConfig?.syncAccess();
+    weatherAdvisories?.syncAccess();
     timeConfig?.syncAccess();
     syncDynamicSectionLocks({ clearOnLock: false });
     if (tab === "perms") {
@@ -281,6 +286,11 @@ weatherConfig = createWeatherConfigController({
   isUnlocked: () => stepUp.isUnlocked(),
   requestUnlock: (afterUnlock) => stepUp.openModal("ask", { force: true, afterUnlock }),
 });
+weatherAdvisories = createWeatherAdvisoriesTabController({
+  isAdmin: bootstrap.isAdmin,
+  isUnlocked: () => stepUp.isUnlocked(),
+  requestUnlock: (afterUnlock) => stepUp.openModal("ask", { force: true, afterUnlock }),
+});
 timeConfig = createTimeConfigController({
   isAdmin: bootstrap.isAdmin,
   isUnlocked: () => stepUp.isUnlocked(),
@@ -358,6 +368,8 @@ function activateTab(
     } else if (safeTab === "prompt" || safeTab === "ask" || safeTab === "models") {
       loadConfig();
       if (safeTab === "ask") loadAskIntegrations();
+    } else if (safeTab === "weather-advisories") {
+      weatherAdvisories?.load();
     } else if (safeTab === "status") {
       statusTab.loadStatus(false, { silent: false });
     }
@@ -367,6 +379,8 @@ function activateTab(
   if (skipAutoLoad) return;
   if (safeTab === "ask") {
     loadAskIntegrations();
+  } else if (safeTab === "weather-advisories") {
+    weatherAdvisories?.load();
   } else if (safeTab === "perms") {
     permissionsTab.loadPermissions();
   } else if (safeTab === "sessions") {

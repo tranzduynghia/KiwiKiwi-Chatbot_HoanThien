@@ -66,6 +66,8 @@ DEFAULT_LOCATION_TTL_SECONDS = 24 * 60 * 60
 DEFAULT_LOCATION_REGISTRY_SIZE = 512
 DEFAULT_WEATHER_CACHE_SIZE = 256
 DEFAULT_MAX_CONCURRENT_REQUESTS = 4
+DEFAULT_MAX_ADMITTED_REQUESTS = 12
+MAX_ADMITTED_REQUESTS_HARD_CAP = 16
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 8.0
 DEFAULT_GEOCODING_TIMEOUT_SECONDS = 2.5
 MAX_GEOCODING_RESULTS = 25
@@ -387,6 +389,7 @@ class WeatherService:
         request_timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
         max_response_body_bytes: int = MAX_RESPONSE_BODY_BYTES,
         max_concurrent_requests: int = DEFAULT_MAX_CONCURRENT_REQUESTS,
+        max_admitted_requests: int = DEFAULT_MAX_ADMITTED_REQUESTS,
         geocoding_timeout_seconds: float = DEFAULT_GEOCODING_TIMEOUT_SECONDS,
         cache_max_entries: int = DEFAULT_WEATHER_CACHE_SIZE,
         location_registry_max_entries: int = DEFAULT_LOCATION_REGISTRY_SIZE,
@@ -401,7 +404,9 @@ class WeatherService:
         if not isinstance(client, httpx.AsyncClient):
             raise TypeError("WeatherService requires an injected httpx.AsyncClient.")
         if (request_timeout_seconds <= 0 or geocoding_timeout_seconds <= 0
-                or max_response_body_bytes < 1 or max_concurrent_requests < 1):
+                or max_response_body_bytes < 1 or max_concurrent_requests < 1
+                or max_admitted_requests < max_concurrent_requests
+                or max_admitted_requests > MAX_ADMITTED_REQUESTS_HARD_CAP):
             raise ValueError("Weather request limits must be positive.")
         if location_registry_max_entries < 1 or location_ttl_seconds <= 0:
             raise ValueError("Location registry limits must be positive.")
@@ -410,6 +415,8 @@ class WeatherService:
         self._geocoding_timeout_seconds = min(float(geocoding_timeout_seconds), float(request_timeout_seconds))
         self._max_response_body_bytes = int(max_response_body_bytes)
         self._request_semaphore = asyncio.Semaphore(int(max_concurrent_requests))
+        self._max_admitted_requests = int(max_admitted_requests)
+        self._admitted_requests = 0
         self._monotonic = monotonic_fn
         self._now_fn = now_fn
         self._geocoding_cache_ttl = float(geocoding_cache_ttl_seconds)
@@ -440,52 +447,74 @@ class WeatherService:
         """Read one bounded provider response using the injected client and fixed endpoint."""
         if endpoint not in {GEOCODING_URL, FORECAST_URL, AIR_QUALITY_URL}:
             raise WeatherTransportError("Weather provider endpoint is not allowlisted.")
+        operation_timeout = (
+            min(self._request_timeout_seconds, float(timeout_seconds))
+            if timeout_seconds is not None else self._request_timeout_seconds
+        )
+        if not math.isfinite(operation_timeout) or operation_timeout <= 0:
+            raise WeatherTimeoutError("Weather provider request timed out.")
+        # Admission is synchronous on this single asyncio loop, so the count and cap
+        # check cannot be interleaved. A full queue fails fast instead of retaining
+        # an unbounded number of semaphore waiters.
+        if self._admitted_requests >= self._max_admitted_requests:
+            raise WeatherTransportError("Weather provider request capacity is full.")
+        self._admitted_requests += 1
         try:
-            async with self._request_semaphore:
-                async with self._client.stream(
-                    "GET",
-                    endpoint,
-                    params=params,
-                    timeout=(min(self._request_timeout_seconds, timeout_seconds)
-                             if timeout_seconds is not None else self._request_timeout_seconds),
-                    headers={"Accept-Encoding": "identity"},
-                    follow_redirects=False,
-                ) as response:
-                    response.raise_for_status()
-                    content_encoding = response.headers.get("content-encoding", "identity").strip().casefold()
-                    if content_encoding not in {"", "identity"}:
-                        raise WeatherPayloadError("Compressed provider responses are not accepted.")
-                    content_length = response.headers.get("content-length")
-                    if content_length:
-                        try:
-                            if int(content_length) > self._max_response_body_bytes:
-                                raise WeatherResponseTooLarge("Provider response exceeded the configured body limit.")
-                        except ValueError:
-                            pass
-                    body = bytearray()
-                    # Compression is disabled/rejected above, so decoded iteration is
-                    # byte-identical to the streamed wire body and also supports HTTPX
-                    # MockTransport responses whose in-memory content is pre-consumed.
-                    async for chunk in response.aiter_bytes():
-                        if len(body) + len(chunk) > self._max_response_body_bytes:
-                            raise WeatherResponseTooLarge("Provider response exceeded the configured body limit.")
-                        body.extend(chunk)
-        except WeatherResponseTooLarge:
-            raise
-        except httpx.TimeoutException as exc:
-            raise WeatherTimeoutError("Weather provider request timed out.") from exc
-        except httpx.HTTPStatusError as exc:
-            raise WeatherHTTPError(exc.response.status_code) from exc
-        except httpx.RequestError as exc:
-            raise WeatherTransportError("Weather provider request failed.") from exc
+            try:
+                # The total deadline covers both waiting for an active slot and all
+                # provider I/O/body decoding, not just HTTPX's network timeout.
+                async with asyncio.timeout(operation_timeout):
+                    async with self._request_semaphore:
+                        async with self._client.stream(
+                            "GET",
+                            endpoint,
+                            params=params,
+                            timeout=operation_timeout,
+                            headers={"Accept-Encoding": "identity"},
+                            follow_redirects=False,
+                        ) as response:
+                            response.raise_for_status()
+                            content_encoding = response.headers.get("content-encoding", "identity").strip().casefold()
+                            if content_encoding not in {"", "identity"}:
+                                raise WeatherPayloadError("Compressed provider responses are not accepted.")
+                            content_length = response.headers.get("content-length")
+                            if content_length:
+                                try:
+                                    if int(content_length) > self._max_response_body_bytes:
+                                        raise WeatherResponseTooLarge(
+                                            "Provider response exceeded the configured body limit."
+                                        )
+                                except ValueError:
+                                    pass
+                            body = bytearray()
+                            # Compression is disabled/rejected above, so decoded iteration is
+                            # byte-identical to the streamed wire body and also supports HTTPX
+                            # MockTransport responses whose in-memory content is pre-consumed.
+                            async for chunk in response.aiter_bytes():
+                                if len(body) + len(chunk) > self._max_response_body_bytes:
+                                    raise WeatherResponseTooLarge(
+                                        "Provider response exceeded the configured body limit."
+                                    )
+                                body.extend(chunk)
+                    payload = json.loads(body)
+            except WeatherResponseTooLarge:
+                raise
+            except httpx.TimeoutException as exc:
+                raise WeatherTimeoutError("Weather provider request timed out.") from exc
+            except TimeoutError as exc:
+                raise WeatherTimeoutError("Weather provider request timed out.") from exc
+            except httpx.HTTPStatusError as exc:
+                raise WeatherHTTPError(exc.response.status_code) from exc
+            except httpx.RequestError as exc:
+                raise WeatherTransportError("Weather provider request failed.") from exc
 
-        try:
-            payload = json.loads(body)
+            if not isinstance(payload, dict):
+                raise WeatherPayloadError("Provider response must be a JSON object.")
+            return payload
         except (json.JSONDecodeError, UnicodeDecodeError, TypeError) as exc:
             raise WeatherPayloadError("Provider response was not valid JSON.") from exc
-        if not isinstance(payload, dict):
-            raise WeatherPayloadError("Provider response must be a JSON object.")
-        return payload
+        finally:
+            self._admitted_requests -= 1
 
     async def _remember_candidates(self, candidates: tuple[GeocodingCandidate, ...]) -> None:
         async with self._verified_candidates_lock:

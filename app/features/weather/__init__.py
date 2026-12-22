@@ -1,4 +1,4 @@
-"""Weather core, deliberately not wired into bot, dashboard, or Gemini yet."""
+"""Weather data, advisory, and presentation components used by bot integrations."""
 
 from app.features.weather.errors import (
     WeatherError,

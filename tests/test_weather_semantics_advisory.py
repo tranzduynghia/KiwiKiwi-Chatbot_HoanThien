@@ -346,6 +346,24 @@ def test_rule_fallback_covers_rain_heat_cold_wind_fog_snow_freezing_humidity_and
     assert rule_based_advisories(empty)[0].code is AdvisoryCode.INSUFFICIENT_DATA
 
 
+@pytest.mark.parametrize(
+    ("weather_overrides", "expected_code", "expected_severity"),
+    (
+        ({"weather_code": 95}, AdvisoryCode.THUNDERSTORM, Severity.HIGH),
+        ({"temperature": 36}, AdvisoryCode.HIGH_TEMPERATURE, Severity.MODERATE),
+        ({"humidity": 90}, AdvisoryCode.HIGH_HUMIDITY, Severity.LOW),
+    ),
+)
+def test_rule_fallback_emits_all_three_advisory_severity_tiers(
+    weather_overrides, expected_code, expected_severity
+):
+    advisories = rule_based_advisories(current(**weather_overrides), locale="en")
+
+    matching = next(message for message in advisories if message.code is expected_code)
+    assert matching.severity is expected_severity
+    assert matching.text
+
+
 def test_rule_conditions_do_not_compare_values_without_known_units():
     unsupported_units = current(units=(), wind_speed=200, wind_gusts=300, precipitation=30)
     codes = {item.code for item in rule_based_advisories(unsupported_units)}

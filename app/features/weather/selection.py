@@ -11,6 +11,7 @@ import unicodedata
 from collections.abc import Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from app.features.location_format import format_location_parts
 from app.features.weather.schemas import GeocodingCandidate
 
 MAX_WEATHER_CANDIDATES = 25
@@ -266,17 +267,7 @@ def weather_choice_labels(candidates: tuple[GeocodingCandidate, ...]) -> tuple[s
     """Build useful labels within Discord's 100-character string-choice name cap."""
     raw_labels: list[str] = []
     for candidate in candidates:
-        parts: list[str] = []
-        seen: set[str] = set()
-        for part in (candidate.name, candidate.admin, candidate.country):
-            if not part:
-                continue
-            key = normalized_place_key(part)
-            if key and key not in seen:
-                seen.add(key)
-                parts.append(" ".join(part.split()))
-        if len(parts) == 1 and (candidate.admin or candidate.country):
-            parts.extend(" ".join(part.split()) for part in (candidate.admin, candidate.country) if part)
+        parts = format_location_parts(candidate.name, candidate.admin, candidate.country)
         raw_labels.append(", ".join(parts) or "Location")
 
     counts: dict[str, int] = {}

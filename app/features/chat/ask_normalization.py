@@ -121,6 +121,67 @@ def fallback_is_english(prompt: str, locale: str) -> bool:
     return locale.lower().startswith("en")
 
 
+_LANGUAGE_NAMES = {
+    "english": "en", "en": "en", "vietnamese": "vi", "vietnamese language": "vi",
+    "tieng anh": "en", "anh": "en", "tieng viet": "vi", "viet": "vi",
+    "french": "fr", "francais": "fr", "spanish": "es", "espanol": "es",
+    "german": "de", "deutsch": "de", "japanese": "ja", "nihongo": "ja",
+    "korean": "ko", "chinese": "zh", "mandarin": "zh", "portuguese": "pt",
+    "italian": "it", "russian": "ru", "thai": "th", "indonesian": "id",
+}
+_LANGUAGE_TAG_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,3}$")
+
+
+def _valid_language(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip().replace("_", "-")
+    if not _LANGUAGE_TAG_RE.fullmatch(candidate):
+        return None
+    return candidate.lower()
+
+
+def _explicit_response_language(prompt: str) -> str | None:
+    """Extract only an explicit reply-language directive from the original text."""
+    raw = prompt[:4000]
+    patterns = (
+        r"\b(?:answer|reply|respond|write|speak|translate)\b.{0,24}?\b(?:in|using)\s+([\w-]{2,40})",
+        r"(?:trả lời|phan hoi|phản hồi|nói|viết)\s+(?:bằng\s+)?(?:tiếng\s+)?([\w-]{2,40})",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, raw, re.IGNORECASE | re.UNICODE)
+        if not match:
+            continue
+        target = match.group(1).strip(" .,!?:;。！？").casefold()
+        named = _LANGUAGE_NAMES.get(place_key(target))
+        if named:
+            return named
+        language_tag = _valid_language(target)
+        if language_tag:
+            return language_tag
+    return None
+
+
+def resolve_ask_language(
+    prompt: str,
+    *,
+    question_language: str | None,
+    preference: str | None = None,
+    discord_locale: str | None = None,
+    app_default: str = "vi",
+) -> str:
+    """Resolve once in explicit request → source question → preference → Discord → app order."""
+    candidates = (
+        _explicit_response_language(prompt),
+        _valid_language(question_language),
+        _valid_language(preference),
+        _valid_language(discord_locale),
+        _valid_language(app_default),
+        "vi",
+    )
+    return next(language for language in candidates if language is not None)
+
+
 def looks_like_live_lookup(prompt: str) -> bool:
     """Only used to report failed classification, never to infer a location or execute a tool."""
     return bool(re.search(

@@ -26,6 +26,21 @@ from app.features.sessions.history import history_to_contents
 from app.web.app import create_dashboard_app
 
 
+def _csrf_headers(client: TestClient) -> dict[str, str]:
+    response = client.get("/api/csrf-token")
+    assert response.status_code == 200
+    return {"X-CSRF-Token": response.json()["csrf_token"]}
+
+
+def _login(client: TestClient, username: str, password: str = "AdminPass123!") -> None:
+    response = client.post(
+        "/auth/login",
+        json={"username": username, "password": password},
+        headers=_csrf_headers(client),
+    )
+    assert response.status_code == 200, response.text
+
+
 @pytest.mark.asyncio
 async def test_csrf_middleware_blocks_null_cross_site_and_mismatched_origin(app_container, fake_db, fake_bot):
     """[SEC-06] Middleware CSRF chặn Origin: null, Sec-Fetch-Site: cross-site và Origin/Referer lệch Host trên cả /api/* và /auth/logout."""
@@ -34,31 +49,44 @@ async def test_csrf_middleware_blocks_null_cross_site_and_mismatched_origin(app_
     web_app = create_dashboard_app(app_container, get_bot=lambda: fake_bot)
 
     with TestClient(web_app) as client:
-        assert client.post("/auth/login", json={"username": "admin", "password": "AdminPass123!"}).status_code == 200
+        _login(client, "admin")
 
         # 1) Origin: null trên /auth/logout và /api/config/presence bị chặn 403
-        assert client.post("/auth/logout", headers={"Origin": "null"}).status_code == 403
+        assert client.post(
+            "/auth/logout", headers={**_csrf_headers(client), "Origin": "null"},
+        ).status_code == 403
         assert (
             client.put(
                 "/api/config/presence",
                 json={"status": "online", "activity_type": "none", "activity_text": ""},
-                headers={"Origin": "null"},
+                headers={**_csrf_headers(client), "Origin": "null"},
             ).status_code
             == 403
         )
 
         # 2) Origin lệch Host bị chặn 403
-        assert client.post("/auth/logout", headers={"Origin": "https://evil.example"}).status_code == 403
+        assert client.post(
+            "/auth/logout", headers={**_csrf_headers(client), "Origin": "https://evil.example"},
+        ).status_code == 403
 
         # 3) Sec-Fetch-Site: cross-site bị chặn 403
-        assert client.post("/auth/logout", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+        assert client.post(
+            "/auth/logout", headers={**_csrf_headers(client), "Sec-Fetch-Site": "cross-site"},
+        ).status_code == 403
 
         # 4) Referer lệch Host bị chặn 403
-        assert client.post("/auth/logout", headers={"Referer": "https://evil.example/form.html"}).status_code == 403
+        assert client.post(
+            "/auth/logout", headers={
+                **_csrf_headers(client), "Referer": "https://evil.example/form.html",
+            },
+        ).status_code == 403
 
         # 5) Origin khớp Host (testserver) được phép
         assert (
-            client.post("/auth/logout", headers={"Origin": "http://testserver"}, follow_redirects=False).status_code
+            client.post(
+                "/auth/logout", headers={**_csrf_headers(client), "Origin": "http://testserver"},
+                follow_redirects=False,
+            ).status_code
             == 303
         )
 
@@ -120,9 +148,11 @@ async def test_sec10_static_extension_allowlist_and_sec11_delete_blacklist_stepu
         # .map hoặc .bak không nằm trong allowlist -> 404
         assert client.get("/static/js/dashboard.js.map").status_code == 404
 
-        client.post("/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+        _login(client, "admin")
         # Không có cookie Step-up -> DELETE blacklist vẫn phải trả 403 LOCKED
-        del_res = client.delete("/api/permissions/blacklist/999999999999999999")
+        del_res = client.delete(
+            "/api/permissions/blacklist/999999999999999999", headers=_csrf_headers(client),
+        )
         assert del_res.status_code == 403
         assert del_res.json()["code"] == "LOCKED"
 
@@ -143,26 +173,31 @@ async def test_rbac_hardening_operator_cannot_disable_dnd_or_read_admin_users_an
     web_app = create_dashboard_app(app_container, get_bot=lambda: fake_bot)
 
     with TestClient(web_app) as admin_client, TestClient(web_app) as op_client:
-        admin_client.post("/auth/login", json={"username": "admin", "password": "AdminPass123!"})
+        _login(admin_client, "admin")
         assert (
             admin_client.put(
                 "/api/config/presence",
                 json={"status": "dnd", "activity_type": "none", "activity_text": ""},
+                headers=_csrf_headers(admin_client),
             ).status_code
             == 200
         )
 
-        op_client.post("/auth/login", json={"username": "operator1", "password": "OperPass123!"})
+        _login(op_client, "operator1", "OperPass123!")
         # Operator không thể đổi từ DND -> online
         assert (
             op_client.put(
                 "/api/config/presence",
                 json={"status": "online", "activity_type": "none", "activity_text": ""},
+                headers=_csrf_headers(op_client),
             ).status_code
             == 403
         )
         # Operator bị chặn 403 trên login-history & permissions/users kể cả sau step-up
-        assert op_client.post("/api/auth/step-up/password", json={"password": "OperPass123!"}).status_code == 200
+        assert op_client.post(
+            "/api/auth/step-up/password", json={"password": "OperPass123!"},
+            headers=_csrf_headers(op_client),
+        ).status_code == 200
         assert op_client.get("/api/auth/login-history").status_code == 403
         assert op_client.get("/api/permissions/users").status_code == 403
 
@@ -507,4 +542,3 @@ def test_sec12_dockerfile_pinned_supply_chain_and_sha256():
     assert "sha256sum -c -" in dockerfile
     assert "WGCF_SHA256_AMD64=" in dockerfile
     assert "WIREPROXY_SHA256_AMD64=" in dockerfile
-

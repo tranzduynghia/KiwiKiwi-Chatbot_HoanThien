@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -17,6 +18,7 @@ from app.features.weather.commands import (
     _build_forecast_embed,
     register_weather_commands,
 )
+from app.features.weather.presentation import WeatherEmbedRenderer
 from app.features.weather.schemas import (
     AirQuality,
     GeocodingCandidate,
@@ -281,6 +283,52 @@ def _candidate(
         timezone="Asia/Ho_Chi_Minh",
         country_code="VN",
     )
+
+
+@pytest.mark.asyncio
+async def test_standalone_weather_uses_shared_renderer_for_verified_results(monkeypatch):
+    service = _Service()
+    location = WeatherLocation("id", "Hanoi", "Hanoi", "Vietnam", 21.0, 105.0, "Asia/Ho_Chi_Minh")
+    advisory = AdvisoryMessage(
+        AdvisoryCode.HIGH_UV, Severity.MODERATE, 72, "Chỉ số UV cao theo dữ liệu hiện tại.",
+        language="en", source="emergency",
+    )
+    render_calls = []
+    original_render = weather_commands.WeatherEmbedRenderer.render
+
+    def render_spy(**kwargs):
+        render_calls.append(kwargs)
+        return original_render(**kwargs)
+
+    async def advisor(*_args):
+        return (advisory,)
+
+    monkeypatch.setattr(
+        weather_commands.WeatherEmbedRenderer,
+        "render",
+        staticmethod(render_spy),
+    )
+    interaction = _interaction(guild_id=None, locale="en-US")
+    await weather_commands._send_weather(
+        interaction,
+        service=service,
+        location=location,
+        view_mode="current",
+        unit=TemperatureUnit.CELSIUS,
+        forecast_days=1,
+        locale="en",
+        weather_advisor=advisor,
+    )
+
+    assert len(render_calls) == 1
+    assert render_calls[0]["location"] is location
+    assert render_calls[0]["current"] is service.current_result
+    assert render_calls[0]["advisories"] == (advisory,)
+    assert len(interaction.followup.calls) == 1
+    sent = interaction.followup.calls[0]
+    embed = sent["embed"] if "embed" in sent else sent["embeds"][0]
+    advisory_field = next(field for field in embed.fields if field.name == "Advisories")
+    assert "☀️" in advisory_field.value and "ℹ️" not in advisory_field.value
 
 
 @pytest.mark.asyncio
@@ -675,6 +723,29 @@ def test_current_and_forecast_embeds_place_bilingual_advisory_after_main_metrics
     assert all(not field.inline for field in (*current_vi.fields, *forecast_en.fields))
 
 
+def test_weather_embed_preserves_available_metrics_and_omits_missing_values():
+    service = _Service()
+    location = WeatherLocation("id", "Hanoi", "Hanoi", "Vietnam", 21.0, 105.0, "Asia/Ho_Chi_Minh")
+    current = replace(
+        service.current_result,
+        temperature=None,
+        apparent_temperature=None,
+        wind_speed=None,
+        weather_code=None,
+        weather_description=None,
+        uv_index=None,
+        precipitation=None,
+    )
+
+    embed = _build_current_embed(location, current, None, "en")
+
+    assert len(embed.fields) == 1
+    assert "Humidity: 70%" in embed.fields[0].value
+    assert "Temperature" not in embed.fields[0].value
+    assert "None" not in str(embed.to_dict())
+    assert "undefined" not in str(embed.to_dict()).casefold()
+
+
 def test_weather_embed_builders_bound_oversized_location_and_provider_text():
     location = WeatherLocation(
         "id",
@@ -724,6 +795,12 @@ def test_weather_embed_builders_bound_oversized_location_and_provider_text():
     )
     forecast = WeatherForecast("id", "UTC", TemperatureUnit.CELSIUS, days, datetime.now(timezone.utc))
     forecast_embed = _build_forecast_embed(location, forecast, "en")
+    combined = WeatherEmbedRenderer.render(
+        location=location,
+        locale="en",
+        current=current,
+        forecast=forecast,
+    )
 
     for embed in (current_embed, forecast_embed):
         total = len(embed.title or "") + len(embed.description or "") + sum(
@@ -734,6 +811,14 @@ def test_weather_embed_builders_bound_oversized_location_and_provider_text():
         assert len(embed.description or "") <= 1024
         assert all(len(field.name) <= 256 and len(field.value) <= 1024 for field in embed.fields)
     assert "@everyone" not in (current_embed.description or "")
+    assert len(combined) == 2
+    combined_total = sum(
+        len(embed.title or "") + len(embed.description or "") + sum(
+            len(field.name) + len(field.value) for field in embed.fields
+        )
+        for embed in combined
+    )
+    assert combined_total <= MAX_EMBED_TEXT_CHARS
 
 
 @pytest.mark.asyncio
