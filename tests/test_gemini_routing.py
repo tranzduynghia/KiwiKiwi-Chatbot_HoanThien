@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from google.genai import errors as genai_errors
+from google.genai import types as genai_types
 
 from app.core.gemini_routing import (
     ErrorClassification,
@@ -18,6 +19,7 @@ from app.core.gemini_routing import (
     Route,
     RoutingDecision,
     classify_exception,
+    extract_response_text,
 )
 from app.core.settings import AppSettings
 from app.main import _direct_fallback_configured, _direct_gemini_settings, build_gemini_http_options
@@ -36,6 +38,14 @@ def response(text="ok", *, finish="STOP", function_calls=()):
         function_calls=list(function_calls),
         prompt_feedback=None,
     )
+
+
+def sdk_response(parts, *, other_candidates=(), finish=genai_types.FinishReason.STOP):
+    candidates = [genai_types.Candidate(
+        content=genai_types.Content(role="model", parts=parts), finish_reason=finish,
+    )]
+    candidates.extend(other_candidates)
+    return genai_types.GenerateContentResponse(candidates=candidates)
 
 
 def client(handler):
@@ -202,6 +212,227 @@ async def test_invalid_json_is_not_accepted_or_rerouted():
 
     assert raised.value.classification.kind is FailureKind.INVALID_RESPONSE
     assert router.state.gateway_transport.state == "closed"
+    direct.aio.models.generate_content.assert_not_awaited()
+    await router.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_text", [False, True], ids=("function-call-only", "mixed-text-and-function-call"))
+async def test_sdk_function_call_responses_do_not_read_text_convenience_property(with_text, caplog):
+    signature = b"opaque-signature"
+    parts = [
+        genai_types.Part(
+            function_call=genai_types.FunctionCall(name="lookup", args={"query": "🌏"}, id="call-1"),
+            thought_signature=signature,
+        ),
+        genai_types.Part(
+            function_call=genai_types.FunctionCall(name="fetch", args={"id": 7}, id="call-2"),
+        ),
+    ]
+    if with_text:
+        parts.insert(0, genai_types.Part(text="**Chào 🌏**"))
+    original_parts = tuple(parts)
+    content = genai_types.Content(role="model", parts=parts)
+    sdk_result = genai_types.GenerateContentResponse(candidates=[
+        genai_types.Candidate(content=content, finish_reason=genai_types.FinishReason.STOP),
+    ])
+    gateway = client(AsyncMock(return_value=sdk_result))
+    direct = client(AsyncMock(return_value=response("must not run")))
+    router = GeminiRoutingService(gateway, direct, gateway_url="https://gateway.invalid/v1/project/name")
+
+    result = await router.generate_content(model="m", contents="p")
+
+    assert result is sdk_result
+    assert result.candidates[0].content is content
+    assert tuple(result.candidates[0].content.parts) == original_parts
+    assert all(
+        actual is original
+        for actual, original in zip(result.candidates[0].content.parts, original_parts)
+    )
+    assert result.candidates[0].content.parts[0 if not with_text else 1].thought_signature == signature
+    assert [part.function_call.name for part in result.candidates[0].content.parts if part.function_call] == [
+        "lookup", "fetch",
+    ]
+    assert (
+        "Warning: there are non-text parts in the response: ['function_call', 'function_call'], "
+        "returning concatenated text result. Check the full candidates.content.parts accessor "
+        "to get the full model response."
+    ) not in caplog.text
+    direct.aio.models.generate_content.assert_not_awaited()
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_sdk_thought_only_response_is_empty_without_reading_text_or_mutating_continuation_parts(monkeypatch):
+    signature = b"opaque-thought-signature"
+    thought_part = genai_types.Part(
+        text="private reasoning", thought=True, thought_signature=signature,
+    )
+    sdk_result = sdk_response([thought_part])
+    original_content = sdk_result.candidates[0].content
+    original_parts = tuple(original_content.parts)
+    assert extract_response_text(sdk_result) is None
+    text_accesses = 0
+
+    def unexpected_text_access(_response):
+        nonlocal text_accesses
+        text_accesses += 1
+        raise AssertionError("GenerateContentResponse.text must not be accessed")
+
+    monkeypatch.setattr(
+        genai_types.GenerateContentResponse,
+        "text",
+        property(unexpected_text_access),
+    )
+    gateway = client(AsyncMock(return_value=sdk_result))
+    direct = client(AsyncMock(return_value=response("must not run")))
+    router = GeminiRoutingService(gateway, direct, gateway_url="https://gateway.invalid/v1/project/name")
+
+    with pytest.raises(GeminiResponseError) as raised:
+        await router.generate_content(model="m", contents="p")
+
+    assert raised.value.classification.kind is FailureKind.EMPTY
+    assert text_accesses == 0
+    assert sdk_result.candidates[0].content is original_content
+    assert tuple(original_content.parts) == original_parts
+    assert original_content.parts[0] is thought_part
+    assert thought_part.thought is True
+    assert thought_part.thought_signature == signature
+    direct.aio.models.generate_content.assert_not_awaited()
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_json_validation_uses_only_first_candidate_text_and_ignores_thoughts(caplog):
+    first_parts = [
+        genai_types.Part(text=' {"choice":'),
+        genai_types.Part(text='"not-user-facing"', thought=True),
+        genai_types.Part(text='"first"}  '),
+        genai_types.Part(inline_data=genai_types.Blob(mime_type="image/png", data=b"opaque")),
+    ]
+    second_candidate = genai_types.Candidate(
+        content=genai_types.Content(role="model", parts=[genai_types.Part(text='{"choice":"second"}')]),
+        finish_reason=genai_types.FinishReason.STOP,
+    )
+    sdk_result = sdk_response(first_parts, other_candidates=(second_candidate,))
+    expected_text = ' {"choice":"first"}  '
+    gateway = client(AsyncMock(return_value=sdk_result))
+    direct = client(AsyncMock(return_value=response("must not run")))
+    router = GeminiRoutingService(gateway, direct, gateway_url="https://gateway.invalid/v1/project/name")
+
+    result = await router.generate_content(
+        model="m", contents="p", config={"response_mime_type": "application/json"},
+    )
+
+    assert extract_response_text(result) == expected_text
+    assert result is sdk_result
+    assert result.candidates[0].content.parts is not None
+    assert (
+        "Warning: there are non-text parts in the response: ['inline_data'], returning concatenated text result. "
+        "Check the full candidates.content.parts accessor to get the full model response."
+    ) not in caplog.text
+    assert "there are 2 candidates, returning text result from the first candidate" not in caplog.text
+    assert (
+        "Warning: there are multiple candidates in the response, returning function calls from the first one."
+    ) not in caplog.text
+    direct.aio.models.generate_content.assert_not_awaited()
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_later_candidate_function_call_cannot_bypass_first_candidate_json_validation():
+    sdk_result = sdk_response(
+        [genai_types.Part(text="not valid JSON")],
+        other_candidates=(genai_types.Candidate(
+            content=genai_types.Content(role="model", parts=[genai_types.Part(
+                function_call=genai_types.FunctionCall(name="alternate_tool", args={}, id="alt-call"),
+            )]),
+            finish_reason=genai_types.FinishReason.STOP,
+        ),),
+    )
+    gateway = client(AsyncMock(return_value=sdk_result))
+    direct = client(AsyncMock(return_value=response("must not run")))
+    router = GeminiRoutingService(gateway, direct, gateway_url="https://gateway.invalid/v1/project/name")
+
+    with pytest.raises(GeminiResponseError) as raised:
+        await router.generate_content(
+            model="m", contents="p", config={"response_mime_type": "application/json"},
+        )
+
+    assert raised.value.classification.kind is FailureKind.INVALID_RESPONSE
+    direct.aio.models.generate_content.assert_not_awaited()
+    await router.close()
+
+
+def test_first_candidate_text_preserves_part_concatenation_and_excludes_thoughts():
+    result = sdk_response(
+        [
+            genai_types.Part(text="  **Xin "),
+            genai_types.Part(text="internal thought", thought=True),
+            genai_types.Part(text="chào 🌏**\n"),
+        ],
+        other_candidates=(genai_types.Candidate(
+            content=genai_types.Content(role="model", parts=[genai_types.Part(text="alternate")]),
+            finish_reason=genai_types.FinishReason.STOP,
+        ),),
+    )
+
+    assert extract_response_text(result) == "  **Xin chào 🌏**\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_reason", "first_parts", "expected_kind", "expected_finish"),
+    [
+        (genai_types.FinishReason.STOP, [], FailureKind.EMPTY, None),
+        (genai_types.FinishReason.BLOCKLIST, [genai_types.Part(text="blocked")], FailureKind.SAFETY, "BLOCKLIST"),
+        (genai_types.FinishReason.SAFETY, [genai_types.Part(text="safety-limited")], FailureKind.SAFETY, "SAFETY"),
+        (genai_types.FinishReason.MAX_TOKENS, [genai_types.Part(text="partial")], FailureKind.TRUNCATED, "MAX_TOKENS"),
+    ],
+    ids=("empty-first", "blocklist-first", "safety-first", "max-tokens-first"),
+)
+async def test_response_validation_uses_only_first_candidate_for_content_and_finish_reason(
+    first_reason, first_parts, expected_kind, expected_finish,
+):
+    second_candidate = genai_types.Candidate(
+        content=genai_types.Content(role="model", parts=[
+            genai_types.Part(text="alternate candidate"),
+            genai_types.Part(function_call=genai_types.FunctionCall(name="alternate_tool", args={}, id="alt-1")),
+        ]),
+        finish_reason=genai_types.FinishReason.STOP,
+    )
+    sdk_result = sdk_response(first_parts, other_candidates=(second_candidate,), finish=first_reason)
+    gateway = client(AsyncMock(return_value=sdk_result))
+    direct = client(AsyncMock(return_value=response("must not run")))
+    router = GeminiRoutingService(gateway, direct, gateway_url="https://gateway.invalid/v1/project/name")
+
+    with pytest.raises(GeminiResponseError) as raised:
+        await router.generate_content(model="m", contents="p")
+
+    assert raised.value.classification.kind is expected_kind
+    assert raised.value.classification.finish_reason == expected_finish
+    direct.aio.models.generate_content.assert_not_awaited()
+    await router.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_without_content", [
+    genai_types.GenerateContentResponse(candidates=[]),
+    genai_types.GenerateContentResponse(candidates=[genai_types.Candidate(content=None)]),
+    genai_types.GenerateContentResponse(candidates=[genai_types.Candidate(
+        content=genai_types.Content(role="model", parts=[]),
+    )]),
+    sdk_response([genai_types.Part(inline_data=genai_types.Blob(mime_type="image/png", data=b"opaque"))]),
+])
+async def test_missing_empty_and_unsupported_only_content_remains_empty(response_without_content):
+    gateway = client(AsyncMock(return_value=response_without_content))
+    direct = client(AsyncMock(return_value=response("must not run")))
+    router = GeminiRoutingService(gateway, direct, gateway_url="https://gateway.invalid/v1/project/name")
+
+    with pytest.raises(GeminiResponseError) as raised:
+        await router.generate_content(model="m", contents="p")
+
+    assert raised.value.classification.kind is FailureKind.EMPTY
     direct.aio.models.generate_content.assert_not_awaited()
     await router.close()
 

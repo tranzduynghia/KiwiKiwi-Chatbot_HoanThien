@@ -9,8 +9,8 @@ from app.features.chat.cooldown import UserCooldownTracker
 from app.features.chat.parser import explain_error, parse_response
 
 
-def test_parse_response_extracts_text_thoughts_sources_and_tokens():
-    """Đảm bảo `parse_response` tách đúng nội dung chính, suy nghĩ, nguồn Google Search và token."""
+def test_parse_response_extracts_user_text_sources_and_tokens_without_thoughts():
+    """Extract user-facing text and metadata while always excluding internal thought parts."""
     fake_resp = SimpleNamespace(
         candidates=[
             SimpleNamespace(
@@ -38,7 +38,7 @@ def test_parse_response_extracts_text_thoughts_sources_and_tokens():
 
     parsed = parse_response(fake_resp)
     assert parsed.text == "Xin chào thế giới!"
-    assert parsed.thoughts == "Đang phân tích bước 1..."
+    assert parsed.thoughts == ""
     assert parsed.sources == [("Tài liệu A", "https://a.example"), ("Tài liệu B", "https://b.example")]
     assert parsed.queries == ["kiwikiwi bot"]
     assert parsed.finish == "STOP"

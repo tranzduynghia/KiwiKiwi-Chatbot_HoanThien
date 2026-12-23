@@ -14,7 +14,13 @@ from typing import Any, Callable
 import httpx
 from google.genai import errors as genai_errors
 
-from app.core.gemini_routing import GeminiResponseError, GeminiRoutingService, RoutingDecision, stable_signature
+from app.core.gemini_routing import (
+    GeminiResponseError,
+    GeminiRoutingService,
+    RoutingDecision,
+    extract_response_text,
+    stable_signature,
+)
 from app.features.weather.advisory import (
     DEFAULT_THRESHOLDS,
     AdvisoryCode,
@@ -502,10 +508,29 @@ _TAG_TOPICS = {
 _NUMBER_RE = re.compile(r"(?<![\w])[-+]?\d+(?:[.,]\d+)?")
 _DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b")
 _TIME_RE = re.compile(r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?:\s?(?:am|pm))?(?!\d)", re.IGNORECASE)
-_UNIT_RE = re.compile(r"\s*(°\s*[CF]|%|km/h|kmh|m/s|mph|mi/h|mm|cm|hPa|Pa|W/m²|wmo\s+code)", re.IGNORECASE)
+_UNIT_RE = re.compile(
+    r"\s*(°\s*[CF]|độ\s*[CF]|degrees?\s+(?:celsius|fahrenheit)|celsius|fahrenheit|%|percent(?:age)?|"
+    r"km/h|kmh|m/s|mph|mi/h|millimeters?|mm|centimeters?|cm|inch(?:es)?|hPa|Pa|W/m²|wmo\s+code)",
+    re.IGNORECASE,
+)
+_MEASUREMENT_UNIT_ALIASES: dict[str, tuple[str, str]] = {
+    "°c": ("temperature", "celsius"), "celsius": ("temperature", "celsius"),
+    "độ c": ("temperature", "celsius"),
+    "°f": ("temperature", "fahrenheit"), "fahrenheit": ("temperature", "fahrenheit"),
+    "độ f": ("temperature", "fahrenheit"),
+    "km/h": ("speed", "km/h"), "kmh": ("speed", "km/h"),
+    "m/s": ("speed", "m/s"), "mph": ("speed", "mph"), "mi/h": ("speed", "mph"),
+    "mm": ("precipitation", "mm"), "millimeter": ("precipitation", "mm"),
+    "millimeters": ("precipitation", "mm"), "cm": ("precipitation", "cm"),
+    "centimeter": ("precipitation", "cm"), "centimeters": ("precipitation", "cm"),
+    "inch": ("precipitation", "inch"), "inches": ("precipitation", "inch"),
+    "hpa": ("pressure", "hpa"), "pa": ("pressure", "pa"),
+    "%": ("percent", "percent"), "percent": ("percent", "percent"),
+    "percentage": ("percent", "percent"),
+}
 _NUMERIC_FIELD_CUES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (r"\b(?:temperature|temp)\b|nhiệt độ", ("heat", "cold")),
-    (r"\b(?:precipitation|rainfall|rain chance)\b|lượng mưa|khả năng mưa", ("rain",)),
+    (r"\b(?:temperature|temp|heat|hot|cold)\b|nhiệt độ|nóng|lạnh", ("heat", "cold")),
+    (r"\b(?:precipitation|rainfall|rain chance|chance of rain|rain probability)\b|lượng mưa|khả năng mưa", ("rain",)),
     (r"\b(?:uv|ultraviolet)\b|tia cực tím", ("uv",)),
     (r"\b(?:humidity|humid)\b|độ ẩm", ("humidity",)),
     (r"\b(?:wind|gust)\b|gió", ("wind",)),
@@ -516,18 +541,59 @@ _UNSUPPORTED_CLAIM_RE = re.compile(
     re.IGNORECASE,
 )
 _UNIT_WORD_RE = re.compile(
-    r"°\s*[CF]\b|\b(?:celsius|fahrenheit|km/h|kmh|m/s|mph|mi/h|mm|cm|hPa|Pa|AQI)\b|%|W/m²",
+    r"°\s*[CF]\b|độ\s*[CF]\b|\b(?:degrees?\s+(?:celsius|fahrenheit)|celsius|fahrenheit|percent(?:age)?|"
+    r"km/h|kmh|m/s|mph|mi/h|millimeters?|mm|centimeters?|cm|inch(?:es)?|hPa|Pa|AQI)\b|%|W/m²",
     re.IGNORECASE,
 )
 _WRITTEN_NUMERIC_UNIT_RE = re.compile(
     r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|"
     r"sixty|seventy|eighty|ninety|hundred|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)\s+"
-    r"(?:degrees?|°[CF]|celsius|fahrenheit|percent|%|millimeters?|centimeters?|kilometers?|hours?|days?|"
-    r"km/h|kmh|m/s|độ|giờ|ngày|mm|cm)\b",
+    r"(?:degrees?|°[CF]|celsius|fahrenheit|percent|%|millimeters?|centimeters?|kilometers?|inch(?:es)?|hours?|days?|"
+    r"km/h|kmh|m/s|mph|mi/h|độ|giờ|ngày|mm|cm)\b",
     re.IGNORECASE,
 )
 _FUTURE_RE = re.compile(r"\bwill\b|\bexpected to\b|\bforecast(?:s|ed)?\b|\bsẽ\b|\bdự báo\b", re.IGNORECASE)
 _TOMORROW_RE = re.compile(r"\btomorrow\b|\bngày mai\b", re.IGNORECASE)
+_RECOMMENDATION_PATTERNS: dict[str, tuple[str, ...]] = {
+    "rain": (
+        r"\b(?:umbrellas?|raincoats?|waterproof(?:ing)?)\b", r"\b(?:dù|ô|áo mưa)\b",
+    ),
+    "uv": (
+        r"\b(?:sunscreen|sunblock|sun protection|protect(?:ion)? from the sun|seek shade|use shade)\b",
+        r"kem chống nắng|bóng râm|che nắng|tránh nắng",
+    ),
+    "heat": (
+        r"\b(?:take breaks?|pace yourself|slow down|limit strenuous|keep hydrated|drink water)\b",
+        r"nghỉ giải lao|uống đủ nước|hạn chế gắng sức",
+    ),
+    "wind": (
+        r"\b(?:secure|tie down|bring in|wind precautions|be careful outdoors|avoid exposed areas)\b",
+        r"cố định|buộc chặt|cẩn thận khi ra ngoài|tránh nơi trống trải",
+    ),
+}
+_RAIN_GUARANTEE_RE = re.compile(
+    r"\b(?:rain|precipitation)\s+(?:is|will be)\s+(?:guaranteed|certain|inevitable)\b|"
+    r"\b(?:will definitely|will certainly|is certain to)\s+(?:rain|precipitate)\b|"
+    r"\b(?:chắc chắn|đảm bảo)\s+(?:sẽ\s+)?mưa\b",
+    re.IGNORECASE,
+)
+_RAIN_PROBABILISTIC_RE = re.compile(
+    r"\b(?:chance of rain|rain chance|possible rain|rain is possible|may rain|might rain|could rain)\b|"
+    r"(?:khả năng mưa|có thể mưa|có khả năng mưa)",
+    re.IGNORECASE,
+)
+_WIND_PRECAUTION_RE = re.compile(
+    r"\b(?:secure|tie down|bring in)\b.{0,32}\b(?:loose|lightweight|outdoor)\b|"
+    r"\b(?:wind precautions|be careful outdoors|avoid exposed areas)\b|"
+    r"cố định.{0,24}(?:vật dụng|đồ)|buộc chặt|cẩn thận khi ra ngoài|tránh nơi trống trải",
+    re.IGNORECASE,
+)
+_COMBINED_HEAT_HUMIDITY_RE = re.compile(
+    r"\b(?:hot|heat|warm|high temperatures?)\b.{0,48}\b(?:humid|humidity|muggy|sticky)\b|"
+    r"\b(?:humid|humidity|muggy|sticky)\b.{0,48}\b(?:hot|heat|warm|high temperatures?)\b|"
+    r"(?:nóng|oi bức).{0,48}(?:ẩm|độ ẩm)|(?:ẩm|độ ẩm).{0,48}(?:nóng|oi bức)",
+    re.IGNORECASE,
+)
 _HOURLY_WINDOW_CLAIMS = {
     "next_1h": re.compile(
         r"\b(?:next hour|next 1h|next 1 hour|in the next hour|within the next hour)\b|"
@@ -552,6 +618,81 @@ _HOURLY_WINDOW_CLAIMS = {
 }
 
 
+def _normalized_unit(unit: str | None) -> str:
+    normalized = " ".join((unit or "").split()).casefold().replace("° ", "°")
+    if normalized.startswith("degrees "):
+        normalized = normalized.removeprefix("degrees ")
+    elif normalized.startswith("degree "):
+        normalized = normalized.removeprefix("degree ")
+    return normalized
+
+
+def _measurement_unit(unit: str | None) -> tuple[str, str] | None:
+    return _MEASUREMENT_UNIT_ALIASES.get(_normalized_unit(unit))
+
+
+def _units_compatible(first: str | None, second: str | None) -> bool:
+    first_normalized = _normalized_unit(first)
+    second_normalized = _normalized_unit(second)
+    if first_normalized == second_normalized:
+        return True
+    first_measurement = _measurement_unit(first)
+    second_measurement = _measurement_unit(second)
+    return bool(first_measurement and second_measurement and first_measurement[0] == second_measurement[0])
+
+
+def _convert_measurement(value: float, source_unit: str | None, target_unit: str | None) -> float | None:
+    """Convert only recognized, like-dimension weather units; unknown units stay exact-match only."""
+    source_normalized = _normalized_unit(source_unit)
+    target_normalized = _normalized_unit(target_unit)
+    if source_normalized == target_normalized:
+        return value
+    source = _measurement_unit(source_unit)
+    target = _measurement_unit(target_unit)
+    if source is None or target is None or source[0] != target[0]:
+        return None
+    dimension, source_key = source
+    _target_dimension, target_key = target
+    if dimension == "temperature":
+        celsius = value if source_key == "celsius" else (value - 32.0) * 5.0 / 9.0
+        return celsius if target_key == "celsius" else celsius * 9.0 / 5.0 + 32.0
+    base_units = {
+        "speed": {"km/h": 1.0 / 3.6, "m/s": 1.0, "mph": 0.44704},
+        "precipitation": {"mm": 1.0, "cm": 10.0, "inch": 25.4},
+        "pressure": {"pa": 1.0, "hpa": 100.0},
+        "percent": {"percent": 1.0},
+    }
+    factors = base_units.get(dimension)
+    if factors is None:
+        return None
+    return value * factors[source_key] / factors[target_key]
+
+
+def _numeric_rounding_tolerance(token: str) -> float:
+    decimal_part = token.replace(",", ".").partition(".")[2]
+    return 0.5 * (10.0 ** -len(decimal_part)) if decimal_part else 0.5
+
+
+def _closest_numeric_topics(text: str, number_start: int, number_end: int) -> tuple[str, ...]:
+    matches: list[tuple[int, tuple[str, ...]]] = []
+    context_start = max(0, number_start - 48)
+    context_end = min(len(text), number_end + 24)
+    for cue, topics in _NUMERIC_FIELD_CUES:
+        for match in re.finditer(cue, text[context_start:context_end], re.IGNORECASE):
+            cue_start = context_start + match.start()
+            cue_end = context_start + match.end()
+            distance = max(cue_start - number_end, number_start - cue_end, 0)
+            matches.append((distance, topics))
+    if not matches:
+        return ()
+    nearest_distance = min(distance for distance, _topics in matches)
+    return tuple(dict.fromkeys(
+        topic
+        for distance, topics in matches if distance == nearest_distance
+        for topic in topics
+    ))
+
+
 def _field_matches(ref: str, pattern: str) -> bool:
     if "[*]" not in pattern:
         return ref == pattern
@@ -566,7 +707,117 @@ def _topic_in_text(text: str, topic: str) -> bool:
     return any(
         re.search(pattern, text, re.IGNORECASE) if pattern.startswith("\\b") else pattern.casefold() in text.casefold()
         for pattern in _CLAIM_PATTERNS[topic]
-    )
+    ) or _recommendation_in_text(text, topic)
+
+
+def _recommendation_in_text(text: str, topic: str) -> bool:
+    return any(re.search(pattern, text, re.IGNORECASE) for pattern in _RECOMMENDATION_PATTERNS.get(topic, ()))
+
+
+def _temperature_celsius(value: Any, unit: str | None) -> float | None:
+    if type(value) not in (int, float) or not math.isfinite(float(value)):
+        return None
+    converted = _convert_measurement(float(value), unit, "°C")
+    return converted
+
+
+def _ref_scope(ref: str) -> str | None:
+    if ref.startswith("current.hour[") or ref.startswith("forecast.hour["):
+        return ref.split(".", 2)[0] + "." + ref.split(".", 2)[1]
+    if ref.startswith("current.") and ".hour[" not in ref:
+        return "current"
+    return None
+
+
+def _combined_hot_humid_supported(
+    cited: set[str], fields: dict[str, tuple[Any, str | None, str]], advisory: str, *, scope: str | None = None,
+) -> bool:
+    if not _COMBINED_HEAT_HUMIDITY_RE.search(advisory):
+        return False
+    temperatures: dict[str, bool] = {}
+    humidities: dict[str, bool] = {}
+    for ref in cited:
+        ref_scope = _ref_scope(ref)
+        if ref_scope is None or (scope is not None and scope != ref_scope):
+            continue
+        value, unit, _timestamp = fields[ref]
+        if ref.endswith((".temperature", ".apparent_temperature")):
+            celsius = _temperature_celsius(value, unit)
+            if celsius is not None and celsius >= DEFAULT_THRESHOLDS.high_temperature_celsius:
+                temperatures[ref_scope] = True
+        elif ref.endswith(".humidity"):
+            if type(value) in (int, float) and unit == "%" and math.isfinite(float(value)):
+                if DEFAULT_THRESHOLDS.pleasant_max_humidity_percent <= float(value) <= 100:
+                    humidities[ref_scope] = True
+    return any(scope in humidities for scope in temperatures)
+
+
+def _recommendation_supported(
+    topic: str,
+    cited: set[str],
+    fields: dict[str, tuple[Any, str | None, str]],
+    advisory: str,
+) -> bool:
+    if not _recommendation_in_text(advisory, topic):
+        return False
+    if topic == "rain":
+        if _RAIN_GUARANTEE_RE.search(advisory):
+            return False
+        for ref in cited:
+            if not any(_field_matches(ref, pattern) for pattern in _TOPIC_FIELDS["rain"]):
+                continue
+            value, unit, _timestamp = fields[ref]
+            if ref.endswith((".precipitation_probability_max", ".precipitation_probability")):
+                if type(value) in (int, float) and unit == "%" and math.isfinite(float(value)) and 0 < value <= 100:
+                    return True
+            elif ref.endswith((".precipitation_sum", ".precipitation")):
+                if type(value) in (int, float) and unit == "mm" and value >= DEFAULT_THRESHOLDS.meaningful_precipitation_mm:
+                    return True
+            elif ref.endswith(".weather_code") and type(value) is int and value in _WMO_TOPIC_CODES["rain"]:
+                return True
+        return False
+    if topic == "uv":
+        for ref in cited:
+            if not any(_field_matches(ref, pattern) for pattern in _TOPIC_FIELDS["uv"]):
+                continue
+            value = fields[ref][0]
+            if type(value) in (int, float) and math.isfinite(float(value)) and value >= 3:
+                return True
+        return False
+    if topic == "heat":
+        if _combined_hot_humid_supported(cited, fields, advisory):
+            return True
+        for ref in cited:
+            if not any(_field_matches(ref, pattern) for pattern in _TOPIC_FIELDS["heat"]):
+                continue
+            celsius = _temperature_celsius(fields[ref][0], fields[ref][1])
+            if celsius is not None and celsius >= DEFAULT_THRESHOLDS.high_temperature_celsius:
+                return True
+            if ref.endswith(".temperature") or ref.endswith(".apparent_temperature"):
+                continue
+        for ref in cited:
+            if not any(_field_matches(ref, pattern) for pattern in _TOPIC_FIELDS["humidity"]):
+                continue
+            value, unit, _timestamp = fields[ref]
+            if type(value) in (int, float) and unit == "%" and math.isfinite(float(value)):
+                if value >= DEFAULT_THRESHOLDS.high_humidity_percent:
+                    return True
+        return False
+    if topic == "wind" or _WIND_PRECAUTION_RE.search(advisory):
+        for ref in cited:
+            if not any(_field_matches(ref, pattern) for pattern in _TOPIC_FIELDS["wind"]):
+                continue
+            value, unit, _timestamp = fields[ref]
+            if type(value) not in (int, float) or not math.isfinite(float(value)):
+                continue
+            kmh = _convert_measurement(float(value), unit, "km/h")
+            if kmh is None:
+                continue
+            threshold = DEFAULT_THRESHOLDS.strong_gust_kmh if ref.endswith("wind_gusts") else DEFAULT_THRESHOLDS.strong_wind_kmh
+            if kmh >= threshold:
+                return True
+        return False
+    return False
 
 
 def _topic_supported(
@@ -589,7 +840,10 @@ def _topic_supported(
         if topic == "rain" and not ref.endswith(".weather_code"):
             value, unit, _timestamp = fields[ref]
             if ref.endswith((".precipitation_probability_max", ".precipitation_probability")):
-                if type(value) not in (int, float) or unit != "%" or value < DEFAULT_THRESHOLDS.rain_probability_percent:
+                probabilistic_statement = _RAIN_PROBABILISTIC_RE.search(advisory)
+                if (type(value) not in (int, float) or unit != "%"
+                        or (value < DEFAULT_THRESHOLDS.rain_probability_percent
+                            and not (probabilistic_statement and 0 < value <= 100))):
                     continue
             elif ref.endswith(".precipitation_sum") or ref.endswith(".precipitation"):
                 if type(value) not in (int, float) or unit != "mm" or value < DEFAULT_THRESHOLDS.meaningful_precipitation_mm:
@@ -604,18 +858,34 @@ def _topic_supported(
                 continue
             if topic == "cold" and celsius > DEFAULT_THRESHOLDS.cold_temperature_celsius:
                 continue
-        if topic == "uv" and re.search(r"\b(?:high|elevated)\b|cao", advisory, re.IGNORECASE):
+        if topic == "uv" and _recommendation_in_text(advisory, "uv"):
+            value = fields[ref][0]
+            if type(value) not in (int, float) or not math.isfinite(float(value)) or value < 3:
+                continue
+        elif topic == "uv" and re.search(r"\b(?:high|elevated)\b|cao", advisory, re.IGNORECASE):
             value = fields[ref][0]
             if type(value) not in (int, float) or value < DEFAULT_THRESHOLDS.high_uv_index:
                 continue
         if topic == "humidity" and re.search(r"\b(?:high|humid|muggy)\b|cao|oi bức", advisory, re.IGNORECASE):
             value, unit, _timestamp = fields[ref]
-            if type(value) not in (int, float) or unit != "%" or value < DEFAULT_THRESHOLDS.high_humidity_percent:
+            combined = (
+                type(value) in (int, float)
+                and unit == "%"
+                and value >= DEFAULT_THRESHOLDS.pleasant_max_humidity_percent
+                and _combined_hot_humid_supported(cited, fields, advisory, scope=_ref_scope(ref))
+            )
+            if (type(value) not in (int, float) or unit != "%"
+                    or (value < DEFAULT_THRESHOLDS.high_humidity_percent and not combined)):
                 continue
-        if topic == "wind" and re.search(r"\b(?:strong|high|powerful)\b|mạnh", advisory, re.IGNORECASE):
+        if topic == "wind" and (
+            re.search(r"\b(?:strong|high|powerful)\b|mạnh", advisory, re.IGNORECASE)
+            or _recommendation_in_text(advisory, "wind")
+            or _WIND_PRECAUTION_RE.search(advisory)
+        ):
             value, unit, _timestamp = fields[ref]
+            kmh = _convert_measurement(float(value), unit, "km/h") if type(value) in (int, float) else None
             threshold = DEFAULT_THRESHOLDS.strong_gust_kmh if ref.endswith("wind_gusts") else DEFAULT_THRESHOLDS.strong_wind_kmh
-            if type(value) not in (int, float) or unit not in {"km/h", "kmh"} or value < threshold:
+            if kmh is None or kmh < threshold:
                 continue
         if topic == "freezing" and not ref.endswith(".weather_code"):
             continue
@@ -648,11 +918,16 @@ def _validate_text_claims(
     """Apply conservative, explainable guardrails; these do not prove prose accuracy."""
     if _UNSUPPORTED_CLAIM_RE.search(advisory):
         raise ValueError("AQI, official-warning, or emergency claims are outside this weather payload")
+    if _RAIN_GUARANTEE_RE.search(advisory):
+        raise ValueError("advisory makes an unsupported guarantee about rain")
     if _WRITTEN_NUMERIC_UNIT_RE.search(advisory):
         raise ValueError("advisory contains a written numeric claim that cannot be matched exactly")
 
     for topic in _CLAIM_PATTERNS:
-        if _topic_in_text(advisory, topic) and not _topic_supported(topic, cited, fields, advisory):
+        if _topic_in_text(advisory, topic) and not (
+            _topic_supported(topic, cited, fields, advisory)
+            or _recommendation_supported(topic, cited, fields, advisory)
+        ):
             raise ValueError(f"advisory {topic} claim is not supported by its cited field and time")
 
     for window_name, pattern in _HOURLY_WINDOW_CLAIMS.items():
@@ -684,7 +959,7 @@ def _validate_text_claims(
 
     source_dates: set[str] = set()
     source_times: set[str] = set()
-    source_units = {fields[ref][1].casefold() for ref in cited if fields[ref][1]}
+    source_units = {fields[ref][1] or "" for ref in cited}
     for ref in cited:
         timestamp = fields[ref][2]
         source_dates.add(timestamp[:10])
@@ -709,10 +984,8 @@ def _validate_text_claims(
             raise ValueError("advisory contains an unprovided time")
         checked_text = checked_text.replace(match.group(0), " ", 1)
     for match in _UNIT_WORD_RE.finditer(advisory):
-        unit = " ".join(match.group(0).split()).casefold()
-        if unit not in source_units and not (unit == "celsius" and "°c" in source_units) and not (
-            unit == "fahrenheit" and "°f" in source_units
-        ):
+        unit = " ".join(match.group(0).split())
+        if not any(_units_compatible(unit, source_unit) for source_unit in source_units):
             raise ValueError("advisory contains a unit not present in its citations")
 
     numeric_evidence = [
@@ -726,23 +999,22 @@ def _validate_text_claims(
             number = float(match.group(0).replace(",", "."))
         except ValueError:
             raise ValueError("advisory contains an invalid numeric claim") from None
-        before = checked_text[max(0, match.start() - 24):match.start()]
         after = checked_text[match.end():match.end() + 16]
         unit_match = _UNIT_RE.match(after)
         unit = " ".join(unit_match.group(1).split()) if unit_match else ""
+        before = checked_text[max(0, match.start() - 24):match.start()]
         if not unit and re.search(r"(?:WMO|weather)\s+code\s*$", before, re.IGNORECASE):
             unit = "wmo code"
-        local_context = checked_text[max(0, match.start() - 40):min(len(checked_text), match.end() + 12)]
-        cited_topics = tuple(
-            topic
-            for cue, topics in _NUMERIC_FIELD_CUES
-            if re.search(cue, local_context, re.IGNORECASE)
-            for topic in topics
-        )
+        cited_topics = _closest_numeric_topics(checked_text, match.start(), match.end())
         candidates = [
             ref for ref, value, source_unit in numeric_evidence
-            if math.isclose(number, value, rel_tol=0.0, abs_tol=1e-9)
-            and unit.casefold() == source_unit.casefold()
+            if (converted := _convert_measurement(value, source_unit, unit)) is not None
+            and math.isclose(
+                number,
+                converted,
+                rel_tol=0.0,
+                abs_tol=_numeric_rounding_tolerance(match.group(0)) + 1e-9,
+            )
             and (not cited_topics or any(
                 any(_field_matches(ref, pattern) for pattern in _TOPIC_FIELDS[topic]) for topic in cited_topics
             ))
@@ -882,10 +1154,19 @@ def advisory_validation_failure_code(exc: Exception) -> str:
         return "language_mismatch"
     if "evidence" in message:
         return "invalid_evidence"
-    if "numeric" in message or "number" in message or "unit" in message:
-        return "unsupported_measurement_claim"
     if "condition tag" in message or "tag" in message:
         return "unsupported_condition_tag"
+    if (
+        "numeric" in message or "number" in message or "unit" in message
+        or "measurement" in message or "written numeric" in message
+    ):
+        return "unsupported_measurement_claim"
+    if "claim is not supported" in message or "claims are outside" in message or "guarantee" in message:
+        return "unsupported_claim"
+    if "date" in message or "time" in message or "hourly window" in message or "forecast row" in message:
+        return "unsupported_time_reference"
+    if any(term in message for term in ("invalid advisory object", "unsupported advisory severity", "invalid advisory condition tags")):
+        return "invalid_schema"
     return "invalid_output"
 
 
@@ -1011,7 +1292,7 @@ class GeminiWeatherAdvisor:
             return await self.resolve_fallback(current, forecast, locale=response_language)
         try:
             messages = validate_ai_advisory(
-                getattr(response, "text", None),
+                extract_response_text(response),
                 locale=response_language,
                 fields=evidence_fields,
                 hourly_windows=payload.get("hourly_windows"),

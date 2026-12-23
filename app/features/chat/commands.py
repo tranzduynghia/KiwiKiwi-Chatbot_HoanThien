@@ -218,15 +218,7 @@ async def _send_reply(
     triggered_legal_embed: bool = False,
     time_embeds: list[discord.Embed] | None = None,
 ) -> None:
-    """Gửi Embed suy nghĩ (nếu có) và chia đoạn văn bản trả lời (hoặc xuất file `answer.md` nếu quá dài)."""
-    if parsed.thoughts and acfg.get("show_thoughts_embed", True):
-        embed = discord.Embed(
-            title="🧠 Tóm tắt quá trình suy nghĩ",
-            description=parsed.thoughts[:3500] + ("…" if len(parsed.thoughts) > 3500 else ""),
-            color=discord.Color.dark_grey(),
-        )
-        await interaction.followup.send(embed=embed, allowed_mentions=NO_MENTIONS)
-
+    """Send only user-facing answer content; model thought text is never rendered."""
     chunk_limit = int(acfg.get("chunk_char_limit", 1900))
     max_chunks = int(acfg.get("max_reply_chunks", 6))
     files: list[discord.File] = []

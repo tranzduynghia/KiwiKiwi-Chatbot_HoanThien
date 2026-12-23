@@ -28,6 +28,8 @@ from app.core.gemini_routing import (
     GeminiResponseError,
     GeminiRoutingService,
     classify_exception,
+    extract_first_candidate_function_calls,
+    extract_response_text,
 )
 from app.core.errors import UserError
 from app.features.chat.ask_localization import TRANSLATIONS_SCHEMA, glossary_instruction, live_lines, translate_labels
@@ -816,7 +818,7 @@ class GeminiChatService:
                         ),
                     ), timeout=min(4, remaining),
                 )
-                text = getattr(response, "text", None)
+                text = extract_response_text(response)
                 if not isinstance(text, str) or len(text) > 4096:
                     raise ValueError("Missing or oversized structured output")
                 result = NormalizedAsk.model_validate_json(text)
@@ -1101,7 +1103,7 @@ class GeminiChatService:
                         response_json_schema=TRANSLATIONS_SCHEMA,
                     ),
                 ), timeout=min(4, deadline - time.monotonic()))
-                text = response.text
+                text = extract_response_text(response)
             except Exception as exc:
                 log.info("LOCALIZATION_FALLBACK id=%s stage=selector reason=%s", plan.request_id, type(exc).__name__)
         elif language.split("-")[0] != "en":
@@ -1126,7 +1128,7 @@ class GeminiChatService:
                     response_json_schema=TRANSLATIONS_SCHEMA,
                 ),
             ), timeout=remaining)
-            return translate_labels((message,), response.text, language)[message]
+            return translate_labels((message,), extract_response_text(response), language)[message]
         except Exception as exc:
             log.info("LOCALIZATION_FALLBACK stage=error reason=%s", type(exc).__name__)
             return message
@@ -1668,21 +1670,23 @@ class GeminiChatService:
             weather_advisory = None
             weather_advisory_failure: str | None = None
             while True:
-                function_calls = getattr(response, "function_calls", None) or ()
+                # The final /ask translation turn is deliberately text-only; preserve its
+                # original SDK response, but do not execute any unsolicited tool calls.
+                function_calls = () if final_words else extract_first_candidate_function_calls(response)
                 if not function_calls:
                     if live:
                         labels = {}
                         if final_words:
                             if final_weather_fields is not None:
                                 labels, weather_advisory, weather_advisory_failure = _localized_weather_final(
-                                    getattr(response, "text", None), final_words,
+                                    extract_response_text(response), final_words,
                                     question.original_language.split("-", 1)[0].casefold(),
                                     final_weather_fields, request_id=ask_plan.request_id,
                                     hourly_windows=final_weather_windows,
                                 )
                             else:
                                 labels = translate_labels(
-                                    final_words, getattr(response, "text", None), question.original_language,
+                                    final_words, extract_response_text(response), question.original_language,
                                 )
                         weather_data = _weather_presentation_data(
                             verified_results,
@@ -1979,11 +1983,10 @@ class GeminiChatService:
                     )
                     response = SimpleNamespace(text=None, function_calls=[])
                 if final_words:
-                    if isinstance(getattr(response, "text", None), str):
+                    response_text = extract_response_text(response)
+                    if isinstance(response_text, str):
                         log.info("LOCALIZATION_SUCCESS id=%s tokens=%s", ask_plan.request_id,
                                  getattr(getattr(response, "usage_metadata", None), "total_token_count", None))
-                    # This is a text-only turn: ignore any unsolicited function calls.
-                    response = SimpleNamespace(text=getattr(response, "text", None), function_calls=[])
 
         proxy_fallback_used = False
         for idx, (cfg, thinking_used) in enumerate(attempts):

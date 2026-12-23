@@ -92,6 +92,19 @@ def model_response(text: str):
     )
 
 
+def sdk_mixed_response(text: str):
+    return genai_types.GenerateContentResponse(candidates=[genai_types.Candidate(
+        finish_reason=genai_types.FinishReason.STOP,
+        content=genai_types.Content(role="model", parts=[
+            genai_types.Part(text=text),
+            genai_types.Part(
+                function_call=genai_types.FunctionCall(name="unexpected_tool", args={}, id="weather-call"),
+                thought_signature=b"opaque-weather-signature",
+            ),
+        ]),
+    )])
+
+
 def make_router(response):
     gateway_models = SimpleNamespace(generate_content=AsyncMock(return_value=response))
     direct_models = SimpleNamespace(generate_content=AsyncMock(return_value=model_response("direct")))
@@ -225,6 +238,178 @@ def test_unsupported_numeric_time_aqi_and_official_warning_claims_are_rejected(c
     _payload, fields = _semantic_payload(current(), None, locale="vi", location=LOCATION)
     with pytest.raises(ValueError):
         validate_ai_advisory(answer_for(claim), locale="vi", fields=fields)
+
+
+def test_numeric_claims_accept_only_source_equivalent_rounding_and_unit_conversions():
+    _payload, fields = _semantic_payload(current(), None, locale="en", location=LOCATION)
+
+    rounded_and_converted = validate_ai_advisory(
+        answer_for("It is hot at 97°F, with UV around 8.", language="en"), locale="en", fields=fields,
+    )
+    assert rounded_and_converted[0].text == "It is hot at 97°F, with UV around 8."
+
+    wind_fields = {"current.wind_speed": fields["current.wind_speed"]}
+    converted_speed = validate_ai_advisory(
+        answer_for(
+            "Wind is 7.5 mph.", fields=wind_fields, refs=("current.wind_speed",),
+            language="en", tags=("wind",), severity="low",
+        ),
+        locale="en", fields=wind_fields,
+    )
+    assert converted_speed[0].text == "Wind is 7.5 mph."
+
+    with pytest.raises(ValueError) as unsupported_numeric:
+        validate_ai_advisory(
+            answer_for("It is hot at 99°C, with UV around 8.", language="en"), locale="en", fields=fields,
+        )
+    assert advisory_validation_failure_code(unsupported_numeric.value) == "unsupported_measurement_claim"
+
+    for claim in (
+        "It is hot at 36°F, with UV around 8.",
+        "It is hot at 36 mm, with UV around 8.",
+    ):
+        with pytest.raises(ValueError):
+            validate_ai_advisory(answer_for(claim, language="en"), locale="en", fields=fields)
+
+
+@pytest.mark.asyncio
+async def test_weather_advisor_accepts_grounded_conversion_without_consulting_mongo_rules():
+    advisory_text = "It is hot at 97°F, and sun protection is sensible."
+    router, gateway, direct = make_router(model_response(answer_for(advisory_text, language="en")))
+    rules = SimpleNamespace(resolve=AsyncMock(return_value=None))
+    advisor = GeminiWeatherAdvisor(router, lambda: "model-a", rule_repository=rules)
+
+    result = await advisor.advise(current(), None, "en", location=LOCATION)
+
+    assert result[0].source == "gemini"
+    assert result[0].text == advisory_text
+    assert gateway.generate_content.await_count == 1
+    direct.generate_content.assert_not_awaited()
+    rules.resolve.assert_not_awaited()
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_weather_advisor_reads_mixed_sdk_parts_without_emitting_text_warning(caplog):
+    advisory_text = "It is hot at 97°F, and sun protection is sensible."
+    sdk_result = sdk_mixed_response(answer_for(advisory_text, language="en"))
+    router, gateway, direct = make_router(sdk_result)
+    advisor = GeminiWeatherAdvisor(router, lambda: "model-a")
+    warning = (
+        "Warning: there are non-text parts in the response: ['function_call'], returning concatenated text result. "
+        "Check the full candidates.content.parts accessor to get the full model response."
+    )
+
+    with caplog.at_level("WARNING"):
+        result = await advisor.advise(current(), None, "en", location=LOCATION)
+
+    assert result[0].source == "gemini"
+    assert result[0].text == advisory_text
+    assert warning not in caplog.text
+    assert "opaque-weather-signature" not in caplog.text
+    direct.generate_content.assert_not_awaited()
+    await router.close()
+
+
+def test_recommendations_and_combined_conditions_need_matching_verified_data():
+    _payload, full_fields = _semantic_payload(current(), None, locale="en", location=LOCATION)
+    uv_fields = {"current.uv_index": full_fields["current.uv_index"]}
+    uv_advisory = validate_ai_advisory(
+        answer_for(
+            "UV is high today; sunscreen and shade are sensible.", fields=uv_fields,
+            refs=("current.uv_index",), language="en", tags=("uv",), severity="moderate",
+        ),
+        locale="en", fields=uv_fields,
+    )
+    assert uv_advisory[0].condition_tags == ("uv",)
+    localized_uv = validate_ai_advisory(
+        answer_for(
+            "Hãy dùng kem chống nắng và tìm bóng râm.", fields=uv_fields,
+            refs=("current.uv_index",), language="vi", tags=("uv",), severity="moderate",
+        ),
+        locale="vi", fields=uv_fields,
+    )
+    assert localized_uv[0].text == "Hãy dùng kem chống nắng và tìm bóng râm."
+
+    hourly = _hour(0, NOW + timedelta(hours=1), precipitation_probability=20.0)
+    current_with_probability = current(
+        hourly=(hourly,),
+        hourly_units=(("precipitation_probability", "%"),),
+        hourly_units_verified=True,
+    )
+    _payload, rain_fields = _semantic_payload(current_with_probability, None, locale="en", location=LOCATION)
+    rain_ref = "current.hour[0].precipitation_probability"
+    probabilistic_advisory = validate_ai_advisory(
+        answer_for(
+            "Rain is possible, so an umbrella may be handy.", fields=rain_fields, refs=(rain_ref,),
+            language="en", tags=("rain",), severity="low",
+        ),
+        locale="en", fields=rain_fields,
+    )
+    assert probabilistic_advisory[0].condition_tags == ("rain",)
+
+    hot_humid_fields = {
+        "current.temperature": full_fields["current.temperature"],
+        "current.humidity": full_fields["current.humidity"],
+    }
+    combined_advisory = validate_ai_advisory(
+        answer_for(
+            "Hot and humid conditions may feel uncomfortable; pace yourself and drink water.",
+            fields=hot_humid_fields, refs=("current.temperature", "current.humidity"),
+            language="en", tags=("heat", "humidity"), severity="moderate",
+        ),
+        locale="en", fields=hot_humid_fields,
+    )
+    assert set(combined_advisory[0].condition_tags) == {"heat", "humidity"}
+
+    gust_fields = {"current.wind_gusts": _semantic_payload(
+        current(wind_gusts=75.0), None, locale="en", location=LOCATION,
+    )[1]["current.wind_gusts"]}
+    wind_advisory = validate_ai_advisory(
+        answer_for(
+            "Gusts are strong, so secure loose outdoor items.", fields=gust_fields,
+            refs=("current.wind_gusts",), language="en", tags=("wind",), severity="moderate",
+        ),
+        locale="en", fields=gust_fields,
+    )
+    assert wind_advisory[0].condition_tags == ("wind",)
+
+    unsupported_cases = (
+        (answer_for(
+            "Rain is possible; an umbrella may be handy.", fields=full_fields,
+            refs=("current.temperature", "current.uv_index"), language="en", tags=("rain",), severity="low",
+        ), full_fields),
+        (answer_for(
+            "Rain is certain; bring an umbrella.", fields=rain_fields, refs=(rain_ref,),
+            language="en", tags=("rain",), severity="low",
+        ), rain_fields),
+        (answer_for(
+            "Humidity is high today.", fields={"current.humidity": hot_humid_fields["current.humidity"]},
+            refs=("current.humidity",), language="en", tags=("humidity",), severity="low",
+        ), {"current.humidity": hot_humid_fields["current.humidity"]}),
+        (answer_for(
+            "Gusts are strong, so secure loose outdoor items.",
+            fields={"current.wind_gusts": full_fields["current.wind_gusts"]},
+            refs=("current.wind_gusts",), language="en", tags=("wind",), severity="moderate",
+        ), {"current.wind_gusts": full_fields["current.wind_gusts"]}),
+        (answer_for(
+            "Hot and humid conditions may feel uncomfortable; pace yourself and drink water.",
+            fields={"current.temperature": hot_humid_fields["current.temperature"]},
+            refs=("current.temperature",), language="en", tags=("heat", "humidity"), severity="moderate",
+        ), {"current.temperature": hot_humid_fields["current.temperature"]}),
+    )
+    for raw, cited_fields in unsupported_cases:
+        with pytest.raises(ValueError):
+            validate_ai_advisory(raw, locale="en", fields=cited_fields)
+
+
+def test_failure_diagnostics_distinguish_claim_and_time_rejections_without_payload_values():
+    claim_error = ValueError("advisory rain claim is not supported by its cited field and time")
+    time_error = ValueError("advisory contains an unprovided date")
+
+    assert advisory_validation_failure_code(claim_error) == "unsupported_claim"
+    assert advisory_validation_failure_code(time_error) == "unsupported_time_reference"
+    assert advisory_validation_failure_code(ValueError("condition tag is unsupported")) == "unsupported_condition_tag"
 
 
 @pytest.mark.parametrize("raw", [
@@ -661,3 +846,19 @@ async def test_weather_both_view_calls_advisor_once_after_both_valid_data_sets()
 
     assert len(calls) == 1
     assert calls[0][0] is not None and calls[0][1] is not None
+
+
+@pytest.mark.asyncio
+async def test_unsupported_claim_diagnostic_is_specific_and_excludes_advisory_content(caplog):
+    caplog.set_level(logging.INFO)
+    unsafe_text = "Rain is expected today."
+    router, _gateway, _direct = make_router(model_response(answer_for(unsafe_text, language="en")))
+    advisor = GeminiWeatherAdvisor(router, lambda: "model-a")
+
+    result = await advisor.advise(current(), None, "en", location=LOCATION)
+
+    assert result == rule_based_advisories(current(), locale="en")
+    assert "stage=validation failure_code=unsupported_claim" in caplog.text
+    assert unsafe_text not in caplog.text
+    assert "36.0" not in caplog.text and "8.2" not in caplog.text
+    await router.close()

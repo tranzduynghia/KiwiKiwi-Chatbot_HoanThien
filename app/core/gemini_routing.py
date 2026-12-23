@@ -350,28 +350,56 @@ def _attach_classification(exc: BaseException, classification: ErrorClassificati
         pass
 
 
+def _first_candidate_parts(response: Any) -> Any:
+    candidates = getattr(response, "candidates", None) or ()
+    candidate = candidates[0] if candidates else None
+    content = getattr(candidate, "content", None)
+    return getattr(content, "parts", None) or ()
+
+
+def extract_first_candidate_function_calls(response: Any) -> tuple[Any, ...]:
+    """Return the first candidate's original function-call objects in part order."""
+    return tuple(
+        function_call
+        for part in _first_candidate_parts(response)
+        if (function_call := getattr(part, "function_call", None)) is not None
+    )
+
+
+def _first_candidate_has_function_call(response: Any) -> bool:
+    return bool(extract_first_candidate_function_calls(response))
+
+
+def extract_response_text(response: Any) -> str | None:
+    """Join only non-thought text parts from candidate 0 without touching SDK ``response.text``."""
+    text_parts: list[str] = []
+    has_text_part = False
+    for part in _first_candidate_parts(response):
+        text = getattr(part, "text", None)
+        if isinstance(text, str) and not getattr(part, "thought", False):
+            text_parts.append(text)
+            has_text_part = True
+    return "".join(text_parts) if has_text_part else None
+
+
 def _validate_generate_content_response(response: Any, *, route: Route, source: str) -> None:
     feedback = getattr(response, "prompt_feedback", None)
     prompt_block = _enum_text(getattr(feedback, "block_reason", None))
     candidates = getattr(response, "candidates", None) or ()
+    candidate = candidates[0] if candidates else None
     if prompt_block and prompt_block not in {"NONE", "0"}:
         raise GeminiResponseError(ErrorClassification(
             FailureKind.SAFETY, source, "safety", route, finish_reason=prompt_block,
         ))
-    finish_reason = ""
-    has_function_call = bool(getattr(response, "function_calls", None))
+    finish_reason = _enum_text(getattr(candidate, "finish_reason", None))
+    has_function_call = _first_candidate_has_function_call(response)
     has_candidate_content = False
-    for candidate in candidates:
-        reason = _enum_text(getattr(candidate, "finish_reason", None))
-        if reason:
-            finish_reason = reason
-        content = getattr(candidate, "content", None)
-        for part in getattr(content, "parts", None) or ():
-            if getattr(part, "function_call", None) is not None:
-                has_function_call = True
-                has_candidate_content = True
-            if isinstance(getattr(part, "text", None), str) and part.text:
-                has_candidate_content = True
+    for part in _first_candidate_parts(response):
+        if getattr(part, "function_call", None) is not None:
+            has_candidate_content = True
+        part_text = getattr(part, "text", None)
+        if isinstance(part_text, str) and part_text and not getattr(part, "thought", False):
+            has_candidate_content = True
     if finish_reason in {"SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION"}:
         raise GeminiResponseError(ErrorClassification(
             FailureKind.SAFETY, source, "safety", route, finish_reason=finish_reason,
@@ -380,10 +408,7 @@ def _validate_generate_content_response(response: Any, *, route: Route, source: 
         raise GeminiResponseError(ErrorClassification(
             FailureKind.TRUNCATED, source, "output", route, finish_reason=finish_reason,
         ))
-    try:
-        text = getattr(response, "text", None)
-    except (AttributeError, TypeError, ValueError):
-        text = None
+    text = extract_response_text(response)
     if not has_function_call and not has_candidate_content and not (isinstance(text, str) and text.strip()):
         raise GeminiResponseError(ErrorClassification(FailureKind.EMPTY, source, "output", route))
 
@@ -650,9 +675,9 @@ class GeminiRoutingService:
                 if isinstance(content_config, dict)
                 else getattr(content_config, "response_mime_type", None)
             )
-            if mime_type == "application/json" and not getattr(response, "function_calls", None):
+            if mime_type == "application/json" and not _first_candidate_has_function_call(response):
                 try:
-                    json.loads(getattr(response, "text", ""))
+                    json.loads(extract_response_text(response) or "")
                 except (TypeError, ValueError):
                     raise GeminiResponseError(ErrorClassification(
                         FailureKind.INVALID_RESPONSE, source, "structured_output", route,

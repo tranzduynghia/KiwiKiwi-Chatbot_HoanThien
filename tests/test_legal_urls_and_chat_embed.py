@@ -179,12 +179,41 @@ async def test_send_reply_never_emits_over_2000_chars_or_drops_answer_for_oversi
 
 
 @pytest.mark.asyncio
+async def test_send_reply_never_renders_thought_text_even_when_present_in_parsed_response():
+    class Followup:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, **kwargs):
+            self.sent.append(kwargs)
+
+    private_thought = "internal reasoning and opaque thought signature"
+    followup = Followup()
+    await chat_commands._send_reply(
+        SimpleNamespace(followup=followup),
+        parsed=ParsedResponse(
+            text="Safe answer", thoughts=private_thought, sources=[], queries=[], finish="STOP", blocked=None, tokens=None,
+        ),
+        tail="",
+        acfg={},
+    )
+
+    assert len(followup.sent) == 1
+    assert followup.sent[0].get("embed") is None
+    assert private_thought not in repr(followup.sent)
+    assert "Safe answer" in followup.sent[0]["content"]
+
+
+@pytest.mark.asyncio
 async def test_gemini_config_includes_manual_legal_tool_and_keeps_search(app_container):
     captured = []
 
     async def generate_content(*, model, contents, config):
         captured.append((model, contents, config))
-        return SimpleNamespace(candidates=[])
+        return types.GenerateContentResponse(candidates=[types.Candidate(
+            content=types.Content(role="model", parts=[types.Part(text="Done")]),
+            finish_reason=types.FinishReason.STOP,
+        )])
 
     app_container.gemini_client.aio.models.generate_content = generate_content
     service: GeminiChatService = app_container.gemini_service

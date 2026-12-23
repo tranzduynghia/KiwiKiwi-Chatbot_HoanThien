@@ -214,12 +214,13 @@ async def test_weather_declarations_follow_global_and_category_toggles_and_searc
 
 
 @pytest.mark.asyncio
-async def test_manual_tool_rounds_preserve_candidate_content_and_serial_response_ids(app_container):
+async def test_manual_tool_rounds_preserve_candidate_content_and_serial_response_ids(app_container, caplog):
     captured = []
     resolve_call = _function_call("resolve_location", {"location": "Paris"}, "resolve-1")
+    call_part = types.Part(function_call=resolve_call, thought_signature=b"opaque-manual-signature")
     first_content = types.Content(
         role="model",
-        parts=[types.Part(function_call=resolve_call), types.Part(text="Internal note")],
+        parts=[call_part, types.Part(text="Internal note", thought=True)],
     )
     current_call = _function_call(
         "get_current_weather", {"location_id": "opaque-paris-id", "temperature_unit": "fahrenheit"}, "current-2"
@@ -228,7 +229,9 @@ async def test_manual_tool_rounds_preserve_candidate_content_and_serial_response
         "get_weather_forecast", {"location_id": "opaque-paris-id", "days": 3}, "forecast-3"
     )
     responses = [
-        _response(resolve_call, content=first_content),
+        types.GenerateContentResponse(candidates=[types.Candidate(
+            content=first_content, finish_reason=types.FinishReason.STOP,
+        )]),
         _response(current_call, forecast_call),
         _response(text="Paris is 18.5 degrees Fahrenheit with a three-day forecast.")
     ]
@@ -242,13 +245,21 @@ async def test_manual_tool_rounds_preserve_candidate_content_and_serial_response
     config_repo = _WeatherConfig(unit="celsius")
     service = _service(app_container, config_repo, weather)
     user_content = types.Content(role="user", parts=[types.Part(text="What's the weather in Paris?")])
-    result, _ = await service.call_model(
-        "gemini-3.1-flash-lite", [user_content], system="Keep this system instruction", thinking_level=None,
-        web_search=False, max_retries=1, timeout_sec=2, deadline=time.monotonic() + 30,
+    warning = (
+        "Warning: there are non-text parts in the response: ['function_call'], "
+        "returning concatenated text result. Check the full candidates.content.parts accessor "
+        "to get the full model response."
     )
+    with caplog.at_level("WARNING"):
+        result, _ = await service.call_model(
+            "gemini-3.1-flash-lite", [user_content], system="Keep this system instruction", thinking_level=None,
+            web_search=False, max_retries=1, timeout_sec=2, deadline=time.monotonic() + 30,
+        )
 
     assert result.candidates[0].content.parts[0].text.startswith("Paris is")
     assert captured[1][0][-2] is first_content  # exact SDK candidate content, including opaque metadata/parts
+    assert captured[1][0][-2].parts[0] is call_part
+    assert captured[1][0][-2].parts[0].thought_signature == b"opaque-manual-signature"
     response_content = captured[1][0][-1]
     assert response_content.role == "user"
     assert [part.function_response.name for part in response_content.parts] == ["resolve_location"]
@@ -258,6 +269,7 @@ async def test_manual_tool_rounds_preserve_candidate_content_and_serial_response
     assert [part.function_response.name for part in response_content_2.parts] == [
         "get_current_weather", "get_weather_forecast"
     ]
+    assert warning not in caplog.text
     assert weather.calls == [
         ("search", "Paris"),
         ("register", weather.candidates[0]),

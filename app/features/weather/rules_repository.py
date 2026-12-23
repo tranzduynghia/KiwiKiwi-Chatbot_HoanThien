@@ -39,6 +39,7 @@ log = logging.getLogger("gemini-bot.weather-advisory-rules")
 
 ADVISORY_RULES_COLLECTION = "weather_advisory_rules"
 ADVISORY_RULES_DOCUMENT_ID = "weather-advisory-v1"
+ADVISORY_RULES_INITIALIZATION_MARKER_ID = "weather-advisory-initialized-v1"
 ADVISORY_RULES_CACHE_TTL_SECONDS = 30.0
 ADVISORY_RULES_MAX_BYTES = 32 * 1024
 ADVISORY_RULE_QUERY_TIMEOUT_SECONDS = 1.5
@@ -243,6 +244,8 @@ class WeatherAdvisoryRuleRepository:
         self._outage_detected = False
         self._manager_error_suppressed: str | None = None
         self._load_lock = asyncio.Lock()
+        self._initialization_observed = False
+        self._initialization_marker_written = False
 
     @property
     def connected(self) -> bool:
@@ -276,31 +279,113 @@ class WeatherAdvisoryRuleRepository:
         self._database = db
         self._manager = None
         self._collection = db[ADVISORY_RULES_COLLECTION] if db is not None else None
+        self._initialization_observed = False
+        self._initialization_marker_written = False
         await self._cache.clear()
         if self._collection is not None:
             await self.seed_defaults()
 
-    async def seed_defaults(self) -> bool:
-        """Insert the initial rule document once; never overwrite existing admin edits."""
-        collection = self._current_collection()
-        if collection is None:
-            return False
+    async def _write_initialization_marker(self, collection: Any) -> bool:
         try:
-            await asyncio.wait_for(
+            result = await asyncio.wait_for(
                 collection.update_one(
-                    {"_id": ADVISORY_RULES_DOCUMENT_ID},
-                    {"$setOnInsert": {**_default_config(), "_id": ADVISORY_RULES_DOCUMENT_ID,
-                                      "updated_by": "system-default"}},
+                    {"_id": ADVISORY_RULES_INITIALIZATION_MARKER_ID},
+                    {"$setOnInsert": {"_id": ADVISORY_RULES_INITIALIZATION_MARKER_ID}},
                     upsert=True,
                 ),
                 timeout=self._query_timeout,
             )
         except asyncio.CancelledError:
             raise
-        except (PyMongoError, asyncio.TimeoutError, TimeoutError):
+        except (PyMongoError, asyncio.TimeoutError, TimeoutError, OSError, ConnectionError):
             self._outage_detected = True
-            log.info("WEATHER_ADVISORY_RULES_DB_FAILURE stage=seed failure_code=mongo_unavailable")
+            log.info(
+                "WEATHER_ADVISORY_RULES_DB_FAILURE stage=initialization_marker_write "
+                "failure_code=mongo_unavailable"
+            )
             return False
+        if not bool(getattr(result, "acknowledged", True)):
+            self._outage_detected = True
+            log.info(
+                "WEATHER_ADVISORY_RULES_DB_FAILURE stage=initialization_marker_write "
+                "failure_code=write_unconfirmed"
+            )
+            return False
+        return True
+
+    async def seed_defaults(self) -> bool:
+        """Initialize defaults once, adopting legacy config without replacing it."""
+        collection = self._current_collection()
+        if collection is None:
+            return False
+        try:
+            config = await asyncio.wait_for(
+                collection.find_one({"_id": ADVISORY_RULES_DOCUMENT_ID}),
+                timeout=self._query_timeout,
+            )
+        except asyncio.CancelledError:
+            raise
+        except (PyMongoError, asyncio.TimeoutError, TimeoutError, OSError, ConnectionError):
+            self._outage_detected = True
+            log.info(
+                "WEATHER_ADVISORY_RULES_DB_FAILURE stage=initialization_config_read "
+                "failure_code=mongo_unavailable"
+            )
+            return False
+
+        if config is None:
+            if self._initialization_observed:
+                self._mark_healthy()
+                return False
+            try:
+                marker = await asyncio.wait_for(
+                    collection.find_one({"_id": ADVISORY_RULES_INITIALIZATION_MARKER_ID}),
+                    timeout=self._query_timeout,
+                )
+            except asyncio.CancelledError:
+                raise
+            except (PyMongoError, asyncio.TimeoutError, TimeoutError, OSError, ConnectionError):
+                self._outage_detected = True
+                log.info(
+                    "WEATHER_ADVISORY_RULES_DB_FAILURE stage=initialization_marker_read "
+                    "failure_code=mongo_unavailable"
+                )
+                return False
+            if marker is not None:
+                # A marker with no config means the singleton was removed after
+                # initialization. Keep that intentional deletion; do not reseed.
+                self._initialization_observed = True
+                self._initialization_marker_written = True
+                self._mark_healthy()
+                return False
+
+            try:
+                result = await asyncio.wait_for(
+                    collection.update_one(
+                        {"_id": ADVISORY_RULES_DOCUMENT_ID},
+                        {"$setOnInsert": {**_default_config(), "_id": ADVISORY_RULES_DOCUMENT_ID,
+                                          "updated_by": "system-default"}},
+                        upsert=True,
+                    ),
+                    timeout=self._query_timeout,
+                )
+            except asyncio.CancelledError:
+                raise
+            except (PyMongoError, asyncio.TimeoutError, TimeoutError, OSError, ConnectionError):
+                self._outage_detected = True
+                log.info("WEATHER_ADVISORY_RULES_DB_FAILURE stage=seed failure_code=mongo_unavailable")
+                return False
+            if not bool(getattr(result, "acknowledged", True)):
+                self._outage_detected = True
+                log.info("WEATHER_ADVISORY_RULES_DB_FAILURE stage=seed failure_code=write_unconfirmed")
+                return False
+
+        self._initialization_observed = True
+        # This is deliberately after the existing-config adoption or successful
+        # $setOnInsert. A crash before here leaves no marker and startup can retry.
+        if not await self._write_initialization_marker(collection):
+            return False
+        self._initialization_marker_written = True
         self._mark_healthy()
         return True
 
@@ -326,14 +411,14 @@ class WeatherAdvisoryRuleRepository:
                 )
             except asyncio.CancelledError:
                 raise
-            except (PyMongoError, asyncio.TimeoutError, TimeoutError):
+            except (PyMongoError, asyncio.TimeoutError, TimeoutError, OSError, ConnectionError):
                 self._outage_detected = True
                 log.info("WEATHER_ADVISORY_RULES_DB_FAILURE stage=read failure_code=mongo_unavailable")
                 return None
             if raw is None:
-                # A transient startup write failure may have left the collection
-                # unseeded. Retry the idempotent insert after a successful read,
-                # then fetch again so a concurrent admin edit remains authoritative.
+                # Only a database with no config and no durable initialization
+                # marker may receive defaults. A marker with a missing config is
+                # treated as an intentional deletion and remains unusable.
                 if not await self.seed_defaults():
                     return None
                 try:
@@ -343,13 +428,25 @@ class WeatherAdvisoryRuleRepository:
                     )
                 except asyncio.CancelledError:
                     raise
-                except (PyMongoError, asyncio.TimeoutError, TimeoutError):
+                except (PyMongoError, asyncio.TimeoutError, TimeoutError, OSError, ConnectionError):
                     self._outage_detected = True
                     log.info("WEATHER_ADVISORY_RULES_DB_FAILURE stage=read failure_code=mongo_unavailable")
                     return None
-            self._mark_healthy()
             if raw is None:
+                self._mark_healthy()
                 return None
+            if self._initialization_marker_written:
+                self._mark_healthy()
+            else:
+                # Backward-compatible adoption for callers that read from a
+                # repository constructed with a DB handle without attach_db().
+                marker_written = await self._write_initialization_marker(collection)
+                # The observed config establishes state locally even if the
+                # marker write fails; do not reseed after a later local deletion.
+                self._initialization_observed = True
+                self._initialization_marker_written = marker_written
+                if marker_written:
+                    self._mark_healthy()
             try:
                 config = _normalize_config(raw)
             except ValueError as exc:

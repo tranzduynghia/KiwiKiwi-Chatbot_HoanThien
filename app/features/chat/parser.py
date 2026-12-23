@@ -9,11 +9,12 @@ from typing import Any, Optional
 from google.genai import errors as genai_errors
 
 from app.core.errors import UserError
+from app.core.gemini_routing import extract_response_text
 
 
 @dataclass
 class ParsedResponse:
-    """Dữ liệu đã trích xuất từ phản hồi của Gemini (nội dung, suy nghĩ, nguồn web, token)."""
+    """User-facing content and safe metadata extracted from a Gemini response."""
 
     text: str
     thoughts: str
@@ -25,19 +26,11 @@ class ParsedResponse:
 
 
 def parse_response(resp: Any) -> ParsedResponse:
-    """Trích xuất văn bản trả lời, tóm tắt suy nghĩ, nguồn Google Search và siêu dữ liệu từ phản hồi Gemini."""
-    texts: list[str] = []
-    thoughts: list[str] = []
+    """Extract first-candidate user text and safe Google Search/usage metadata."""
     sources: list[tuple[str, str]] = []
     queries: list[str] = []
 
     candidate = resp.candidates[0] if resp.candidates else None
-    if candidate and candidate.content and candidate.content.parts:
-        for part in candidate.content.parts:
-            if part.text and part.thought:
-                thoughts.append(part.text)
-            elif part.text:
-                texts.append(part.text)
 
     grounding = getattr(candidate, "grounding_metadata", None) if candidate else None
     if grounding:
@@ -56,8 +49,8 @@ def parse_response(resp: Any) -> ParsedResponse:
     usage = getattr(resp, "usage_metadata", None)
 
     return ParsedResponse(
-        text="".join(texts).strip(),
-        thoughts="\n".join(thoughts).strip(),
+        text=(extract_response_text(resp) or "").strip(),
+        thoughts="",
         sources=sources,
         queries=queries,
         finish=finish,

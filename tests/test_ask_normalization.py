@@ -90,6 +90,16 @@ def message_response(text):
     )])
 
 
+def mixed_message_response(text):
+    return types.GenerateContentResponse(candidates=[types.Candidate(
+        content=types.Content(role="model", parts=[
+            types.Part(text=text),
+            types.Part(function_call=types.FunctionCall(name="unexpected", args={}, id="mixed-1")),
+        ]),
+        finish_reason=types.FinishReason.STOP,
+    )])
+
+
 def tool_response(*calls):
     return types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(role="model", parts=[
         types.Part(function_call=types.FunctionCall(name=name, args=args, id=str(i)))
@@ -120,6 +130,48 @@ def build_service(candidates=()):
         time_service=time_service,
     )
     return service, generate, weather, time_service
+
+
+@pytest.mark.asyncio
+async def test_localization_consumers_extract_mixed_sdk_text_without_sdk_warning(caplog):
+    service, generate, _weather, _time_service = build_service()
+    warning = (
+        "Warning: there are non-text parts in the response: ['function_call'], "
+        "returning concatenated text result. Check the full candidates.content.parts accessor "
+        "to get the full model response."
+    )
+
+    generate.return_value = mixed_message_response('{"labels":["une erreur traduite"]}')
+    plan = SimpleNamespace(
+        zones=(), candidates=(), question=SimpleNamespace(original_language="fr"),
+    )
+    with caplog.at_level("WARNING"):
+        _multiple, _choose, _expired, options = await service.localize_selector(
+            plan, deadline=deadline(),
+        )
+        translated_error = await service.localize_ask_error("An unfamiliar error.", "fr", deadline=deadline())
+
+    assert options == ()
+    assert translated_error == "une erreur traduite"
+    assert warning not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_normalization_extracts_mixed_sdk_json_without_sdk_warning(caplog):
+    service, generate, _weather, _time_service = build_service()
+    expected = normalized("weather", "Tokyo", "Tokyo", "JP", "en")
+    generate.return_value = mixed_message_response(expected.model_dump_json())
+    warning = (
+        "Warning: there are non-text parts in the response: ['function_call'], "
+        "returning concatenated text result. Check the full candidates.content.parts accessor "
+        "to get the full model response."
+    )
+
+    with caplog.at_level("WARNING"):
+        result = await service.normalize_ask("What's the weather in Tokyo?", deadline=deadline(), request_id=99)
+
+    assert result == expected
+    assert warning not in caplog.text
 
 
 def verified_current(*, timezone_name="Asia/Ho_Chi_Minh", hourly=()):
@@ -169,7 +221,7 @@ def verified_location(candidate):
     )
 
 
-def weather_final_response(config, current, location, language, *, invalid=None):
+def weather_final_response(config, current, location, language, *, invalid=None, advisory=None):
     """Build a mocked output matching the existing final call's combined JSON contract."""
     instruction = config.system_instruction
     label_data = instruction.split("Strings: ", 1)[1].split("\n\n", 1)[0]
@@ -193,7 +245,7 @@ def weather_final_response(config, current, location, language, *, invalid=None)
         })
     output = {
         "labels": labels,
-        "advisory": (
+        "advisory": advisory or (
             "Trời nóng và chỉ số UV cao hôm nay; hãy ưu tiên bóng râm."
             if language == "vi" else
             "Hot conditions and a high UV index are present today; prefer shade."
@@ -207,6 +259,8 @@ def weather_final_response(config, current, location, language, *, invalid=None)
         output["language"] = "en" if language == "vi" else "vi"
     elif invalid == "wrong_evidence":
         output["evidence"][0]["timestamp"] = "2026-12-20T12:00:00+00:00"
+    elif invalid == "unsupported_claim":
+        output["advisory"] = "Rain is expected today."
     return message_response(json.dumps(output, ensure_ascii=False))
 
 
@@ -899,7 +953,35 @@ async def test_verified_weather_translation_and_advisory_share_one_existing_fina
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalid", ["wrong_language", "wrong_evidence", "malformed"])
+async def test_ask_shared_advisory_validation_accepts_grounded_rounding_and_unit_conversion():
+    service, generate, weather, _ = build_service((LONDON,))
+    plan = await service.plan_ask(
+        normalized("weather", "London", "London", lang="en"), deadline=deadline(), request_id=72,
+    )
+    current = verified_current(timezone_name=LONDON.timezone)
+    weather.current.return_value = current
+    location = verified_location(LONDON)
+    advisory_text = "It is hot at 97°F; sun protection and shade are sensible."
+
+    async def generate_content(*, config, **_kwargs):
+        if config.tools:
+            return tool_response(("get_current_weather", {"location_id": "verified"}))
+        return weather_final_response(config, current, location, "en", advisory=advisory_text)
+
+    generate.side_effect = generate_content
+    response, _ = await service.call_model(
+        "gemini-3.1-flash-lite", [], system=None, thinking_level=None, web_search=False,
+        deadline=deadline(), ask_plan=plan,
+    )
+
+    assert generate.await_count == 2
+    assert response.weather_advisory.text == advisory_text
+    assert response.weather_advisory.condition_tags == ("heat", "uv")
+    assert response.weather_advisory.source == "gemini"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["wrong_language", "wrong_evidence", "malformed", "unsupported_claim"])
 async def test_invalid_weather_advisory_uses_semantic_fallback_without_losing_weather(invalid, caplog):
     caplog.set_level(logging.INFO)
     service, generate, weather, _ = build_service((LONDON,))
@@ -929,6 +1011,9 @@ async def test_invalid_weather_advisory_uses_semantic_fallback_without_losing_we
     assert response.weather_advisories
     assert response.weather_advisories[0].source == "emergency"
     assert "WEATHER_ADVISORY_FALLBACK" in caplog.text
+    if invalid == "unsupported_claim":
+        assert "stage=validation failure_code=unsupported_claim" in caplog.text
+        assert "Rain is expected today." not in caplog.text
 
 
 @pytest.mark.asyncio
