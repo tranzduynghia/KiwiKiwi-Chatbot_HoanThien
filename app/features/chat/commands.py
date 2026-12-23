@@ -27,6 +27,7 @@ from app.features.chat.ask_normalization import (
     fallback_is_english,
     fallback_normalized_ask,
     looks_like_live_lookup,
+    requires_verified_context,
     resolve_ask_language,
 )
 from app.features.chat.cooldown import UserCooldownTracker
@@ -431,18 +432,39 @@ def register_chat_commands(
                     )
                     if question is None or question.intent == "other":
                         english = fallback_is_english(prompt, str(getattr(interaction, "locale", "")))
-                        message = (
-                            "⚠️ The Gemini API quota is exhausted. Use `/weather` for live weather while the quota resets."
-                            if english and exc.status == "NORMALIZATION_QUOTA_EXHAUSTED" else
-                            "⚠️ Hạn mức Gemini đã hết. Dùng `/weather` để tra cứu thời tiết trong lúc chờ hạn mức được khôi phục."
-                            if exc.status == "NORMALIZATION_QUOTA_EXHAUSTED" else
-                            "⚠️ The AI service is currently rate-limited. Please try again later."
-                            if english and exc.status == "NORMALIZATION_RATE_LIMITED" else
-                            "⚠️ Dịch vụ AI đang bị giới hạn tần suất truy cập. Vui lòng thử lại sau."
-                            if exc.status == "NORMALIZATION_RATE_LIMITED" else
-                            "⚠️ The AI service is temporarily unavailable. Please try again later."
-                            if english else "⚠️ Dịch vụ AI tạm thời không khả dụng. Vui lòng thử lại sau."
-                        )
+                        if requires_verified_context(prompt) and verified is None:
+                            return await _safe_followup(interaction, (
+                                "I no longer have fresh verified information for that place. Repeat the original weather or time lookup first."
+                                if english else
+                                "Mình không còn đủ dữ liệu mới đã xác minh cho địa điểm đó. Bạn hãy hỏi lại thời tiết hoặc giờ tại địa điểm đó trước nhé."
+                            ), public=likely_live)
+                        if exc.status == "NORMALIZATION_INVALID_RESPONSE":
+                            message = (
+                                "⚠️ I couldn't safely interpret this request. Please try again."
+                                if english else "⚠️ Mình chưa thể phân tích yêu cầu một cách an toàn. Bạn hãy thử lại nhé."
+                            )
+                        elif exc.status == "NORMALIZATION_QUOTA_EXHAUSTED":
+                            if likely_live:
+                                message = (
+                                    "⚠️ The Gemini API quota is exhausted. Use `/weather` for live weather while the quota resets."
+                                    if english else
+                                    "⚠️ Hạn mức Gemini đã hết. Dùng `/weather` để tra cứu thời tiết trong lúc chờ hạn mức được khôi phục."
+                                )
+                            else:
+                                message = (
+                                    "⚠️ The Gemini API quota is exhausted. Please try again later."
+                                    if english else "⚠️ Hạn mức Gemini đã hết. Vui lòng thử lại sau."
+                                )
+                        elif exc.status == "NORMALIZATION_RATE_LIMITED":
+                            message = (
+                                "⚠️ The AI service is currently rate-limited. Please try again later."
+                                if english else "⚠️ Dịch vụ AI đang bị giới hạn tần suất truy cập. Vui lòng thử lại sau."
+                            )
+                        else:
+                            message = (
+                                "⚠️ The AI service is temporarily unavailable. Please try again later."
+                                if english else "⚠️ Dịch vụ AI tạm thời không khả dụng. Vui lòng thử lại sau."
+                            )
                         return await _safe_followup(interaction, message, public=likely_live)
             if question is None and not ocr and (verified or likely_live):
                 english = fallback_is_english(prompt, str(getattr(interaction, "locale", "")))
@@ -557,6 +579,22 @@ def register_chat_commands(
                 if getattr(resp, "live_failed", False) is True:
                     raise UserError(parsed.text)
                 live_result = bool(ready_plan and ready_plan.question.intent != "other")
+                contextual_weather = bool(
+                    ready_plan and ready_plan.question.intent in {"weather", "both"}
+                    and ready_plan.question.uses_conversation_context
+                )
+                if contextual_weather:
+                    advisory = getattr(parsed, "weather_advisory", None)
+                    if advisory is None:
+                        advisories = getattr(parsed, "weather_advisories", None) or ()
+                        advisory = next((item for item in advisories if getattr(item, "text", "").strip()), None)
+                    parsed.text = (
+                        advisory.text if advisory is not None else
+                        question.message(
+                            "Dự báo đã xác minh chưa có đủ dữ liệu để trả lời chắc chắn.",
+                            "The verified forecast does not contain enough information to answer that reliably.",
+                        )
+                    )
                 time_embeds = build_time_embeds(
                     getattr(resp, "time_results", ()) or (),
                     language=question.original_language if question else (
@@ -587,7 +625,7 @@ def register_chat_commands(
                     # One awaited message is the commit point for selector cleanup. Do not
                     # send speculative model text, intermediate embeds or partial chunks.
                     display_text = parsed.text
-                    if (getattr(parsed, "weather_data", None) is not None
+                    if (not contextual_weather and getattr(parsed, "weather_data", None) is not None
                             and question is not None and question.intent == "weather"):
                         display_text = question.message(
                             "Chi tiết thời tiết đã được hiển thị bên dưới.",
@@ -602,7 +640,7 @@ def register_chat_commands(
                         "wait": True,
                         "allowed_mentions": NO_MENTIONS,
                     }
-                    if getattr(parsed, "weather_data", None) is not None:
+                    if not contextual_weather and getattr(parsed, "weather_data", None) is not None:
                         weather_data = parsed.weather_data
                         locale = "vi" if question and question.original_language.split("-", 1)[0].casefold() == "vi" else "en"
                         advisories = getattr(parsed, "weather_advisories", None)

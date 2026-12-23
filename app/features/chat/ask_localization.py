@@ -21,6 +21,7 @@ VI = {
     "Current weather": "Thời tiết hiện tại", "Weather forecast": "Dự báo thời tiết", "Air quality": "Chất lượng không khí",
     "Local time": "Giờ địa phương", "Temperature": "Nhiệt độ", "Feels like": "Cảm nhận", "Humidity": "Độ ẩm",
     "Wind": "Gió", "Precipitation": "Lượng mưa", "Pressure": "Áp suất", "Rain probability": "Xác suất mưa",
+    "Local date": "Ngày tại địa phương",
     "Low": "Thấp nhất", "High": "Cao nhất", "Sunrise": "Bình minh", "Sunset": "Hoàng hôn", "Condition": "Trạng thái",
     "Observed at": "Thời điểm quan trắc", "Choose a location or timezone": "Chọn địa điểm hoặc múi giờ",
     "Multiple locations match. Choose the exact location:": "Có nhiều địa điểm. Hãy chọn kết quả chính xác:",
@@ -81,9 +82,10 @@ def live_lines(plan: AskPlan, results: dict[str, dict[str, Any]], labels: dict[s
 
     def phrase(value: str) -> str:
         words[value] = None
-        return labels.get(value, value)
+        return labels.get(value, VI.get(value, value) if vi else value)
 
     place = plan.location
+    vi = plan.question.original_language.split("-", 1)[0].casefold() == "vi"
     heading = ", ".join(phrase(x) for x in format_location_parts(
         place.name, place.admin, place.country,
     )) if place else ""
@@ -98,7 +100,10 @@ def live_lines(plan: AskPlan, results: dict[str, dict[str, Any]], labels: dict[s
                 for row in group.get("times", []):
                     label = heading or phrase(row["label"])
                     day = _date(row["local_date"], plan.question.original_language)
-                    lines.extend((f"**{title} — {label}**", f"{day} · {row['local_time']} · {row['timezone']} ({row['utc_offset']})"))
+                    if plan.question.time_action == "local_date":
+                        lines.extend((f"**{phrase('Local date')} — {label}**", day))
+                    else:
+                        lines.extend((f"**{title} — {label}**", f"{day} · {row['local_time']} · {row['timezone']} ({row['utc_offset']})"))
             continue
 
         data = result.get("data", {})

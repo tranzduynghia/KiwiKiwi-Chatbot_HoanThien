@@ -14,11 +14,18 @@ import discord
 import httpx
 from google.genai import errors as genai_errors
 from google.genai import types
+from pydantic import ValidationError
 
 from app.core.errors import UserError
 from app.features.chat.ask_localization import VI
 from app.features.chat.ask_location_view import choose_ask_location
-from app.features.chat.ask_normalization import NormalizedAsk, fallback_normalized_ask, resolve_ask_language
+from app.features.chat.ask_normalization import (
+    NormalizedAsk,
+    detect_turn_language,
+    fallback_normalized_ask,
+    requires_verified_context,
+    resolve_ask_language,
+)
 from app.features.chat.commands import register_chat_commands
 from app.features.chat.gemini_service import TIME_TOOL, GeminiChatService, NormalizationFailure
 from app.features.chat.parser import parse_response
@@ -45,6 +52,8 @@ def candidate(name, admin, country, code, zone, population, feature="PPL"):
 
 
 HCMC = candidate("Ho Chi Minh City", "Ho Chi Minh", "Vietnam", "VN", "Asia/Ho_Chi_Minh", 9_000_000, "PPLA")
+BANGKOK = candidate("Bangkok", "Bangkok", "Thailand", "TH", "Asia/Bangkok", 10_000_000, "PPLC")
+TOKYO = candidate("Tokyo", "Tokyo", "Japan", "JP", "Asia/Tokyo", 14_000_000, "PPLC")
 NY = candidate("New York City", "New York", "United States", "US", "America/New_York", 8_800_000)
 NY_SMALL = candidate("New York", "Missouri", "United States", "US", "America/Chicago", 750, "PPLA2")
 LONDON = candidate("London", "England", "United Kingdom", "GB", "Europe/London", 9_000_000, "PPLC")
@@ -62,7 +71,7 @@ def deadline():
 @pytest.mark.parametrize(("prompt", "question", "preference", "discord", "default", "expected"), [
     ("Please answer in English: giờ ở Tokyo?", "vi", "fr", "ja-JP", "vi", "en"),
     ("What time is it in Tokyo?", "en", "vi", "ja-JP", "vi", "en"),
-    ("Còn mấy giờ ở Tokyo?", None, "fr", "ja-JP", "vi", "fr"),
+    ("Còn mấy giờ ở Tokyo?", None, "fr", "ja-JP", "vi", "vi"),
     ("Question", None, None, "ja-JP", "vi", "ja-jp"),
     ("Question", None, None, None, "en", "en"),
     ("Mấy giờ ở Tokyo? Trả lời bằng tiếng Việt", "en", "fr", "ja-JP", "en", "vi"),
@@ -78,10 +87,60 @@ def test_ask_response_language_priority(prompt, question, preference, discord, d
 
 
 def normalized(intent, original=None, name=None, country=None, lang="en", **extra):
+    if intent in {"weather", "both"}:
+        extra.setdefault("weather_action", "current")
+    if intent in {"time", "both"}:
+        extra.setdefault("time_action", "current_time")
     return NormalizedAsk(intent=intent, location_original=original, location_normalized=name,
                          country_code=country, needs_clarification=extra.pop("needs_clarification", False),
                          original_language=lang, multiple_locations=extra.pop("multiple_locations", False),
                          legal_links=extra.pop("legal_links", False), **extra)
+
+
+def test_normalization_schema_is_conditional_by_intent_and_stays_strict():
+    schema = NormalizedAsk.model_json_schema()
+    required = set(schema["required"])
+    assert {"intent", "original_language"} <= required
+    assert not required & {
+        "location_original", "location_normalized", "country_code", "needs_clarification",
+        "weather_action", "time_action", "forecast_day", "multiple_locations", "legal_links",
+    }
+
+    general = NormalizedAsk.model_validate_json(
+        '{"intent":"other","original_language":"vi"}'
+    )
+    assert general.intent == "other" and general.location_original is None
+
+    with pytest.raises(ValidationError) as captured:
+        NormalizedAsk.model_validate_json(
+            '{"intent":"weather","original_language":"en","weather_action":null}'
+        )
+    assert captured.value.errors(include_input=False)[0]["loc"] == ("weather_action",)
+
+
+@pytest.mark.asyncio
+async def test_pydantic_failure_logs_only_field_and_sanitized_types(caplog):
+    service, generate, weather, _ = build_service()
+    generate.return_value = message_response(json.dumps({
+        "intent": "weather",
+        "original_language": "vi",
+        "weather_action": "current",
+        "location_original": ["private-user-location-value"],
+    }))
+
+    with pytest.raises(NormalizationFailure) as captured:
+        await service.normalize_ask("Thời tiết ở thành phố bí mật", deadline=deadline(), request_id=901)
+
+    assert captured.value.status == "NORMALIZATION_INVALID_RESPONSE"
+    assert captured.value.http_status is None
+    assert captured.value.source == "local_pydantic_validation"
+    assert "NORMALIZATION_VALIDATION_FAILED" in caplog.text
+    assert "stage=pydantic" in caplog.text
+    assert "field=location_original" in caplog.text
+    assert "expected_type=str | None actual_type=list" in caplog.text
+    assert "private-user-location-value" not in caplog.text
+    assert generate.await_count == 3
+    weather.search_location.assert_not_awaited()
 
 
 def message_response(text):
@@ -121,7 +180,8 @@ def build_service(candidates=()):
         resolve_location_id=AsyncMock(side_effect=AssertionError("must use the bound location")),
     )
     time_service = SimpleNamespace(get_current_time=AsyncMock(return_value={"ok": True, "groups": [{"times": [{
-        "label": "Clock", "timezone": "UTC", "local_date": "2026-07-01", "local_time": "09:15:00", "utc_offset": "UTC+00:00",
+        "label": "Clock", "timezone": "UTC", "local_date": "2026-07-01", "local_time": "09:15:00",
+        "utc_offset": "UTC+00:00", "day_delta": 0, "country": "US",
     }]}]}))
     service = GeminiChatService(
         SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate))),
@@ -134,7 +194,7 @@ def build_service(candidates=()):
 
 @pytest.mark.asyncio
 async def test_localization_consumers_extract_mixed_sdk_text_without_sdk_warning(caplog):
-    service, generate, _weather, _time_service = build_service()
+    service, generate, _weather, _time_service = build_service((LONDON,))
     warning = (
         "Warning: there are non-text parts in the response: ['function_call'], "
         "returning concatenated text result. Check the full candidates.content.parts accessor "
@@ -319,6 +379,8 @@ def register_test_ask(app_container, service, session_repo):
     ("Time in London, Ontario", normalized("time", "London, Ontario", "London, Ontario", "CA"), (LONDON, LONDON_CA), LONDON_CA.timezone),
     ("Time in London, UK", normalized("time", "London, UK", "London, UK", "GB"), (LONDON, LONDON_CA), LONDON.timezone),
     ("Tell me a joke", normalized("other"), (), None),
+    ("Giải thích sự khác biệt giữa RAM và ROM.", normalized("other", lang="vi"), (), None),
+    ("Explain the difference between RAM and ROM.", normalized("other", lang="en"), (), None),
 ])
 @pytest.mark.asyncio
 async def test_normalize_route_and_bind_tool_calls(prompt, result, candidates, expected_zone):
@@ -338,7 +400,7 @@ async def test_normalize_route_and_bind_tool_calls(prompt, result, candidates, e
     config = generate.await_args.kwargs["config"]
     assert config.tools is None and config.response_mime_type == "application/json"
     assert config.automatic_function_calling.disable is True
-    assert "location_original" in config.response_json_schema["required"]
+    assert "location_original" not in config.response_json_schema.get("required", ())
     plan = await service.plan_ask(question, deadline=deadline(), request_id=1)
     assert plan.timezone == expected_zone and not plan.candidates
     resp, _ = await service.call_model("gemini-3.1-flash-lite", [types.Content(role="user", parts=[types.Part(text=prompt)])],
@@ -717,6 +779,51 @@ async def test_gemini_unavailable_uses_geocoding_selector_then_direct_weather(ap
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("prompt", "locale", "status", "provider_code", "message", "expected"), [
+    (
+        "Explain the difference between RAM and ROM.", "en-US", 429, "RESOURCE_EXHAUSTED",
+        "Per day limit: 0", "Gemini API quota is exhausted. Please try again later.",
+    ),
+    (
+        "Giải thích sự khác biệt giữa RAM và ROM.", "vi-VN", 429, "RESOURCE_EXHAUSTED",
+        "Per day limit: 0", "Hạn mức Gemini đã hết. Vui lòng thử lại sau.",
+    ),
+    (
+        "Explain the difference between RAM and ROM.", "en-US", 503, "UNAVAILABLE",
+        "provider temporarily unavailable", "AI service is temporarily unavailable.",
+    ),
+    (
+        "Giải thích sự khác biệt giữa RAM và ROM.", "vi-VN", 503, "UNAVAILABLE",
+        "provider temporarily unavailable", "Dịch vụ AI tạm thời không khả dụng.",
+    ),
+])
+async def test_normalization_quota_and_provider_failures_return_localized_distinct_errors(
+    app_container, monkeypatch, prompt, locale, status, provider_code, message, expected,
+):
+    service, generate, _weather, _time_service = build_service()
+    monkeypatch.setattr("app.features.chat.gemini_service.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr("app.features.chat.gemini_service.random.uniform", lambda *_: 0.0)
+    headers = {"x-goog-request-id": "quota-test"} if status == 429 else {}
+    generate.side_effect = api_error(status, headers=headers, provider_code=provider_code, message=message)
+    ask = register_test_ask(app_container, service, _EnabledAskSessions())
+    sent = []
+
+    async def send(content=None, **_kwargs):
+        sent.append(content)
+
+    interaction = SimpleNamespace(
+        id=902, channel_id=3, user=SimpleNamespace(id=902), guild=None, locale=locale, extras={},
+        response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True),
+        followup=SimpleNamespace(send=send),
+    )
+
+    await ask.callback(interaction, prompt=prompt)
+
+    assert len(sent) == 1 and expected in sent[0]
+    assert generate.await_count == (1 if status == 429 else 3)
+
+
+@pytest.mark.asyncio
 async def test_invalid_normalization_never_falls_through_to_legacy_ask(monkeypatch, caplog):
     service, generate, weather, _ = build_service()
     delays = []
@@ -853,6 +960,134 @@ async def test_follow_up_reuses_verified_place_but_explicit_city_wins():
     plan = await service.plan_ask(normalized("time", "London", "London", uses_conversation_context=True),
                                   verified=previous, deadline=deadline(), request_id=3)
     assert plan.location.name == "London"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("prompt", "history", "verified_question", "normalized_result", "language"), [
+    (
+        "Should I bring an umbrella there?",
+        (("user", "Weather in London"), ("model", "Forecast for London")),
+        normalized("weather", "London", "London", lang="en", weather_action="current"),
+        normalized("weather", lang="en", uses_conversation_context=True, weather_action="forecast"),
+        "en",
+    ),
+    (
+        "Có cần mang ô ở đó không?",
+        (("user", "Thời tiết ở London"), ("model", "Dự báo ở London")),
+        normalized("weather", "London", "London", lang="vi", weather_action="current"),
+        normalized("weather", lang="vi", uses_conversation_context=True, weather_action="forecast"),
+        "vi",
+    ),
+    (
+        "What day is it there?",
+        (("user", "What time is it in London?"), ("model", "It's 09:15 in London")),
+        normalized("time", "London", "London", lang="en"),
+        normalized("time", lang="en", uses_conversation_context=True, time_action="local_date"),
+        "en",
+    ),
+    (
+        "Ở đó hôm nay là thứ mấy?",
+        (("user", "Mấy giờ ở London?"), ("model", "09:15 ở London")),
+        normalized("time", "London", "London", lang="vi"),
+        normalized("time", lang="vi", uses_conversation_context=True, time_action="local_date"),
+        "vi",
+    ),
+])
+async def test_normalization_followups_keep_turn_language_and_reuse_only_verified_context(
+    prompt, history, verified_question, normalized_result, language,
+):
+    service, generate, weather, _ = build_service((LONDON,))
+    verified = await service.plan_ask(verified_question, deadline=deadline(), request_id=40)
+    generate.return_value = message_response(normalized_result.model_dump_json())
+
+    result = await service.normalize_ask(
+        prompt, history=history, verified=verified, deadline=deadline(), request_id=41,
+    )
+    request = json.loads(generate.await_args.kwargs["contents"])
+    reused = await service.plan_ask(result, verified=verified, deadline=deadline(), request_id=42)
+
+    assert request["current_turn_language"] == language
+    assert request["verified_context"]["location"] == "London"
+    assert result.original_language == language
+    assert result.uses_conversation_context is True
+    assert reused.location is verified.location
+    assert reused.timezone == verified.timezone
+    if result.intent == "weather":
+        assert result.weather_action == "forecast"
+    else:
+        assert result.time_action == "local_date"
+    weather.search_location.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("language", "date_label"), [("en", "Local date"), ("vi", "Ngày tại địa phương")])
+async def test_date_followup_renders_verified_local_date_without_clock_fields(language, date_label):
+    service, _generate, _weather, _time_service = build_service((LONDON,))
+    verified = await service.plan_ask(
+        normalized("time", "London", "London", lang=language), deadline=deadline(), request_id=43,
+    )
+    question = normalized(
+        "time", lang=language, uses_conversation_context=True, time_action="local_date",
+    )
+    plan = await service.plan_ask(question, verified=verified, deadline=deadline(), request_id=44)
+
+    response = await service.direct_ask(plan, deadline=deadline())
+    text = parse_response(response).text
+
+    assert date_label in text
+    assert "09:15:00" not in text
+    assert "UTC+00:00" not in text
+
+
+@pytest.mark.asyncio
+async def test_weather_decision_followup_keeps_latest_question_in_compact_verified_final_input(monkeypatch):
+    service, generate, weather, _ = build_service((LONDON,))
+    service._weather_config.get_global.return_value = {
+        "enabled": True, "features": {"current": True, "forecast": True},
+    }
+    weather.forecast = AsyncMock(return_value={"days": []})
+    previous = await service.plan_ask(
+        normalized("weather", "London", "London", lang="en", weather_action="current"),
+        deadline=deadline(), request_id=45,
+    )
+    question = normalized(
+        "weather", lang="en", uses_conversation_context=True, weather_action="forecast",
+    )
+    plan = await service.plan_ask(question, verified=previous, deadline=deadline(), request_id=46)
+    current = verified_current(timezone_name=LONDON.timezone)
+    monkeypatch.setattr(
+        "app.features.chat.gemini_service._verified_weather_objects", lambda _results: (current, None),
+    )
+    latest_question = "Should I bring an umbrella there?"
+    async def generate_content(*, config, **_kwargs):
+        if config.tools:
+            return tool_response(("get_weather_forecast", {"location_id": "verified", "days": 2}))
+        return weather_final_response(config, current, plan.location, "en")
+
+    generate.side_effect = generate_content
+
+    response, _ = await service.call_model(
+        "gemini-3.1-flash-lite",
+        [types.Content(role="user", parts=[types.Part(text=latest_question)])],
+        system=None, thinking_level=None, web_search=False, deadline=deadline(), ask_plan=plan,
+    )
+
+    final_call = generate.await_args_list[1]
+    final_payload = json.loads(final_call.kwargs["contents"][0].parts[0].text)
+    assert final_payload["latest_user_question"] == latest_question
+    assert "answer that request directly" in final_call.kwargs["config"].system_instruction
+    assert final_call.kwargs["config"].tools is None
+    assert response.weather_advisory is not None
+    weather.forecast.assert_awaited_once()
+
+
+@pytest.mark.parametrize("prompt,locale", [
+    ("What is the weather there?", "en-US"),
+    ("Mấy giờ ở đó?", "vi-VN"),
+])
+def test_deictic_lookup_followup_without_fresh_verified_context_is_not_invented(prompt, locale):
+    assert requires_verified_context(prompt)
+    assert fallback_normalized_ask(prompt, locale=locale, verified=None) is None
 
 
 @pytest.mark.asyncio
@@ -1284,3 +1519,54 @@ async def test_ask_command_continues_after_public_select_and_isolates_context(ap
     assert context[1]["verified_context"] is None
     assert context[2]["verified_context"]["location"] == "Springfield"
     weather.search_location.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_ask_command_reuses_fresh_context_but_rejects_expired_context(app_container, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("app.features.chat.commands.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("app.features.chat.gemini_service.asyncio.sleep", AsyncMock())
+    service, generate, _weather, _time_service = build_service((LONDON,))
+    normalization_inputs = []
+
+    async def model(**kwargs):
+        if isinstance(kwargs["contents"], str) and kwargs["contents"].startswith("{"):
+            data = json.loads(kwargs["contents"])
+            normalization_inputs.append(data)
+            if data["question"] == "What time is it in London?":
+                result = normalized("time", "London", "London", lang="en")
+            else:
+                result = normalized(
+                    "time", lang="en", uses_conversation_context=True, time_action="local_date",
+                )
+            return message_response(result.model_dump_json())
+        if kwargs["config"].tools:
+            return tool_response((TIME_TOOL, {}))
+        return message_response("The verified local result is shown below.")
+
+    generate.side_effect = model
+    sessions = SimpleNamespace(enabled=False, ok=True, load=AsyncMock(return_value=None), save_turn=AsyncMock())
+    ask = register_test_ask(app_container, service, sessions)
+    sent = []
+
+    async def send(content=None, **kwargs):
+        sent.append((content, kwargs))
+
+    def interaction(request_id):
+        return SimpleNamespace(
+            id=request_id, channel_id=3, user=SimpleNamespace(id=903), guild=None, locale="en-US", extras={},
+            response=SimpleNamespace(defer=AsyncMock(), is_done=lambda: True),
+            followup=SimpleNamespace(send=send),
+        )
+
+    await ask.callback(interaction(903), prompt="What time is it in London?")
+    clock[0] = 106.0  # Move past the user cooldown while keeping the verified turn fresh.
+    await ask.callback(interaction(904), prompt="What day is it there?")
+    clock[0] = 1007.0  # The second successful turn refreshed context until 1006.
+    await ask.callback(interaction(905), prompt="What day is it there?")
+
+    assert normalization_inputs[0]["verified_context"] is None
+    assert normalization_inputs[1]["verified_context"]["location"] == "London"
+    assert normalization_inputs[2]["verified_context"] is None
+    assert "fresh verified information" in (sent[-1][0] or "")
+    assert _time_service.get_current_time.await_count == 2
